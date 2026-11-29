@@ -1,4 +1,4 @@
-﻿#include "V048Features.h"
+#include "V048Features.h"
 #include "UpdateChecker.h"
 #include "LicenseUi.h"
 #include "ViewerRuntime.h"
@@ -376,7 +376,7 @@ int WheelThumbnailWidth(int width, int& remainder, int delta) {
 LRESULT CALLBACK ImagesProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam, UINT_PTR id, DWORD_PTR) {
     if(MdbGroupInput(window,message,wparam,lparam))return 0;
     if(message==WM_RBUTTONDOWN||message==WM_RBUTTONDBLCLK){LVHITTESTINFO hit{};hit.pt={GET_X_LPARAM(lparam),GET_Y_LPARAM(lparam)};int index=ListView_HitTest(window,&hit);if(index<0){SetFocus(window);return 0;}if(ListView_GetItemState(window,index,LVIS_SELECTED)&LVIS_SELECTED){SetFocus(window);if(!app.saving&&!app.backupBusy){ListView_SetItemState(window,index,LVIS_FOCUSED,LVIS_FOCUSED);if(!app.editing)ScheduleSelectionUpdate();}return 0;}}
-    if(message==WM_CONTEXTMENU){if(lparam==LPARAM(-1)){POINT point{8,8};int index=ListView_GetNextItem(window,-1,LVNI_FOCUSED);RECT item{};if(index>=0&&ListView_GetItemRect(window,index,&item,LVIR_BOUNDS))point={item.left,item.bottom};ClientToScreen(window,&point);ShowImageExportMenu(point);}return 0;}
+    if(message==WM_CONTEXTMENU){if(lparam==LPARAM(-1)){POINT point{8,8};int index=ListView_GetNextItem(window,-1,LVNI_FOCUSED);RECT item{};if(index>=0&&ListView_GetItemRect(window,index,&item,LVIR_BOUNDS))point={item.left,item.bottom};ClientToScreen(window,&point);ShowImageContextMenu(point);}return 0;}
     LRESULT tooltipResult=0;if(MdbHeaderTooltip(window,message,lparam,tooltipResult))return tooltipResult;
     if(message==WM_XBUTTONUP){NavigateHistory(GET_XBUTTON_WPARAM(wparam)==XBUTTON1?-1:1);return TRUE;}
     if (message == WM_SETFONT) app.imageLabelsDirty = true;
@@ -395,7 +395,7 @@ LRESULT CALLBACK ImagesProc(HWND window, UINT message, WPARAM wparam, LPARAM lpa
     BeginMdbInput(window,message,wparam,lparam);
     auto result = DefSubclassProc(window, message, wparam, lparam);
     EndMdbInput(window,message);
-    if(message==WM_RBUTTONUP){POINT point{GET_X_LPARAM(lparam),GET_Y_LPARAM(lparam)};ClientToScreen(window,&point);ShowImageExportMenu(point);}
+    if(message==WM_RBUTTONUP){POINT point{GET_X_LPARAM(lparam),GET_Y_LPARAM(lparam)};ClientToScreen(window,&point);ShowImageContextMenu(point);}
     if (message == WM_MOUSEWHEEL || message == WM_VSCROLL || message == WM_HSCROLL || message == WM_KEYDOWN || message == WM_SIZE)
         SetTimer(app.window, ThumbnailTimer, 30, nullptr);
     return result;

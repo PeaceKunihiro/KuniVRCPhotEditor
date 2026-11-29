@@ -22,10 +22,10 @@ void LayoutFontDialog(HWND h){
     state->scroll=std::clamp(state->scroll,0,std::max(0,state->extent-state->viewport));
     SCROLLINFO info{sizeof(info),SIF_RANGE|SIF_PAGE|SIF_POS|SIF_DISABLENOSCROLL};info.nMax=state->extent-1;info.nPage=state->viewport;info.nPos=state->scroll;SetScrollInfo(h,SB_VERT,&info,TRUE);
     auto place=[&](int id,int x,int y,int w,int tall,bool combo=false){
-        HWND child=GetDlgItem(h,id);int top=y-state->scroll;MoveWindow(child,x,top,std::max(1,w),combo?std::max(200,row*8):tall,FALSE);
+        HWND child=GetDlgItem(h,id);int top=y-state->scroll;SetWindowPos(child,nullptr,x,top,std::max(1,w),combo?std::max(200,row*8):tall,SWP_NOZORDER|SWP_NOACTIVATE|SWP_NOCOPYBITS|SWP_NOREDRAW);
         // Keep clipped controls in the tab order; focus scrolls the row into view.
         int visibleTop=std::clamp(-top,0,tall),visibleBottom=std::clamp(state->viewport-top,0,tall);
-        SetWindowRgn(child,CreateRectRgn(0,visibleTop,std::max(1,w),std::max(visibleTop,visibleBottom)),TRUE);
+        SetWindowRgn(child,CreateRectRgn(0,visibleTop,std::max(1,w),std::max(visibleTop,visibleBottom)),FALSE);
     };
     place(2740,pad,pad,width-pad*2,line);place(Family,pad,pad+row+gap,width-pad*2,row,true);
     place(2741,pad,pad+2*(row+gap),std::min(220,width/2),row);place(Size,width/2,pad+2*(row+gap),std::min(140,width/2-pad),row,true);
@@ -42,7 +42,10 @@ void LayoutFontDialog(HWND h){
     int after=tableTop+10*stride;place(2899,pad,after,width-pad*2,line);place(2746,pad,after+line+gap,width-pad*2,UiLineHeight()*3);
     SetWindowPos(GetDlgItem(h,2747),nullptr,0,state->viewport,width,height-state->viewport,SWP_NOACTIVATE|SWP_NOZORDER);
     SetWindowPos(GetDlgItem(h,Defaults),nullptr,pad,height-row-10,130,row,SWP_NOACTIVATE|SWP_NOZORDER);SetWindowPos(GetDlgItem(h,IDOK),nullptr,width-230,height-row-10,100,row,SWP_NOACTIVATE|SWP_NOZORDER);SetWindowPos(GetDlgItem(h,IDCANCEL),nullptr,width-120,height-row-10,108,row,SWP_NOACTIVATE|SWP_NOZORDER);
-    state->layout=false;InvalidateRect(h,nullptr,TRUE);
+    // Repaint all children only after geometry and clipping agree. Native edits
+    // must not copy pixels clipped at the preceding scroll position.
+    RedrawWindow(h,nullptr,nullptr,RDW_INVALIDATE|RDW_ERASE|RDW_ALLCHILDREN|RDW_UPDATENOW);
+    state->layout=false;
 }
 void RevealFontControl(HWND h,HWND child){
     auto state=reinterpret_cast<DialogState*>(GetWindowLongPtrW(h,DWLP_USER));if(!state||!state->ready||!child||GetParent(child)!=h)return;

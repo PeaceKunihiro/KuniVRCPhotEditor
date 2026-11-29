@@ -2,7 +2,7 @@
 #include <windows.h>
 #include <string>
 bool ImageExportBusy();
-void ShowImageExportMenu(POINT);
+void ShowImageContextMenu(POINT);
 void PollImageExport();
 bool CloseImageExport();
 int ImageExportTest();

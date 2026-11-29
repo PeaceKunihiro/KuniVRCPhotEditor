@@ -134,6 +134,31 @@ ExportResult Export(const std::vector<std::wstring>& paths,const fs::path& desti
 HWND progressWindow{};Progress progress;
 std::future<ExportResult> worker;bool busy=false,exitRequested=false;fs::path completed;
 std::function<int(HMENU)> menuFixture;std::exception_ptr menuFixtureError;
+std::function<HRESULT(PCIDLIST_ABSOLUTE,UINT,PCUITEMID_CHILD_ARRAY)> explorerFixture;
+constexpr UINT SetBackground=3,OpenExplorer=4;
+bool SingleImageReady(){return !busy&&!app.saving&&!app.backupBusy&&!app.batchLoading&&!app.folderPending&&!app.sorting;}
+void OpenImageInExplorer(const std::wstring& path){
+    PIDLIST_ABSOLUTE item=nullptr;
+    winrt::check_hresult(SHParseDisplayName(fs::absolute(path).c_str(),nullptr,&item,0,nullptr));
+    struct Free {PIDLIST_ABSOLUTE value;~Free(){CoTaskMemFree(value);}} itemOwner{item};
+    auto parent=ILCloneFull(item);if(!parent)throw std::bad_alloc();Free parentOwner{parent};
+    if(!ILRemoveLastID(parent))throw std::runtime_error("画像の保存先を取得できません。");
+    PCUITEMID_CHILD child=ILFindLastID(item);
+    winrt::check_hresult(explorerFixture?explorerFixture(parent,1,&child):SHOpenFolderAndSelectItems(parent,1,&child,0));
+}
+void RunImageAction(UINT action,const std::vector<std::wstring>& files){
+    if(files.size()!=1||!SingleImageReady())return;
+    try{
+        const auto& path=files.front();std::error_code error;
+        if(!fs::is_regular_file(path,error)||error)throw std::runtime_error("画像が見つからないか、アクセスできません。");
+        if(action==OpenExplorer){OpenImageInExplorer(path);return;}
+        if(action!=SetBackground)return;
+        if(app.editing&&app.editorUi.Read().Changed()&&MessageBoxW(app.window,L"保存済みの画像を背景に設定します。未保存の編集内容は保持します。",L"背景に設定",MB_OKCANCEL|MB_ICONINFORMATION)!=IDOK)return;
+        int theme=-1;auto found=app.backgroundThemes.find(path);if(found!=app.backgroundThemes.end())theme=found->second?1:0;
+        RequestBackdrop(path,theme);
+    }catch(const winrt::hresult_error& e){Counts(L"画像の操作に失敗しました："+std::wstring(e.message()));}
+    catch(const std::exception& e){Counts(L"画像の操作に失敗しました："+std::wstring(winrt::to_hstring(e.what())));}
+}
 std::vector<std::wstring> pendingSavedFiles;bool waitingForSave=false;size_t excludedFolders=0;
 void StartExport(bool,std::vector<std::wstring> files={});
 INT_PTR CALLBACK ProgressDialog(HWND h,UINT message,WPARAM wp,LPARAM lp){
@@ -176,11 +201,13 @@ void StartExport(bool zip,std::vector<std::wstring> files){
 }
 
 bool ImageExportBusy(){return busy;}
-void ShowImageExportMenu(POINT point){
+void ShowImageContextMenu(POINT point){
     FlushSelectionUpdate();auto files=SelectedFiles();auto menu=CreatePopupMenu(),choices=CreatePopupMenu();auto flags=MF_STRING|((files.empty()||busy||app.saving||app.backupBusy||app.batchLoading||app.folderPending)?MF_GRAYED:0);
     bool seven=false;UINT archiveFlags=flags;try{auto& options=GetSevenZipOptions();seven=options.enabled&&options.seven;}catch(...){archiveFlags|=MF_GRAYED;Counts(L"エクスポート設定を読み込めません。設定ファイルを確認してください。");}
     AppendMenuW(choices,archiveFlags,1,seven?L"7zファイル…":L"ZIPファイル…");AppendMenuW(choices,flags,2,L"フォルダー…");auto label=L"エクスポート（"+std::to_wstring(files.size())+L"枚）";AppendMenuW(menu,MF_POPUP,reinterpret_cast<UINT_PTR>(choices),label.c_str());
-    int action=0;if(menuFixture){try{action=menuFixture(menu);}catch(...){menuFixtureError=std::current_exception();}}else if(app.settings.filename()!=L"ui-settings.json")action=TrackUiMenu(menu,TPM_RETURNCMD|TPM_RIGHTBUTTON,point.x,point.y,app.window,nullptr);DestroyMenu(menu);if(action==1||action==2)StartExport(action==1);
+    AppendMenuW(menu,MF_SEPARATOR,0,nullptr);auto singleFlags=MF_STRING|((files.size()==1&&SingleImageReady())?0:MF_GRAYED);
+    AppendMenuW(menu,singleFlags,SetBackground,L"背景に設定");AppendMenuW(menu,singleFlags,OpenExplorer,L"エクスプローラーで開く");
+    int action=0;if(menuFixture){try{action=menuFixture(menu);}catch(...){menuFixtureError=std::current_exception();}}else if(app.settings.filename()!=L"ui-settings.json")action=TrackUiMenu(menu,TPM_RETURNCMD|TPM_RIGHTBUTTON,point.x,point.y,app.window,nullptr);DestroyMenu(menu);if(action==1||action==2)StartExport(action==1);else RunImageAction(action,files);
 }
 void PollImageExport(){
     if(!busy)return;
@@ -226,13 +253,21 @@ int ImageExportTest(){
         menuFixture=[&](HMENU menu){auto sub=GetSubMenu(menu,0);check(sub&&GetMenuItemCount(sub)==2&&!(GetMenuState(sub,1,MF_BYCOMMAND)&MF_GRAYED),"right-click menu offers ZIP and folder for selected images");check(SelectedFiles().size()==selected,"right-click preserves multi-selection");return 0;};
         ListView_EnsureVisible(app.list,indices[0],FALSE);RECT item{};ListView_GetItemRect(app.list,indices[0],&item,LVIR_ICON);auto point=MAKELPARAM(item.left+4,item.top+4);SendMessageW(app.list,WM_RBUTTONDOWN,MK_RBUTTON,point);SendMessageW(app.list,WM_RBUTTONUP,0,point);SendMessageW(app.list,WM_CONTEXTMENU,reinterpret_cast<WPARAM>(app.list),LPARAM(-1));menuFixture={};
         selected=1;menuFixture=[&](HMENU){check(SelectedFiles().size()==1,"right-click unselected image replaces selection");return 0;};ListView_EnsureVisible(app.list,indices.back(),FALSE);ListView_GetItemRect(app.list,indices.back(),&item,LVIR_ICON);point=MAKELPARAM(item.left+4,item.top+4);PostMessageW(app.list,WM_RBUTTONUP,0,point);SendMessageW(app.list,WM_RBUTTONDOWN,MK_RBUTTON,point);SendMessageW(app.list,WM_RBUTTONUP,0,point);menuFixture={};
-        app.updatingSelection=true;ListView_SetItemState(app.list,-1,0,LVIS_SELECTED);app.updatingSelection=false;app.selectionCountsDirty=true;menuFixture=[&](HMENU menu){check(GetMenuState(GetSubMenu(menu,0),1,MF_BYCOMMAND)&MF_GRAYED,"export disabled without selected images");return 0;};ShowImageExportMenu({0,0});menuFixture={};
+        app.updatingSelection=true;ListView_SetItemState(app.list,-1,0,LVIS_SELECTED);app.updatingSelection=false;app.selectionCountsDirty=true;menuFixture=[&](HMENU menu){check(GetMenuState(GetSubMenu(menu,0),1,MF_BYCOMMAND)&MF_GRAYED,"export disabled without selected images");return 0;};ShowImageContextMenu({0,0});menuFixture={};
         if(menuFixtureError)std::rethrow_exception(menuFixtureError);
+
+        menuFixture=[&](HMENU menu){check((GetMenuState(menu,SetBackground,MF_BYCOMMAND)&MF_GRAYED)&&(GetMenuState(menu,OpenExplorer,MF_BYCOMMAND)&MF_GRAYED),"single-image actions disabled without selection");return 0;};ShowImageContextMenu({0,0});
+        ListView_SetItemState(app.list,indices[0],LVIS_SELECTED|LVIS_FOCUSED,LVIS_SELECTED|LVIS_FOCUSED);FlushSelectionUpdate();auto single=SelectedFiles();check(single.size()==1,"single image selected for context actions");
+        bool opened=false;explorerFixture=[&](PCIDLIST_ABSOLUTE parent,UINT count,PCUITEMID_CHILD_ARRAY children){wchar_t parentPath[32768]{};check(SHGetPathFromIDListEx(parent,parentPath,32768,0)&&Same(parentPath,fs::path(single[0]).parent_path().wstring()),"Explorer receives the actual source folder PIDL");check(count==1&&children&&children[0],"Explorer receives exactly one selected file");opened=true;return S_OK;};
+        menuFixture=[&](HMENU menu){check(!(GetMenuState(menu,OpenExplorer,MF_BYCOMMAND)&MF_GRAYED)&&!(GetMenuState(menu,SetBackground,MF_BYCOMMAND)&MF_GRAYED),"both image context actions enabled for one image");return int(OpenExplorer);};ShowImageContextMenu({0,0});check(opened,"Explorer menu action dispatches through Shell API");explorerFixture={};
+        auto fingerprint=MetadataFingerprint(single[0]);menuFixture=[&](HMENU){return int(SetBackground);};ShowImageContextMenu({0,0});until=GetTickCount64()+15000;while(app.backgroundLoading){pump();if(GetTickCount64()>until)throw std::runtime_error("context background timeout");Sleep(10);}check(HasBackdrop()&&app.backgroundPath!=single[0]&&MetadataFingerprint(app.backgroundPath)==fingerprint,"background action applies an exact managed copy");check(MetadataFingerprint(single[0])==fingerprint,"background action preserves original image");
+        auto managed=app.backgroundPath;RunImageAction(SetBackground,{managed});until=GetTickCount64()+10000;while(app.backgroundLoading){pump();if(GetTickCount64()>until)throw std::runtime_error("managed background timeout");Sleep(10);}check(app.backgroundPath==managed,"managed background is reused without another copy");
+        ListView_SetItemState(app.list,indices[1],LVIS_SELECTED,LVIS_SELECTED);FlushSelectionUpdate();menuFixture=[&](HMENU menu){check((GetMenuState(menu,SetBackground,MF_BYCOMMAND)&MF_GRAYED)&&(GetMenuState(menu,OpenExplorer,MF_BYCOMMAND)&MF_GRAYED),"single-image actions disabled for multiple images");return 0;};ShowImageContextMenu({0,0});menuFixture={};if(menuFixtureError)std::rethrow_exception(menuFixtureError);ClearBackdrop();
         OpenProgress();progress.done=5*1024*1024;progress.total=10*1024*1024;progress.count=4;progress.files=2;busy=true;UpdateEditorControls();worker=std::async(std::launch::async,[]{Sleep(500);return ExportResult{true,L"テスト出力完了",fs::path(L"C:\\test\\images.zip")};});PollImageExport();CaptureV0412Ui(root/L"export-progress.png",progressWindow);check(ImageExportBusy()&&!IsWindowEnabled(app.saveButton),"background export disables image save");
         until=GetTickCount64()+5000;while(busy){PollImageExport();pump();if(GetTickCount64()>until)throw std::runtime_error("export completion timeout");Sleep(10);}check(IsWindowEnabled(GetDlgItem(progressWindow,102)),"completion offers output-folder action");DestroyWindow(progressWindow);progressWindow=nullptr;completed.clear();
         report<<"ARTIFACT: "<<winrt::to_string(base.wstring())<<std::endl;report<<"ALL PASSED"<<std::endl;return 0;
     }catch(const winrt::hresult_error& e){report<<"FAIL HRESULT: "<<unsigned(e.code())<<std::endl;}catch(const std::exception& e){report<<"FAIL: "<<e.what()<<std::endl;}
-    menuFixture={};if(worker.valid()){progress.cancel=true;worker.wait();}busy=false;if(progressWindow){DestroyWindow(progressWindow);progressWindow=nullptr;}return 1;
+    explorerFixture={};menuFixture={};if(worker.valid()){progress.cancel=true;worker.wait();}busy=false;if(progressWindow){DestroyWindow(progressWindow);progressWindow=nullptr;}return 1;
 }
 
 int SevenZipExportTest(){

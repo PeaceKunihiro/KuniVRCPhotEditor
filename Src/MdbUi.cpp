@@ -1,4 +1,4 @@
-﻿#include "ViewerRuntime.h"
+#include "ViewerRuntime.h"
 #include <map>
 #include <set>
 #include <future>
@@ -122,7 +122,10 @@ bool MdbDuplicateRow(int i){auto n=i-int(app.directories.size());return app.cate
 
 void DrawMdbGroupHeader(HDC dc,int group){RECT r{};if(!ListView_GetGroupRect(app.list,group,LVGGR_HEADER,&r))return;wchar_t text[1024]{};LVGROUP g{sizeof(g)};g.mask=LVGF_HEADER;g.pszHeader=text;g.cchHeader=1024;if(ListView_GetGroupInfo(app.list,group,&g)==-1)return;PaintBackdrop(app.list,dc,r);int saved=SaveDC(dc);SetTextColor(dc,ThemeForeground());SetBkMode(dc,TRANSPARENT);auto font=reinterpret_cast<HFONT>(SendMessageW(app.list,WM_GETFONT,0,0));if(font)SelectObject(dc,font);auto label=r;label.left+=28;auto marker=GroupExpanded(group)?L"▼":L"▶";auto glyph=r;glyph.right=glyph.left+24;DrawTextW(dc,marker,-1,&glyph,DT_SINGLELINE|DT_VCENTER|DT_CENTER);DrawTextW(dc,text,-1,&label,DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS|DT_NOPREFIX);SIZE size{};GetTextExtentPoint32W(dc,text,int(wcslen(text)),&size);int left=std::min(r.right-8,r.left+36+size.cx);auto pen=CreatePen(PS_SOLID,1,ThemeForeground());auto old=SelectObject(dc,pen);MoveToEx(dc,left,(r.top+r.bottom)/2,nullptr);LineTo(dc,r.right-6,(r.top+r.bottom)/2);SelectObject(dc,old);DeleteObject(pen);RestoreDC(dc,saved);}
 
-void PaintMdbHeaders(HWND list,HDC dc){if(!app.categoryMode||!ListView_IsGroupViewEnabled(list))return;RECT client{};GetClientRect(list,&client);int count=int(ListView_GetGroupCount(list));auto rectAt=[&](int index,RECT& r,int& id){LVGROUP g{sizeof(g)};g.mask=LVGF_GROUPID;if(!ListView_GetGroupInfoByIndex(list,index,&g))return false;id=g.iGroupId;return ListView_GetGroupRect(list,id,LVGGR_HEADER,&r)!=FALSE;};int lo=0,hi=count;while(lo<hi){int mid=lo+(hi-lo)/2,id=0;RECT r{};if(rectAt(mid,r,id)&&r.bottom<0)lo=mid+1;else hi=mid;}for(int i=lo;i<count;++i){RECT r{};int id=0;if(!rectAt(i,r,id))continue;if(r.top>client.bottom)break;if(r.bottom>=0)DrawMdbGroupHeader(dc,id);}}
+void PaintMdbHeaders(HWND list,HDC dc){
+    // Layout can trigger repeated post-paint notifications. The batch invalidates the list on exit.
+    if(UiRepaintActive())return;
+    if(!app.categoryMode||!ListView_IsGroupViewEnabled(list))return;RECT client{};GetClientRect(list,&client);int count=int(ListView_GetGroupCount(list));auto rectAt=[&](int index,RECT& r,int& id){LVGROUP g{sizeof(g)};g.mask=LVGF_GROUPID;if(!ListView_GetGroupInfoByIndex(list,index,&g))return false;id=g.iGroupId;return ListView_GetGroupRect(list,id,LVGGR_HEADER,&r)!=FALSE;};int lo=0,hi=count;while(lo<hi){int mid=lo+(hi-lo)/2,id=0;RECT r{};if(rectAt(mid,r,id)&&r.bottom<0)lo=mid+1;else hi=mid;}for(int i=lo;i<count;++i){RECT r{};int id=0;if(!rectAt(i,r,id))continue;if(r.top>client.bottom)break;if(r.bottom>=0)DrawMdbGroupHeader(dc,id);}}
 
 void RefreshMdbIdLabels(){
     if(!app.mdbEnabled)return;

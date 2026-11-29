@@ -3,6 +3,7 @@
 #include <richedit.h>
 void CaptureV0412Ui(const fs::path&,HWND);
 namespace {
+LRESULT CALLBACK CountFontScrollPaint(HWND h,UINT m,WPARAM wp,LPARAM lp,UINT_PTR,DWORD_PTR data){if(m==WM_PAINT)++*reinterpret_cast<int*>(data);return DefSubclassProc(h,m,wp,lp);}
 struct Surface {
     HDC dc=CreateCompatibleDC(nullptr);HBITMAP bitmap=nullptr;HGDIOBJ previous=nullptr;
     Surface(){BITMAPINFO info{};info.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);info.bmiHeader.biWidth=300;info.bmiHeader.biHeight=-50;info.bmiHeader.biPlanes=1;info.bmiHeader.biBitCount=32;void* bits=nullptr;bitmap=CreateDIBSection(dc,&info,DIB_RGB_COLORS,&bits,nullptr,0);previous=SelectObject(dc,bitmap);}
@@ -56,6 +57,14 @@ int SideRefreshTest(){
                 check(Text(GetDlgItem(h,2801))==L"#123456","resize and scroll preserve uncommitted color input");CaptureV0412Ui(root/(dark?L"v0616-font-min-night.png":L"v0616-font-min-light.png"),h);
                 SendMessageW(h,WM_COMMAND,2703,0);check(Text(GetDlgItem(h,2801))==FormatObservationRgb(DefaultObservationColors()[0][1]),"Defaults restores color fields");SendMessageW(h,WM_COMMAND,IDCANCEL,0);
             });check(app.observationColors==savedColors,"font Cancel leaves saved colors unchanged");
+            SetAppFont(L"",18,false);
+            ShowFontDialog([&](HWND h){
+                RECT bounds{0,0,480+GetSystemMetrics(SM_CXVSCROLL),320};AdjustWindowRectEx(&bounds,DWORD(GetWindowLongPtrW(h,GWL_STYLE)),FALSE,DWORD(GetWindowLongPtrW(h,GWL_EXSTYLE)));SetWindowPos(h,nullptr,0,0,bounds.right-bounds.left,bounds.bottom-bounds.top,SWP_NOMOVE|SWP_NOZORDER);
+                SetFocus(GetDlgItem(h,IDCANCEL));SendMessageW(h,WM_VSCROLL,SB_TOP,0);int paints=0;auto edit=GetDlgItem(h,2800);SetWindowSubclass(edit,CountFontScrollPaint,6170,reinterpret_cast<DWORD_PTR>(&paints));
+                for(int direction:{SB_LINEDOWN,SB_LINEUP})for(int step=0;step<6;++step){SendMessageW(h,WM_VSCROLL,direction,0);pump();Sleep(40);}
+                check(paints>2,"18pt minimum slow scrolling repaints native color edits at intermediate positions");check(!GetUpdateRect(edit,nullptr,FALSE),"visible edit repaint is completed after scroll layout");
+                CaptureV0412Ui(root/(dark?L"v0617-font-scroll-18-night.png":L"v0617-font-scroll-18-light.png"),h);RemoveWindowSubclass(edit,CountFontScrollPaint,6170);SendMessageW(h,WM_COMMAND,IDCANCEL,0);
+            });SetAppFont(L"",10,false);
             std::exception_ptr exportError;ShowExportSettings([&](HWND h){try{
                 CheckDlgButton(h,2910,BST_CHECKED);SendMessageW(h,WM_COMMAND,2910,0);CheckDlgButton(h,2916,BST_CHECKED);SendMessageW(h,WM_COMMAND,2916,0);
                 check(IsDlgButtonChecked(h,2910)==BST_CHECKED&&IsDlgButtonChecked(h,2916)==BST_CHECKED&&IsWindowEnabled(GetDlgItem(h,2914))&&IsWindowEnabled(GetDlgItem(h,2919)),"export checkbox states and dependent controls retained");
