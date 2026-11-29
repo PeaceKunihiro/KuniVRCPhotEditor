@@ -1,9 +1,11 @@
 ﻿#include "ViewerRuntime.h"
+#include "BackupManager.h"
 #include "CacheSettingsDialog.inl"
 void ConfigureDiskCache(){
     if(!app.diskCache)app.bookmarkCache=false;
     ++app.diskGeneration;app.diskPrefetchCursor=app.diskPrefetchCount=0;
-    app.disk.Configure(RuntimeDataDirectory(AppDirectory(),L"ThumbnailDiskCache"),{app.diskCache,size_t(app.diskCacheMiB)*1024*1024,app.diskCacheMinutes,app.diskCacheVisits,app.bookmarkCache,app.bookmarks});
+    app.disk.Configure(RuntimeDataDirectory(AppDirectory(),L"ThumbnailDiskCache"),{app.diskCache,size_t(app.diskCacheMiB)*1024*1024,app.diskCacheMinutes,app.diskCacheVisits,app.bookmarkCache,app.bookmarks,AppDataFile(AppDirectory(),L"backups.json")});
+    ConfigureBackupStorage(AppDataFile(AppDirectory(),L"backups.json"),&app.disk);
     {std::lock_guard<std::mutex> lock(app.mutex);app.jobs.erase(std::remove_if(app.jobs.begin(),app.jobs.end(),[](auto& j){return j.diskPrefetch;}),app.jobs.end());}
     if(!app.folder.empty()&&app.disk.PriorityFolder(app.folder))app.disk.Visit(app.folder);
     ScheduleBookmarkPrefetch();

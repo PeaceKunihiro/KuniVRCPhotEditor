@@ -1,56 +1,120 @@
 ﻿#include "ViewerRuntime.h"
 #include <set>
+#include <windowsx.h>
 namespace {
 struct FontOwner {std::map<std::pair<std::wstring,int>,HFONT> fonts;~FontOwner(){for(auto& item:fonts)DeleteObject(item.second);}} owner;
 constexpr int Family=2701,Size=2702,Defaults=2703;
 const wchar_t* Warning=L"フォントやサイズの変更により、文字の欠けやレイアウトの崩れが生じる場合があります。表示確認は既定フォント・10ptのみです。";
-struct DialogState {std::function<void(HWND)> inspect;std::wstring name;int pt=12;std::exception_ptr error;ObservationColors colors=DefaultObservationColors();};
+struct DialogState {
+    std::function<void(HWND)> inspect;std::wstring name;int pt=12;std::exception_ptr error;ObservationColors colors=DefaultObservationColors();
+    int scroll=0,extent=0,viewport=0,wheel=0;bool layout=false,ready=false;
+};
 int CALLBACK FontFamily(const LOGFONTW* lf,const TEXTMETRICW*,DWORD,LPARAM lp){if(lf->lfFaceName[0]&&lf->lfFaceName[0]!=L'@')reinterpret_cast<std::set<std::wstring>*>(lp)->insert(lf->lfFaceName);return 1;}
+void LayoutFontDialog(HWND h){
+    auto state=reinterpret_cast<DialogState*>(GetWindowLongPtrW(h,DWLP_USER));if(!state||!state->ready||state->layout)return;state->layout=true;
+    RECT r{};GetClientRect(h,&r);int width=r.right,height=r.bottom,row=UiControlHeight(),gap=6,pad=12,line=UiLineHeight()+4;
+    state->viewport=std::max(1,height-row-24);
+    int swatch=std::max(22,UiLineHeight()+2),edit=std::max(92,UiTextWidth(L"#FFFFFF")+14),column=swatch+gap+edit,label=std::max(160,UiTextWidth(L"コンテンツ ユーザーID")+8);
+    bool stacked=width<pad*2+label+column*2+gap;
+    int stride=stacked?line+2*(row+gap)+gap:row+gap;
+    int tableTop=3*(row+gap)+line+pad;
+    state->extent=tableTop+10*stride+line+gap+UiLineHeight()*3+pad;
+    state->scroll=std::clamp(state->scroll,0,std::max(0,state->extent-state->viewport));
+    SCROLLINFO info{sizeof(info),SIF_RANGE|SIF_PAGE|SIF_POS|SIF_DISABLENOSCROLL};info.nMax=state->extent-1;info.nPage=state->viewport;info.nPos=state->scroll;SetScrollInfo(h,SB_VERT,&info,TRUE);
+    auto place=[&](int id,int x,int y,int w,int tall,bool combo=false){
+        HWND child=GetDlgItem(h,id);int top=y-state->scroll;MoveWindow(child,x,top,std::max(1,w),combo?std::max(200,row*8):tall,FALSE);
+        // Keep clipped controls in the tab order; focus scrolls the row into view.
+        int visibleTop=std::clamp(-top,0,tall),visibleBottom=std::clamp(state->viewport-top,0,tall);
+        SetWindowRgn(child,CreateRectRgn(0,visibleTop,std::max(1,w),std::max(visibleTop,visibleBottom)),TRUE);
+    };
+    place(2740,pad,pad,width-pad*2,line);place(Family,pad,pad+row+gap,width-pad*2,row,true);
+    place(2741,pad,pad+2*(row+gap),std::min(220,width/2),row);place(Size,width/2,pad+2*(row+gap),std::min(140,width/2-pad),row,true);
+    place(2742,pad,tableTop-line,stacked?width-pad*2:label,line);
+    for(int mode=0;mode<2;++mode){ShowWindow(GetDlgItem(h,2743+mode),stacked?SW_HIDE:SW_SHOW);if(!stacked)place(2743+mode,pad+label+mode*(column+gap),tableTop-line,column,line);}
+    for(int rowIndex=0;rowIndex<10;++rowIndex){
+        int y=tableTop+rowIndex*stride;place(2750+rowIndex,pad,y,stacked?width-pad*2:label,stacked?line:row);
+        for(int mode=0;mode<2;++mode){int n=mode*10+rowIndex,x=pad+label+mode*(column+gap),cy=y;
+            ShowWindow(GetDlgItem(h,2860+n),stacked?SW_SHOW:SW_HIDE);
+            if(stacked){cy=y+line+mode*(row+gap);place(2860+n,pad,cy,std::max(80,width-pad*2-column-gap),row);x=width-pad-column;}
+            place(2820+n,x,cy,swatch,row);place(2800+n,x+swatch+gap,cy,edit,row);
+        }
+    }
+    int after=tableTop+10*stride;place(2899,pad,after,width-pad*2,line);place(2746,pad,after+line+gap,width-pad*2,UiLineHeight()*3);
+    SetWindowPos(GetDlgItem(h,2747),nullptr,0,state->viewport,width,height-state->viewport,SWP_NOACTIVATE|SWP_NOZORDER);
+    SetWindowPos(GetDlgItem(h,Defaults),nullptr,pad,height-row-10,130,row,SWP_NOACTIVATE|SWP_NOZORDER);SetWindowPos(GetDlgItem(h,IDOK),nullptr,width-230,height-row-10,100,row,SWP_NOACTIVATE|SWP_NOZORDER);SetWindowPos(GetDlgItem(h,IDCANCEL),nullptr,width-120,height-row-10,108,row,SWP_NOACTIVATE|SWP_NOZORDER);
+    state->layout=false;InvalidateRect(h,nullptr,TRUE);
+}
+void RevealFontControl(HWND h,HWND child){
+    auto state=reinterpret_cast<DialogState*>(GetWindowLongPtrW(h,DWLP_USER));if(!state||!state->ready||!child||GetParent(child)!=h)return;
+    int id=GetDlgCtrlID(child);if(id==Defaults||id==IDOK||id==IDCANCEL)return;
+    RECT r{};GetWindowRect(child,&r);MapWindowPoints(nullptr,h,reinterpret_cast<POINT*>(&r),2);int height=std::min(int(r.bottom-r.top),UiControlHeight());
+    int delta=r.top<0?r.top:r.top+height>state->viewport?r.top+height-state->viewport:0;
+    if(delta){state->scroll+=delta;LayoutFontDialog(h);}
+}
+LRESULT CALLBACK FontFocusProc(HWND h,UINT m,WPARAM wp,LPARAM lp,UINT_PTR id,DWORD_PTR){
+    if(m==WM_SETFOCUS)PostMessageW(GetParent(h),WM_APP+25,reinterpret_cast<WPARAM>(h),0);
+    if(m==WM_NCDESTROY)RemoveWindowSubclass(h,FontFocusProc,id);return DefSubclassProc(h,m,wp,lp);
+}
+void PaintSwatch(HWND dialog,DRAWITEMSTRUCT* draw){
+    int saved=SaveDC(draw->hDC);auto r=draw->rcItem;bool valid=true;COLORREF color=0;
+    try{color=ParseObservationRgb(Text(GetDlgItem(dialog,2800+int(draw->CtlID)-2820)));}catch(...){valid=false;}
+    auto brush=CreateSolidBrush(valid?color:ThemeBackground());FillRect(draw->hDC,&r,brush);DeleteObject(brush);
+    auto border=CreateSolidBrush(ThemeIsDark()?RGB(190,190,190):RGB(80,80,80));FrameRect(draw->hDC,&r,border);DeleteObject(border);
+    if(!valid){auto pen=CreatePen(PS_SOLID,2,RGB(220,70,70));auto old=SelectObject(draw->hDC,pen);MoveToEx(draw->hDC,r.left+3,r.top+3,nullptr);LineTo(draw->hDC,r.right-3,r.bottom-3);MoveToEx(draw->hDC,r.right-3,r.top+3,nullptr);LineTo(draw->hDC,r.left+3,r.bottom-3);SelectObject(draw->hDC,old);DeleteObject(pen);}RestoreDC(draw->hDC,saved);
+}
 INT_PTR CALLBACK FontDialog(HWND h,UINT m,WPARAM wp,LPARAM lp){
     auto state=reinterpret_cast<DialogState*>(GetWindowLongPtrW(h,DWLP_USER));
-    if(m==WM_INITDIALOG){state=reinterpret_cast<DialogState*>(lp);SetWindowLongPtrW(h,DWLP_USER,lp);SetWindowTextW(h,L"フォント");RECT bounds{0,0,580,560};AdjustWindowRectEx(&bounds,DWORD(GetWindowLongPtrW(h,GWL_STYLE)),FALSE,DWORD(GetWindowLongPtrW(h,GWL_EXSTYLE)));SetWindowPos(h,nullptr,0,0,bounds.right-bounds.left,bounds.bottom-bounds.top,SWP_NOMOVE|SWP_NOZORDER);
-        auto control=[&](const wchar_t* type,const wchar_t* text,DWORD style,int x,int y,int w,int height,int id){auto child=CreateWindowExW(0,type,text,WS_CHILD|WS_VISIBLE|style,x,y,w,height,h,reinterpret_cast<HMENU>(INT_PTR(id)),GetModuleHandleW(nullptr),nullptr);SendMessageW(child,WM_SETFONT,reinterpret_cast<WPARAM>(UiFont()),FALSE);return child;};
-        control(L"STATIC",L"アプリ内の文字表示に使用するフォントとサイズ",0,12,12,490,26,0);
-        auto fonts=control(L"COMBOBOX",L"",CBS_DROPDOWNLIST|WS_TABSTOP|WS_VSCROLL,12,44,490,320,Family);
+    if(m==WM_INITDIALOG){
+        state=reinterpret_cast<DialogState*>(lp);SetWindowLongPtrW(h,DWLP_USER,lp);SetWindowTextW(h,L"フォント");
+        auto control=[&](const wchar_t* type,const wchar_t* text,DWORD style,int id){auto child=CreateWindowExW(0,type,text,WS_CHILD|WS_VISIBLE|style,0,0,1,1,h,reinterpret_cast<HMENU>(INT_PTR(id)),GetModuleHandleW(nullptr),nullptr);SendMessageW(child,WM_SETFONT,reinterpret_cast<WPARAM>(UiFont()),FALSE);SetWindowSubclass(child,FontFocusProc,617,0);return child;};
+        control(L"STATIC",L"アプリ内の文字表示に使用するフォントとサイズ",0,2740);
+        auto fonts=control(L"COMBOBOX",L"",CBS_DROPDOWNLIST|CBS_OWNERDRAWFIXED|CBS_HASSTRINGS|WS_TABSTOP|WS_VSCROLL,Family);
         SendMessageW(fonts,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(L"フォント：既定"));
         LOGFONTW lf{};lf.lfCharSet=DEFAULT_CHARSET;std::set<std::wstring> families;auto dc=GetDC(h);EnumFontFamiliesExW(dc,&lf,FontFamily,reinterpret_cast<LPARAM>(&families),0);ReleaseDC(h,dc);
         int selected=0,i=1;for(auto& name:families){auto label=L"フォント："+name;SendMessageW(fonts,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(label.c_str()));if(_wcsicmp(name.c_str(),state->name.c_str())==0)selected=i;++i;}SendMessageW(fonts,CB_SETCURSEL,selected,0);
-        control(L"STATIC",L"フォントサイズ（pt）",0,12,82,180,26,0);
-        auto sizes=control(L"COMBOBOX",L"",CBS_DROPDOWNLIST|WS_TABSTOP,200,80,100,260,Size);for(int n=10;n<=24;n+=2){auto text=std::to_wstring(n);SendMessageW(sizes,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(text.c_str()));}SendMessageW(sizes,CB_SETCURSEL,(state->pt-10)/2,0);
-        control(L"STATIC",L"観測文字色（#RRGGBB）",0,12,118,210,24,0);
-        control(L"STATIC",L"標準",0,230,118,120,24,0);
-        control(L"STATIC",L"ナイトモード",0,370,118,180,24,0);
+        control(L"STATIC",L"フォントサイズ（pt）",0,2741);
+        auto sizes=control(L"COMBOBOX",L"",CBS_DROPDOWNLIST|CBS_OWNERDRAWFIXED|CBS_HASSTRINGS|WS_TABSTOP,Size);for(int n=10;n<=24;n+=2){auto text=std::to_wstring(n);SendMessageW(sizes,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(text.c_str()));}SendMessageW(sizes,CB_SETCURSEL,(state->pt-10)/2,0);
+        control(L"STATIC",L"観測文字色（#RRGGBB）",0,2742);control(L"STATIC",L"標準",0,2743);control(L"STATIC",L"ナイトモード",0,2744);
         const wchar_t* labels[]{L"日時（日付）",L"時刻",L"コンテンツ（通常）",L"コンテンツ URL",L"コンテンツ ユーザーID",L"タグ join",L"タグ leave",L"タグ world",L"タグ movie",L"タグ other"};
-        for(int row=0;row<10;++row){
-            int y=146+row*27;
-            control(L"STATIC",labels[row],0,12,y+2,210,24,0);
-            for(int mode=0;mode<2;++mode){
-                auto edit=control(L"EDIT",FormatObservationRgb(state->colors[mode][row]).c_str(),WS_BORDER|ES_AUTOHSCROLL|WS_TABSTOP,230+mode*140,y,125,24,2800+mode*10+row);
-                SendMessageW(edit,EM_SETLIMITTEXT,7,0);
-            }
-        }
-        control(L"STATIC",L"",0,12,420,550,26,2899);
-        control(L"STATIC",Warning,0,12,450,550,50,0);
-        control(L"BUTTON",L"既定に戻す",WS_TABSTOP,12,518,130,28,Defaults);control(L"BUTTON",L"適用",WS_TABSTOP|BS_DEFPUSHBUTTON,342,518,100,28,IDOK);control(L"BUTTON",L"キャンセル",WS_TABSTOP,450,518,112,28,IDCANCEL);
-        ScaleUiDialog(h);if(state->inspect)SetTimer(h,51,100,nullptr);return TRUE;
+        for(int row=0;row<10;++row){control(L"STATIC",labels[row],0,2750+row);for(int mode=0;mode<2;++mode){int n=mode*10+row;
+            control(L"STATIC",mode?L"ナイトモード":L"標準",0,2860+n);control(L"STATIC",L"",SS_OWNERDRAW,2820+n);
+            auto edit=control(L"EDIT",FormatObservationRgb(state->colors[mode][row]).c_str(),WS_BORDER|ES_AUTOHSCROLL|WS_TABSTOP,2800+n);SendMessageW(edit,EM_SETLIMITTEXT,7,0);
+        }}
+        control(L"STATIC",L"",0,2899);control(L"STATIC",Warning,0,2746);control(L"STATIC",L"",SS_OWNERDRAW,2747);
+        control(L"BUTTON",L"既定に戻す",WS_TABSTOP,Defaults);control(L"BUTTON",L"適用",WS_TABSTOP|BS_DEFPUSHBUTTON,IDOK);control(L"BUTTON",L"キャンセル",WS_TABSTOP,IDCANCEL);
+        RECT bounds{0,0,std::max(640,UiScale(600))+GetSystemMetrics(SM_CXVSCROLL),std::max(580,UiScale(560))};AdjustWindowRectEx(&bounds,DWORD(GetWindowLongPtrW(h,GWL_STYLE)),FALSE,DWORD(GetWindowLongPtrW(h,GWL_EXSTYLE)));
+        MONITORINFO monitor{sizeof(monitor)};GetMonitorInfoW(MonitorFromWindow(h,MONITOR_DEFAULTTONEAREST),&monitor);
+        SetWindowPos(h,nullptr,0,0,std::min(bounds.right-bounds.left,monitor.rcWork.right-monitor.rcWork.left-24),std::min(bounds.bottom-bounds.top,monitor.rcWork.bottom-monitor.rcWork.top-24),SWP_NOMOVE|SWP_NOZORDER);
+        state->ready=true;ApplyDialogTheme(h);LayoutFontDialog(h);if(state->inspect)SetTimer(h,51,100,nullptr);return TRUE;
+    }
+    if(m==WM_SIZE){LayoutFontDialog(h);return TRUE;}
+    if(m==WM_GETMINMAXINFO){RECT r{0,0,480+GetSystemMetrics(SM_CXVSCROLL),320};AdjustWindowRectEx(&r,DWORD(GetWindowLongPtrW(h,GWL_STYLE)),FALSE,DWORD(GetWindowLongPtrW(h,GWL_EXSTYLE)));reinterpret_cast<MINMAXINFO*>(lp)->ptMinTrackSize={r.right-r.left,r.bottom-r.top};return TRUE;}
+    if(m==WM_APP+25){RevealFontControl(h,reinterpret_cast<HWND>(wp));return TRUE;}
+    if(state&&(m==WM_VSCROLL||m==WM_MOUSEWHEEL)){
+        int next=state->scroll;if(m==WM_MOUSEWHEEL){state->wheel+=GET_WHEEL_DELTA_WPARAM(wp);next-=state->wheel/WHEEL_DELTA*UiLineHeight()*3;state->wheel%=WHEEL_DELTA;}
+        else{SCROLLINFO si{sizeof(si),SIF_TRACKPOS};GetScrollInfo(h,SB_VERT,&si);switch(LOWORD(wp)){case SB_TOP:next=0;break;case SB_BOTTOM:next=state->extent;break;case SB_LINEUP:next-=UiLineHeight();break;case SB_LINEDOWN:next+=UiLineHeight();break;case SB_PAGEUP:next-=state->viewport;break;case SB_PAGEDOWN:next+=state->viewport;break;case SB_THUMBTRACK:case SB_THUMBPOSITION:next=si.nTrackPos;break;default:return TRUE;}}
+        state->scroll=next;LayoutFontDialog(h);return TRUE;
     }
     if(m==WM_TIMER&&wp==51){KillTimer(h,51);try{state->inspect(h);}catch(...){state->error=std::current_exception();EndDialog(h,IDCANCEL);}return TRUE;}
     if(m==WM_ERASEBKGND){RECT r{};GetClientRect(h,&r);FillRect(reinterpret_cast<HDC>(wp),&r,ThemeBrush());return TRUE;}
     if(m==WM_NOTIFY&&reinterpret_cast<NMHDR*>(lp)->code==NM_CUSTOMDRAW){SetWindowLongPtrW(h,DWLP_MSGRESULT,ThemeNotify(reinterpret_cast<NMHDR*>(lp)));return TRUE;}
+    if(m==WM_DRAWITEM){auto draw=reinterpret_cast<DRAWITEMSTRUCT*>(lp);if(draw->CtlID==2747){FillRect(draw->hDC,&draw->rcItem,ThemeBrush());return TRUE;}if(draw->CtlID>=2820&&draw->CtlID<2840){PaintSwatch(h,draw);return TRUE;}if(ThemeDrawItem(draw))return TRUE;}
+    if(m==WM_MEASUREITEM&&reinterpret_cast<MEASUREITEMSTRUCT*>(lp)->CtlType==ODT_COMBOBOX){reinterpret_cast<MEASUREITEMSTRUCT*>(lp)->itemHeight=UiControlHeight()-6;return TRUE;}
+    if(m==WM_THEMECHANGED||m==WM_SYSCOLORCHANGE){ApplyDialogTheme(h);return TRUE;}
     if(m==WM_CTLCOLORSTATIC||m==WM_CTLCOLOREDIT||m==WM_CTLCOLORLISTBOX||m==WM_CTLCOLORBTN)return ThemeControlColor(reinterpret_cast<HDC>(wp),reinterpret_cast<HWND>(lp));
-    if(m==WM_COMMAND){if(LOWORD(wp)==Defaults){SendDlgItemMessageW(h,Family,CB_SETCURSEL,0,0);SendDlgItemMessageW(h,Size,CB_SETCURSEL,1,0);
-            auto defaults=DefaultObservationColors();
-            for(int mode=0;mode<2;++mode)for(int row=0;row<10;++row)SetDlgItemTextW(h,2800+mode*10+row,FormatObservationRgb(defaults[mode][row]).c_str());
-            SetDlgItemTextW(h,2899,L"");return TRUE;}
-        if(LOWORD(wp)==IDCANCEL){EndDialog(h,IDCANCEL);return TRUE;}
-        if(LOWORD(wp)==IDOK){int family=int(SendDlgItemMessageW(h,Family,CB_GETCURSEL,0,0)),size=int(SendDlgItemMessageW(h,Size,CB_GETCURSEL,0,0));if(family<0||size<0)return TRUE;
+    if(m==WM_COMMAND){
+        int id=LOWORD(wp);if(id>=2800&&id<2820&&HIWORD(wp)==EN_CHANGE){InvalidateRect(GetDlgItem(h,2820+id-2800),nullptr,TRUE);return TRUE;}
+        if(id==Defaults){SendDlgItemMessageW(h,Family,CB_SETCURSEL,0,0);SendDlgItemMessageW(h,Size,CB_SETCURSEL,1,0);
+            auto defaults=DefaultObservationColors();for(int mode=0;mode<2;++mode)for(int row=0;row<10;++row)SetDlgItemTextW(h,2800+mode*10+row,FormatObservationRgb(defaults[mode][row]).c_str());SetDlgItemTextW(h,2899,L"");return TRUE;}
+        if(id==IDCANCEL){EndDialog(h,IDCANCEL);return TRUE;}
+        if(id==IDOK){int family=int(SendDlgItemMessageW(h,Family,CB_GETCURSEL,0,0)),size=int(SendDlgItemMessageW(h,Size,CB_GETCURSEL,0,0));if(family<0||size<0)return TRUE;
             auto colors=state->colors;
-            try{
-                for(int mode=0;mode<2;++mode)for(int row=0;row<10;++row)colors[mode][row]=ParseObservationRgb(Text(GetDlgItem(h,2800+mode*10+row)));
-            }catch(...){SetDlgItemTextW(h,2899,L"色は#RRGGBB形式の16進数6桁で入力してください。");return TRUE;}
+            for(int mode=0;mode<2;++mode)for(int row=0;row<10;++row){auto edit=GetDlgItem(h,2800+mode*10+row);try{colors[mode][row]=ParseObservationRgb(Text(edit));}catch(...){SetDlgItemTextW(h,2899,L"色は#RRGGBB形式の16進数6桁で入力してください。");SetFocus(edit);RevealFontControl(h,edit);MessageBeep(MB_ICONWARNING);return TRUE;}}
             auto text=Text(GetDlgItem(h,Family));std::wstring name=family==0?L"":text.substr(std::wstring(L"フォント：").size());int pt=10+size*2;
             if((!name.empty()||pt!=12)&&(name!=app.fontName||pt!=app.fontPt)&&MessageBoxW(h,Warning,L"フォント変更の注意",MB_OKCANCEL|MB_ICONWARNING)!=IDOK)return TRUE;
-            state->colors=colors;state->name=name;state->pt=pt;EndDialog(h,IDOK);return TRUE;}}
+            state->colors=colors;state->name=name;state->pt=pt;EndDialog(h,IDOK);return TRUE;
+        }
+    }
     if(m==WM_CLOSE){EndDialog(h,IDCANCEL);return TRUE;}return FALSE;
 }
 }
@@ -109,7 +173,7 @@ void SetAppFont(const std::wstring& name,int pt,bool persist){
     if(persist)SaveSettings();
 }
 void ShowFontDialog(const std::function<void(HWND)>& inspect){
-    DialogState state{inspect,app.fontName,app.fontPt};state.colors=app.observationColors;struct Template{DLGTEMPLATE d;WORD menu,cls,title;}t{{WS_POPUP|WS_CAPTION|WS_SYSMENU|DS_MODALFRAME|DS_CENTER,0,0,0,0,300,150},0,0,0};
+    DialogState state{inspect,app.fontName,app.fontPt};state.colors=app.observationColors;struct Template{DLGTEMPLATE d;WORD menu,cls,title;}t{{WS_POPUP|WS_CAPTION|WS_SYSMENU|WS_THICKFRAME|WS_VSCROLL|WS_CLIPCHILDREN|DS_MODALFRAME|DS_CENTER,0,0,0,0,300,150},0,0,0};
     auto answer=DialogBoxIndirectParamW(GetModuleHandleW(nullptr),&t.d,app.window,FontDialog,reinterpret_cast<LPARAM>(&state));if(state.error)std::rethrow_exception(state.error);if(answer==IDOK){app.observationColors=state.colors;SetAppFont(state.name,state.pt);RefreshObservationAppearance();SaveSettings();}
 }
 

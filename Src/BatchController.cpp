@@ -1,4 +1,5 @@
 ﻿#include "ViewerRuntime.h"
+#include "ImageExport.h"
 #include <imm.h>
 #include <future>
 #include <set>
@@ -163,7 +164,7 @@ bool HandleBatchResult(Result& result) {
     if(result.progress){if(app.saving)SetActivity(result.text);return true;}
     StopActivity();app.saving=false;app.editorUi.Enable(true);
     app.batchCompleted.insert(app.batchCompleted.end(),result.files.begin(),result.files.end());
-    auto completed=result.files.size();std::wstring report=BatchResultCounts(job.files.size(),completed,!result.error.empty());
+    auto completed=result.files.size();for(size_t i=0;i<completed;++i)ImageExportSaved(job.files[i],result.files[i]);std::wstring report=BatchResultCounts(job.files.size(),completed,!result.error.empty());
     if(!result.error.empty())report+=L"\r\n保存できませんでした。入力の変更・アクセス権・空き容量を確認してください。";
     if(!result.text.empty())report+=L"\r\n中止またはバックアップに関する通知があります。";
     // Recovery locations must remain available independently of the count-only result.

@@ -2,6 +2,8 @@
 #include "UpdateChecker.h"
 #include "LicenseUi.h"
 #include "ViewerRuntime.h"
+#include "ImageExport.h"
+#include "SevenZip.h"
 #include <unordered_set>
 #include <windowsx.h>
 #include <richedit.h>
@@ -122,7 +124,7 @@ void LoadSettings() {
         app.autoBackup=settings.autoBackup;app.backupLimit=settings.backupLimit;app.darkTheme=settings.darkTheme;app.metadataSearch=settings.metadataSearch;
         app.autoThumbnails=settings.autoThumbnails;app.sideWidth=settings.sideWidth;app.sideHeight=settings.sideHeight;app.manualThumbnailWidth=settings.thumbnailWidth;
         app.residentMode=settings.residentMode;app.residentOcr=settings.residentOcr;app.diskCache=settings.diskCache;app.bookmarkCache=settings.bookmarkCache;app.diskCacheMiB=settings.diskCacheMiB;app.diskCacheMinutes=settings.diskCacheMinutes;app.diskCacheVisits=settings.diskCacheVisits;
-        app.observationColors=settings.observationColors;app.observationWrap=settings.observationWrap;app.observationMB=settings.observationMB;app.memoryCache=settings.memoryCache; app.cacheMB = settings.cacheMB; app.saveHistory = settings.saveHistory; app.bookmarks = std::move(settings.bookmarks);
+        app.observationAuto=settings.observationAuto;app.observationAutoFrequency=settings.observationAutoFrequency;app.observationColors=settings.observationColors;app.observationWrap=settings.observationWrap;app.observationMB=settings.observationMB;app.memoryCache=settings.memoryCache; app.cacheMB = settings.cacheMB; app.saveHistory = settings.saveHistory; app.bookmarks = std::move(settings.bookmarks);
     } catch (...) {
         app.settingsProtected = true;
         app.settingsError = L"設定の読込みに失敗しました。元のsettings.jsonを保全し、今回は設定を保存しません。";
@@ -133,7 +135,7 @@ void SaveSettings(bool notify) {
     try {
         ViewerSettings settings;settings.fontName=app.fontName;settings.fontPt=app.fontPt;settings.backgroundPath=app.backgroundPath;settings.backgroundCopies=app.backgroundCopies;settings.backgroundThemes=app.backgroundThemes;settings.hideFileNames=app.hideFileNames;settings.updateAttemptUtc=app.updateAttemptUtc;settings.updateSuccessUtc=app.updateSuccessUtc;settings.showBackupImages=app.showBackupImages;settings.navigation=app.navigation;settings.navigationIndex=app.navigationIndex;settings.idLinks=app.idLinks;settings.sortMode=app.sortMode;settings.mdbEnabled=app.mdbEnabled;settings.mdbMode=app.mdbMode;settings.mdbCapacityMB=app.mdbCapacityMB;settings.categoryMode=app.categoryMode;
         settings.autoThumbnails=app.autoThumbnails;settings.sideWidth=app.sideWidth;settings.sideHeight=app.sideHeight;
-        settings.thumbnailWidth = std::clamp((( (app.autoThumbnails?app.manualThumbnailWidth:app.thumbnailWidth)+16)/32)*32,ThumbnailMin,ThumbnailMax); settings.observationColors=app.observationColors;settings.observationWrap=app.observationWrap;settings.observationMB=app.observationMB;settings.memoryCache=app.memoryCache; settings.cacheMB = app.cacheMB; settings.saveHistory = app.saveHistory;
+        settings.thumbnailWidth = std::clamp((( (app.autoThumbnails?app.manualThumbnailWidth:app.thumbnailWidth)+16)/32)*32,ThumbnailMin,ThumbnailMax); settings.observationAuto=app.observationAuto;settings.observationAutoFrequency=app.observationAutoFrequency;settings.observationColors=app.observationColors;settings.observationWrap=app.observationWrap;settings.observationMB=app.observationMB;settings.memoryCache=app.memoryCache; settings.cacheMB = app.cacheMB; settings.saveHistory = app.saveHistory;
         settings.residentMode=app.residentMode;settings.residentOcr=app.residentOcr;settings.diskCache=app.diskCache;settings.bookmarkCache=app.bookmarkCache;settings.diskCacheMiB=app.diskCacheMiB;settings.diskCacheMinutes=app.diskCacheMinutes;settings.diskCacheVisits=app.diskCacheVisits;
         settings.autoBackup=app.autoBackup;settings.backupLimit=app.backupLimit;settings.darkTheme=app.darkTheme;settings.metadataSearch=app.metadataSearch;
         settings.last = app.last; settings.layout = app.layout; settings.history = app.recent; settings.bookmarks = app.bookmarks;
@@ -214,7 +216,7 @@ std::wstring Info(IWICBitmapDecoder* decoder, IWICBitmapFrameDecode* frame, cons
 }
 void Queue(Job job, bool priority) {
     if(job.kind==0||job.kind==6)job.sortMode=app.sortMode;
-    if(job.kind==2){try{job.sourceKey=ThumbnailCache::Key(job.path);}catch(...){}}
+    if(job.kind==2){job.previewImage=SidePreviewEnabled();try{job.sourceKey=ThumbnailCache::Key(job.path);}catch(...){}}
     { std::lock_guard<std::mutex> lock(app.mutex); if (priority) app.jobs.push_front(std::move(job)); else app.jobs.push_back(std::move(job)); }
     app.wake.notify_all();
 }
@@ -373,6 +375,8 @@ int WheelThumbnailWidth(int width, int& remainder, int delta) {
 }
 LRESULT CALLBACK ImagesProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam, UINT_PTR id, DWORD_PTR) {
     if(MdbGroupInput(window,message,wparam,lparam))return 0;
+    if(message==WM_RBUTTONDOWN||message==WM_RBUTTONDBLCLK){LVHITTESTINFO hit{};hit.pt={GET_X_LPARAM(lparam),GET_Y_LPARAM(lparam)};int index=ListView_HitTest(window,&hit);if(index<0){SetFocus(window);return 0;}if(ListView_GetItemState(window,index,LVIS_SELECTED)&LVIS_SELECTED){SetFocus(window);if(!app.saving&&!app.backupBusy){ListView_SetItemState(window,index,LVIS_FOCUSED,LVIS_FOCUSED);if(!app.editing)ScheduleSelectionUpdate();}return 0;}}
+    if(message==WM_CONTEXTMENU){if(lparam==LPARAM(-1)){POINT point{8,8};int index=ListView_GetNextItem(window,-1,LVNI_FOCUSED);RECT item{};if(index>=0&&ListView_GetItemRect(window,index,&item,LVIR_BOUNDS))point={item.left,item.bottom};ClientToScreen(window,&point);ShowImageExportMenu(point);}return 0;}
     LRESULT tooltipResult=0;if(MdbHeaderTooltip(window,message,lparam,tooltipResult))return tooltipResult;
     if(message==WM_XBUTTONUP){NavigateHistory(GET_XBUTTON_WPARAM(wparam)==XBUTTON1?-1:1);return TRUE;}
     if (message == WM_SETFONT) app.imageLabelsDirty = true;
@@ -391,6 +395,7 @@ LRESULT CALLBACK ImagesProc(HWND window, UINT message, WPARAM wparam, LPARAM lpa
     BeginMdbInput(window,message,wparam,lparam);
     auto result = DefSubclassProc(window, message, wparam, lparam);
     EndMdbInput(window,message);
+    if(message==WM_RBUTTONUP){POINT point{GET_X_LPARAM(lparam),GET_Y_LPARAM(lparam)};ClientToScreen(window,&point);ShowImageExportMenu(point);}
     if (message == WM_MOUSEWHEEL || message == WM_VSCROLL || message == WM_HSCROLL || message == WM_KEYDOWN || message == WM_SIZE)
         SetTimer(app.window, ThumbnailTimer, 30, nullptr);
     return result;
@@ -406,7 +411,7 @@ void Results() {
         if(HandleMdbApplyResult(result))continue;
         if(job.kind==-1){AcceptBackdrop(result);continue;}
         if(job.kind==5){
-            if(!CurrentJob(job)||job.index!=app.selected||job.sourceKey!=app.previewSourceKey)continue;
+            if(!SidePreviewEnabled()||!CurrentJob(job)||job.index!=app.selected||job.sourceKey!=app.previewSourceKey)continue;
             try{if(job.sourceKey!=ThumbnailCache::Key(job.path))result.error=L"ファイルが変更されました。ロードで再読込みしてください。";}catch(...){result.error=L"ファイルを確認できません。ロードで再読込みしてください。";}
             if(result.error.empty()&&!result.pixels.data.empty()){
                 app.previewPixels=std::move(result.pixels);app.previewOriginal=true;app.previewDedicated=true;
@@ -439,13 +444,14 @@ void Results() {
         if(job.kind==4&&result.progress){if(app.saving)SetActivity(result.text);continue;}
         if(HandleBatchResult(result))continue;
         if(job.kind>=7){if(job.kind==7){app.backupBusy=false;UpdateEditorControls();if(CurrentJob(job)&&result.error.empty())ChooseBackupDeletion(result.backups);else Counts(L"バックアップ一覧取得失敗: "+result.error);}
-            else{app.backupBusy=false;UpdateEditorControls();app.cache.Clear();OpenFolder(app.folder,true,L"",false);auto message=result.error.empty()?L"バックアップ整理完了。削除できなかった件数: "+std::to_wstring(result.failures):L"バックアップ整理失敗: "+result.error;if(!result.text.empty())message+=L"\r\n"+result.text;Counts(message);if(result.failures||!result.error.empty()||!result.text.empty())MessageBoxW(app.window,message.c_str(),L"バックアップ整理",MB_OK|MB_ICONWARNING);}continue;
+            else{app.backupBusy=false;UpdateEditorControls();app.cache.Clear();if(!app.folder.empty())OpenFolder(app.folder,true,L"",false);auto message=result.error.empty()?L"バックアップ整理完了。削除できなかった件数: "+std::to_wstring(result.failures):L"バックアップ整理失敗: "+result.error;if(!result.text.empty())message+=L"\r\n"+result.text;Counts(message);if(result.failures||!result.error.empty()||!result.text.empty())MessageBoxW(app.window,message.c_str(),L"バックアップ整理",MB_OK|MB_ICONWARNING);}continue;
         }
         if (job.kind == 4) {
             StopActivity();app.saving=false; app.editorUi.Enable(true);
             if(!result.error.empty()) {
                 app.afterSave={}; SetWindowTextW(app.editStatus,(L"保存失敗: "+result.error).c_str()); UpdateEditorControls();
             } else {
+                ImageExportSaved(job.path,job.destination);
                 auto next=std::move(app.afterSave); app.afterSave={}; app.editing=false; app.cache.Clear();
                 SetWindowTextW(app.editStatus,(L"保存完了: "+job.destination).c_str());UpdateEditorControls();Layout();
                 if(next){app.transitionBypass=true;next();app.transitionBypass=false;if(app.closing)return;}
@@ -521,9 +527,9 @@ void Results() {
                 app.itemSlots[job.index] = slot;
                 app.thumbnailKeys[job.index]=job.sourceKey;
                 LVITEMW item{}; item.mask = LVIF_IMAGE; item.iItem = job.index; item.iImage = image; ListView_SetItem(app.list, &item);
-                if(job.index==app.selected&&!app.previewDedicated){++app.previewRevision;app.previewPixels=result.pixels;InvalidateRect(app.preview,nullptr,TRUE);UpdateEditorControls();}
+                if(SidePreviewEnabled()&&job.index==app.selected&&!app.previewDedicated){++app.previewRevision;app.previewPixels=result.pixels;InvalidateRect(app.preview,nullptr,TRUE);UpdateEditorControls();}
             } else {
-                if(job.index==app.selected&&!app.previewDedicated){app.previewFailed=true;++app.previewRevision;app.previewPixels={};app.metadataReady=false;UpdateEditorControls();InvalidateRect(app.preview,nullptr,TRUE);}
+                if(SidePreviewEnabled()&&job.index==app.selected&&!app.previewDedicated){app.previewFailed=true;++app.previewRevision;app.previewPixels={};app.metadataReady=false;UpdateEditorControls();InvalidateRect(app.preview,nullptr,TRUE);}
                 app.thumbnailFailed[job.index] = true;
                 app.dirtyImageLabels.push_back(job.index);
                 ArrangeImages();
@@ -532,9 +538,9 @@ void Results() {
             if(app.categoryMode&&ListView_IsGroupViewEnabled(app.list)){for(int i:app.wantedItems)ready=ready&&app.thumbnailDone[i];}else for (int i = app.wantedFirst; i <= app.wantedLast; ++i) ready = ready && app.thumbnailDone[i];
             if (ready) Counts(app.thumbnailBudgetLimited ? L"キャッシュ上限により表示範囲の一部を保持しています。" : L"表示範囲のサムネイル読込み完了");
         } else if (job.selection == app.selection && job.index == app.selected) {
-            if(result.error.empty()&&!result.pixels.data.empty()){app.previewPixels=std::move(result.pixels);app.previewDedicated=true;app.previewFailed=false;app.previewSourceKey=job.sourceKey;++app.previewRevision;ScheduleOriginalPreview();}
+            if(SidePreviewEnabled()&&result.error.empty()&&!result.pixels.data.empty()){app.previewPixels=std::move(result.pixels);app.previewDedicated=true;app.previewFailed=false;app.previewSourceKey=job.sourceKey;++app.previewRevision;ScheduleOriginalPreview();}
             app.editable=std::move(result.editable); app.editError=result.editError;
-            app.metadataReady=result.error.empty() && result.editError.empty() && !app.previewFailed; UpdateEditorControls();
+            app.metadataReady=result.error.empty() && result.editError.empty() ; UpdateEditorControls();
             auto text = result.error.empty() ? result.text : job.path + L"\r\n\r\n読込みエラー: " + result.error;
             if (!result.error.empty()) text += L"\r\n" + result.summary.notes + result.summary.xmpDetail;
             ShowSummary(result.summary, result.error.empty() ? L"" : L"画像読込みエラー。解像度を取得できません。\r\n");
@@ -757,8 +763,9 @@ INT_PTR ShowCacheLimitDialog(int& mb) {
 HMENU BuildOptionsMenu() {
     auto menu = CreatePopupMenu();
     AppendMenuW(menu,MF_STRING,19,L"背景画像…");AppendMenuW(menu,MF_STRING|((HasBackdrop()||!app.backgroundPath.empty())?0:MF_GRAYED),20,L"背景画像を解除");
+    AppendMenuW(menu,MF_STRING,22,L"エクスポート設定…");
     AppendMenuW(menu,MF_STRING,17,L"MDB設定…");AppendMenuW(menu,MF_STRING,18,L"フォント…");
-    AppendMenuW(menu,MF_STRING|(app.hideFileNames?MF_CHECKED:0),16,app.hideFileNames?L"ファイル名省略: ON":L"ファイル名省略: OFF");
+    AppendMenuW(menu,MF_STRING|(app.hideFileNames?MF_CHECKED:0),16,app.hideFileNames?L"表示切替: B":L"表示切替: A");
     AppendMenuW(menu,MF_STRING|(app.idLinks?MF_CHECKED:0),15,app.idLinks?L"ページを開くボタン: ON":L"ページを開くボタン: OFF");
     AppendMenuW(menu,MF_STRING|(app.residentMode?MF_CHECKED:0),13,app.residentMode?L"常駐モード: ON":L"常駐モード: OFF");
     AppendMenuW(menu,MF_STRING|(app.residentOcr?MF_CHECKED:0),14,app.residentOcr?L"常駐OCR: ON（次回記録開始から）":L"常駐OCR: OFF（次回記録開始から）");
@@ -770,6 +777,7 @@ HMENU BuildOptionsMenu() {
     AppendMenuW(menu,MF_STRING|(app.autoBackup?MF_CHECKED:0),3,app.autoBackup?L"自動バックアップ: ON":L"自動バックアップ: OFF");
     auto backup=L"バックアップ作成数上限: "+std::to_wstring(app.backupLimit)+L"…";AppendMenuW(menu,MF_STRING,4,backup.c_str());
     AppendMenuW(menu,MF_STRING,5,L"バックアップ削除…");
+    AppendMenuW(menu,MF_STRING,21,L"旧バックアップを移行…");
     AppendMenuW(menu,MF_STRING|(app.darkTheme?MF_CHECKED:0),6,app.darkTheme?L"ナイトモード: ON（ダーク）":L"ナイトモード: OFF（ライト）");
     AppendMenuW(menu,MF_STRING|(app.metadataSearch?MF_CHECKED:0),7,app.metadataSearch?L"メタデータ検索モード: ON":L"メタデータ検索モード: OFF");
 
@@ -781,7 +789,9 @@ void OptionsMenu() {
     auto menu = BuildOptionsMenu();
     RECT rect{}; GetWindowRect(AppControl( Options), &rect);
     auto action = TrackUiMenu(menu, TPM_RETURNCMD | TPM_LEFTALIGN, rect.left, rect.bottom, app.window, nullptr); DestroyMenu(menu);
-    if(action==19){ChooseBackdrop();}
+    if(action==22){ShowExportSettings();}
+    else if(action==21){try{if(app.saving||app.backupBusy)return;auto ledger=AppDataFile(AppDirectory(),L"backups.json");auto records=ReadBackupLedger(ledger);size_t count=0;for(auto& e:records)if(fs::path(e.path).parent_path()!=BackupStorageFolder(ledger))++count;auto message=std::to_wstring(count)+L"件の旧管理バックアップをautobackupへ移行します。元画像との対応は保持し、容量超過時は古いABから整理します。移行元は検証後にごみ箱へ移動します。続けますか？";if(!count){MessageBoxW(app.window,L"移行対象はありません。",L"バックアップ移行",MB_OK);return;}if(MessageBoxW(app.window,message.c_str(),L"バックアップ移行",MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2)!=IDYES)return;Job job{15,app.generation};job.destination=ledger.wstring();app.backupBusy=true;UpdateEditorControls();Queue(std::move(job));}catch(const std::exception& e){MessageBoxW(app.window,winrt::to_hstring(e.what()).c_str(),L"バックアップ移行",MB_OK|MB_ICONERROR);}catch(...){MessageBoxW(app.window,L"バックアップ管理記録を確認してください。",L"バックアップ移行",MB_OK|MB_ICONERROR);}}
+    else if(action==19){ChooseBackdrop();}
     else if(action==20){ClearBackdrop();}
     else if(action==18){ShowFontDialog();}
     else if(action==17){ShowMdbDialog();}
@@ -900,7 +910,7 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lpa
     case WM_GETMINMAXINFO: reinterpret_cast<MINMAXINFO*>(lparam)->ptMinTrackSize={760,std::max(520,4*(UiControlHeight()+8)+180)};return 0;
     case WM_SIZE: if (wparam != SIZE_MINIMIZED) Layout(); return 0;
     case WM_TIMER:
-        if(wparam==RecordTimer){ObservationTick();RefreshMdbApplyUi();MdbTick();ScheduleBookmarkPrefetch();PollUpdateChecker();stage3::AutoTick();UpdateRecordingControls(true);RefreshOcrUi();RefreshPreview();if(!app.previewOriginalRequested)ScheduleOriginalPreview();return 0;}
+        if(wparam==RecordTimer){PollImageExport();ObservationTick();RefreshMdbApplyUi();MdbTick();ScheduleBookmarkPrefetch();PollUpdateChecker();stage3::AutoTick();UpdateRecordingControls(true);RefreshOcrUi();RefreshPreview();if(!app.previewOriginalRequested)ScheduleOriginalPreview();return 0;}
         if(wparam==ActivityTimer){++app.activityFrame;Status(L"");return 0;}
         if (wparam == ZoomTimer) { ApplyThumbnailSize(); return 0; }
         if (wparam == ThumbnailTimer) { KillTimer(window, ThumbnailTimer); ScheduleThumbnails(); return 0; } break;
@@ -974,6 +984,7 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lpa
     case WM_CLOSE: {
         FlushSelectionUpdate();
         if(app.closing)return 0;
+        if(!CloseImageExport())return 0;
         if(!GuardTransition([window]{SendMessageW(window,WM_CLOSE,0,0);}))return 0;
         KillTimer(window, ZoomTimer);
         KillTimer(window, ThumbnailTimer);StopActivity();CancelMdbApply();app.closing=true;StopUpdateChecker();StopOcrUi();StopObservation();stage3::Shutdown();TrayShutdown();
@@ -996,10 +1007,11 @@ void UpdateEditorControls(const MetadataEdit* snapshot,const std::wstring* valid
     EnableWindow(AppControl(3050),!app.saving&&!app.backupBusy&&!app.sorting&&!app.searching&&!app.folderPending);
     MetadataEdit local;if(!snapshot&&app.editing)local=app.editorUi.Read();const auto& edit=snapshot?*snapshot:local;
     auto error=validation?*validation:edit.Validate();
-    EnableWindow(app.editButton,(SelectedImageCount()>1||(app.metadataReady&&!IsFolderItem(app.selected)&&!app.previewPixels.data.empty())) && !app.editing && !app.saving && !app.backupBusy && !app.batchLoading && !app.sorting && !app.folderPending && app.selected>=0);
-    EnableWindow(app.saveButton,app.editing && !app.saving && !app.backupBusy && !app.sorting && edit.Changed() && error.empty());
+    EnableWindow(app.editButton,(SelectedImageCount()>1||(app.metadataReady&&!IsFolderItem(app.selected))) && !app.editing && !app.saving && !app.backupBusy && !app.batchLoading && !app.sorting && !app.folderPending && app.selected>=0);
+    EnableWindow(app.saveButton,app.editing && !ImageExportBusy() && !app.saving && !app.backupBusy && !app.sorting && edit.Changed() && error.empty());
     EnableWindow(app.cancelButton,app.editing && (!app.saving||!app.batchFiles.empty()) && !app.backupBusy && !app.sorting);SetWindowTextW(app.cancelButton,app.saving&&!app.batchFiles.empty()?L"一括保存中止":L"キャンセル");
     for(int id:{OpenPath,Browse,ResetView,History,Bookmarks,SearchButton,Options,SortMenu})EnableWindow(AppControl(id),!app.saving&&!app.backupBusy&&!app.sorting);
+    if(ImageExportBusy())EnableWindow(AppControl(Options),FALSE);
     UpdateNavigationControls();
     SetWindowPos(app.cancelButton,HWND_TOP,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
     RedrawWindow(app.cancelButton,nullptr,nullptr,RDW_INVALIDATE|RDW_ERASE|RDW_UPDATENOW);

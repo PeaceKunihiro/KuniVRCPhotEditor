@@ -27,7 +27,7 @@ struct ViewerSettings {
     std::vector<std::wstring> navigation; int navigationIndex=-1;
     ObservationColors observationColors=DefaultObservationColors();
     int observationMB=10;
-    bool observationWrap=true;
+    bool observationWrap=true,observationAuto=false; int observationAutoFrequency=1;
     bool memoryCache=true;
     bool bookmarkCache=false,diskCache=false; int diskCacheMiB=512,diskCacheMinutes=30,diskCacheVisits=5;
     bool mdbEnabled=false;int mdbMode=0,mdbCapacityMB=100,categoryMode=0;

@@ -13,7 +13,7 @@
 class DiskThumbnailCache {
 public:
     using Clock=std::chrono::steady_clock;
-    struct Config {bool enabled=false;size_t limit=512ull*1024*1024;int minutes=30,visits=5;bool bookmarkPriority=false;std::vector<std::wstring> bookmarks;};
+    struct Config {bool enabled=false;size_t limit=512ull*1024*1024;int minutes=30,visits=5;bool bookmarkPriority=false;std::vector<std::wstring> bookmarks;std::filesystem::path backupLedger;};
     struct Status {size_t bytes=0,entries=0;bool pending=false;std::wstring error;};
     ~DiskThumbnailCache(){Stop();}
     void Configure(const std::filesystem::path&,Config);
@@ -26,6 +26,7 @@ public:
     Presence Probe(const std::wstring&);
     bool Get(const std::wstring&,Pixels&,bool touch=true);
     bool Put(const std::wstring&,const std::wstring& source,const Pixels&,bool explicitFill=false);
+    bool EnsureBackupSpace(const std::wstring& protect);
     void Clear();
     Status GetStatus();
     struct FolderStatus {std::wstring folder;size_t entries=0,bytes=0;};
@@ -56,7 +57,7 @@ private:
     void Maintain();
     bool Snapshot(Config&,std::filesystem::path&,uint64_t&);
     bool Prepare(const std::filesystem::path&);
-    bool Trim(size_t,size_t extra=0,const std::wstring* incoming=nullptr);
+    bool Trim(size_t,size_t extra=0,const std::wstring* incoming=nullptr,const std::wstring& protect=L"");
     void FolderIndex(const std::filesystem::path&);
     void Publish(const std::wstring& error=L"");
 };

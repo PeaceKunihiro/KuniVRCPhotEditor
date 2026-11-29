@@ -5,7 +5,18 @@
 #include <regex>
 namespace {
 constexpr int ObservationMode=2701;
-HWND observationText{},observationMode{},observationStatus{},observationWrapButton{};
+HWND observationText{},observationMode{},observationStatus{},observationWrapButton{},observationAutoButton{};
+std::pair<DWORD,uint64_t> observationProcess{},observationSuppressed{};
+bool observationAutoManaged=false;
+ULONGLONG observationProcessNext=0;
+void ObservationAutoState(const std::vector<std::pair<DWORD,uint64_t>>& processes){
+    auto current=processes.size()==1?processes.front():std::pair<DWORD,uint64_t>{};
+    if(observationAutoManaged&&current!=observationProcess){SendMessageW(observationMode,CB_SETCURSEL,0,0);observationAutoManaged=false;}
+    observationProcess=current;
+    if(!app.observationAuto||processes.size()!=1||!current.second)return;
+    if(current==observationSuppressed)return;
+    if(SendMessageW(observationMode,CB_GETCURSEL,0,0)==0){SendMessageW(observationMode,CB_SETCURSEL,app.observationAutoFrequency,0);observationAutoManaged=true;}
+}
 std::wstring observationDisplay;
 int observationFrequency=0;
 ULONGLONG observationNext=0;
@@ -248,23 +259,29 @@ void CreateObservation(){
     observationText=CreateWindowExW(WS_EX_CLIENTEDGE,MSFTEDIT_CLASS,L"",WS_CHILD|WS_VISIBLE|ES_MULTILINE|ES_READONLY|WS_VSCROLL|WS_HSCROLL|WS_TABSTOP,0,0,1,1,app.side,reinterpret_cast<HMENU>(INT_PTR(2702)),GetModuleHandleW(nullptr),nullptr);
     observationStatus=CreateWindowExW(0,L"STATIC",L"停止",WS_CHILD|WS_VISIBLE,0,0,1,1,app.side,nullptr,GetModuleHandleW(nullptr),nullptr);
     observationWrapButton=CreateWindowExW(0,L"BUTTON",L"",WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_AUTOCHECKBOX|BS_PUSHLIKE,0,0,1,1,app.side,reinterpret_cast<HMENU>(INT_PTR(2703)),GetModuleHandleW(nullptr),nullptr);
+    observationAutoButton=CreateWindowExW(0,L"BUTTON",app.observationAuto?L"自動有効：ON":L"自動有効：OFF",WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_PUSHBUTTON,0,0,1,1,app.side,reinterpret_cast<HMENU>(INT_PTR(2704)),GetModuleHandleW(nullptr),nullptr);
     SendMessageW(observationText,EM_EXLIMITTEXT,0,600000);
     SendMessageW(observationText,EM_SETBKGNDCOLOR,0,RGB(255,255,255));
     UpdateObservationWrap();
-    for(auto h:{observationMode,observationWrapButton,observationText,observationStatus})SendMessageW(h,WM_SETFONT,reinterpret_cast<WPARAM>(UiFont()),TRUE);
+    for(auto h:{observationMode,observationAutoButton,observationWrapButton,observationText,observationStatus})SendMessageW(h,WM_SETFONT,reinterpret_cast<WPARAM>(UiFont()),TRUE);
 }
 void LayoutObservation(RECT page,bool visible){
-    int header=UiControlHeight();
-    MoveWindow(observationMode,page.left,page.top,std::max(45L,std::min(170L,(page.right-page.left)/2)),200,FALSE);
-    int modeWidth=std::max(45L,std::min(170L,(page.right-page.left)/2));
-    MoveWindow(observationWrapButton,page.left+modeWidth+4,page.top,std::max(40L,page.right-page.left-modeWidth-4),header,FALSE);
-    MoveWindow(observationStatus,page.left,page.top+header+3,std::max(1L,page.right-page.left),header,FALSE);
-    MoveWindow(observationText,page.left,page.top+header*2+6,std::max(1L,page.right-page.left),std::max(1L,page.bottom-page.top-header*2-6),FALSE);
+    int header=UiControlHeight(),width=std::max(1L,page.right-page.left),gap=4;
+    int needed=std::max(130,UiTextWidth(L"標準（10秒）")+24)+std::max(130,UiTextWidth(L"自動有効：OFF")+16)+std::max(130,UiTextWidth(L"折り返し：OFF")+16)+8;
+    bool narrow=width<needed;bool paired=width>=UiTextWidth(L"自動有効：OFF")+UiTextWidth(L"折り返し：OFF")+36;int rows=narrow?(paired?2:3):1;
+    if(narrow){MoveWindow(observationMode,page.left,page.top,width,200,FALSE);int autoWidth=paired?(width-gap)/2:width;MoveWindow(observationAutoButton,page.left,page.top+header+gap,autoWidth,header,FALSE);MoveWindow(observationWrapButton,paired?page.left+autoWidth+gap:page.left,page.top+(header+gap)*(paired?1:2),paired?width-autoWidth-gap:width,header,FALSE);}
+    else{int first=std::max(130,UiTextWidth(L"標準（10秒）")+24),second=std::max(130,UiTextWidth(L"自動有効：OFF")+16);MoveWindow(observationMode,page.left,page.top,first,200,FALSE);MoveWindow(observationAutoButton,page.left+first+gap,page.top,second,header,FALSE);MoveWindow(observationWrapButton,page.left+first+second+gap*2,page.top,width-first-second-gap*2,header,FALSE);}
+    int statusTop=page.top+(header+gap)*rows;
+    int statusHeight=UiLineHeight()+4;
+    MoveWindow(observationStatus,page.left,statusTop,width,statusHeight,FALSE);
+    MoveWindow(observationText,page.left,statusTop+statusHeight+3,width,std::max(1L,page.bottom-statusTop-statusHeight-3),FALSE);
     static LONG formattedWidth=0;
     if(formattedWidth!=page.right-page.left){formattedWidth=page.right-page.left;UpdateObservationWrap();}
-    for(auto h:{observationMode,observationWrapButton,observationText,observationStatus}){ShowWindow(h,visible?SW_SHOW:SW_HIDE);if(visible)SetWindowPos(h,HWND_TOP,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);}
+    for(auto h:{observationMode,observationAutoButton,observationWrapButton,observationText,observationStatus}){ShowWindow(h,visible?SW_SHOW:SW_HIDE);if(visible)SetWindowPos(h,HWND_TOP,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);}
 }
 bool ObservationCommand(WPARAM command){
+    if(LOWORD(command)==2704&&HIWORD(command)==BN_CLICKED){app.observationAuto=!app.observationAuto;observationSuppressed={};observationProcessNext=0;if(!app.observationAuto)observationAutoManaged=false;SetWindowTextW(observationAutoButton,app.observationAuto?L"自動有効：ON":L"自動有効：OFF");SaveSettings();return true;}
+    if(LOWORD(command)==ObservationMode&&HIWORD(command)==CBN_SELCHANGE){int mode=int(SendMessageW(observationMode,CB_GETCURSEL,0,0));if(!mode)observationSuppressed=observationProcess;else{app.observationAutoFrequency=mode;observationSuppressed={};SaveSettings();}observationAutoManaged=false;return true;}
     if(LOWORD(command)!=2703||HIWORD(command)!=BN_CLICKED)return false;
     app.observationWrap=SendMessageW(observationWrapButton,BM_GETCHECK,0,0)==BST_CHECKED;
     UpdateObservationWrap();SaveSettings();return true;
@@ -276,8 +293,9 @@ void RefreshObservationAppearance(){
 }
 void ObservationTick(){
     if(!observationMode||app.closing)return;
+    if(GetTickCount64()>=observationProcessNext&&!wcsstr(GetCommandLineW(),L"--")){observationProcessNext=GetTickCount64()+2000;try{auto processes=stage3::ObservationProcesses();ObservationAutoState(processes);if(app.observationAuto&&processes.size()>1)SetWindowTextW(observationStatus,L"複数VRChat：自動開始保留");}catch(...){SetWindowTextW(observationStatus,L"VRChat検出待ち");}}
     int mode=int(SendMessageW(observationMode,CB_GETCURSEL,0,0));
-    if(mode!=observationFrequency){observationReset=true;observationFrequency=mode;observationNext=0;}
+    if(mode!=observationFrequency){if(!mode||!observationFrequency)observationReset=true;observationFrequency=mode;observationNext=0;}
     if(observationFuture.valid()){
         if(observationFuture.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return;
         ObservationResult result;
@@ -370,6 +388,14 @@ int ObservationUiTest(){
     std::ofstream report(AppDirectory()/L"observation-ui-result.txt");
     try{
         if(TabCtrl_GetItemCount(app.metadataTabs)!=4||SendMessageW(observationMode,CB_GETCURSEL,0,0)!=0)throw std::runtime_error("initial observation OFF tab");
+        RunBackupStorageTests(AppDirectory(),report);
+        auto pump=[](){MSG m{};while(PeekMessageW(&m,nullptr,0,0,PM_REMOVE)){TranslateMessage(&m);DispatchMessageW(&m);}};
+        auto wait=[&](auto ready){auto until=GetTickCount64()+15000;while(!ready()){pump();if(GetTickCount64()>until)throw std::runtime_error("v0613 preview timeout");Sleep(10);}};
+        OpenFolder((AppDirectory()/L"v0613-backup").wstring());wait([&]{return !app.folderPending;});auto source=std::find(app.files.begin(),app.files.end(),(AppDirectory()/L"v0613-backup"/L"source.png").wstring());if(source==app.files.end())throw std::runtime_error("v0613 selected source");
+        TabCtrl_SetCurSel(app.metadataTabs,3);LayoutSideView();Select(int(source-app.files.begin()),false);wait([&]{return app.metadataReady;});if(!app.previewPixels.data.empty())throw std::runtime_error("hidden preview allocates no display image");if(!IsWindowEnabled(app.editButton))throw std::runtime_error("metadata editing remains available without preview");
+        TabCtrl_SetCurSel(app.metadataTabs,0);LayoutSideView();wait([&]{return !app.previewPixels.data.empty()&&app.previewDedicated;});TabCtrl_SetCurSel(app.metadataTabs,2);LayoutSideView();if(!app.previewPixels.data.empty())throw std::runtime_error("tab change releases preview");
+        TabCtrl_SetCurSel(app.metadataTabs,0);LayoutSideView();wait([&]{return !app.previewPixels.data.empty();});
+        report<<"PASS: v0613 hidden selection keeps editing, releases pixels and restores current preview"<<std::endl;
         auto old=app.layout;app.layout=L"right";
         const std::wstring user=L"usr_12345678-abcd-1234-abcd-123456789abc";
         auto sample=L"02:11:38 movie https://example.com/"+user+L"?long=abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz"+L"\r\n"+
@@ -377,6 +403,11 @@ int ObservationUiTest(){
             L"02:11:36 leave Name&"+user+L"\r\n"+
             L"02:11:35 world World&wrld_example\r\n"+
             L"02:11:34 other Other\r\n";
+        app.observationAuto=true;app.observationAutoFrequency=2;observationSuppressed={};ObservationAutoState({{123,100}});if(SendMessageW(observationMode,CB_GETCURSEL,0,0)!=2)throw std::runtime_error("auto starts high");
+        SendMessageW(observationMode,CB_SETCURSEL,0,0);ObservationCommand(MAKEWPARAM(ObservationMode,CBN_SELCHANGE));ObservationAutoState({{123,100}});if(SendMessageW(observationMode,CB_GETCURSEL,0,0)!=0)throw std::runtime_error("manual stop suppression");
+        ObservationAutoState({{123,101}});if(SendMessageW(observationMode,CB_GETCURSEL,0,0)!=2)throw std::runtime_error("PID reuse session restarts");ObservationAutoState({});if(SendMessageW(observationMode,CB_GETCURSEL,0,0)!=0)throw std::runtime_error("automatic stop");app.observationAuto=false;observationSuppressed={};
+        for(auto layout:{L"right",L"left",L"bottom"}){app.layout=layout;for(int tab=0;tab<4;++tab){TabCtrl_SetCurSel(app.metadataTabs,tab);LayoutSideView();if(bool(GetWindowLongPtrW(app.preview,GWL_STYLE)&WS_VISIBLE)!=(tab<2))throw std::runtime_error("preview visibility by tab");}}
+        app.layout=L"right";
         RenderObservation(sample,true);
         auto displayed=sample;displayed.erase(std::remove(displayed.begin(),displayed.end(),wchar_t(10)),displayed.end());
         auto colorAt=[&](const std::wstring& value,COLORREF expected,size_t from=0){
@@ -404,7 +435,7 @@ int ObservationUiTest(){
         if(!app.observationWrap)throw std::runtime_error("wrap ON");
         ViewerSettings wrapSettings;wrapSettings.observationWrap=false;
         if(ParseViewerSettings(SerializeViewerSettings(wrapSettings)).observationWrap)throw std::runtime_error("wrap setting persistence");
-        SetWindowPos(app.side,nullptr,0,0,220,400,SWP_NOMOVE|SWP_NOZORDER);
+        SetWindowPos(app.side,nullptr,0,0,180,400,SWP_NOMOVE|SWP_NOZORDER);
         LayoutSideView();
         if(!(GetWindowLongPtrW(app.sideSelector,GWL_STYLE)&WS_VISIBLE)||SendMessageW(app.sideSelector,CB_GETCOUNT,0,0)!=4)throw std::runtime_error("narrow dropdown");
         SendMessageW(app.sideSelector,CB_SETCURSEL,3,0);

@@ -62,7 +62,7 @@ constexpr UINT_PTR ActivityTimer = 3;
 constexpr UINT_PTR RecordTimer=4;
 constexpr int ThumbnailSlots = 512;
 enum { PathEdit = 101, OpenPath, Browse, History, Placement, Images, Details, MetadataTabs, Options, Bookmarks, EditMetadata, SaveMetadata, CancelMetadata, SearchEdit, SearchButton, Help, PersonSettings, RecordToggle, RecordIndicator, ResetView, SortMenu, HistoryBack, HistoryForward };
-struct Job { int kind = 0; unsigned generation = 0, selection = 0; int index = -1; std::wstring path, preserve; unsigned thumbnailGeneration = 0; int width = 128; MetadataEdit edit; std::wstring fingerprint, destination, sourceKey; bool userLoad=true, overwrite=false, autoBackup=true, metadataSearch=false; int backupLimit=10; unsigned searchGeneration=0; std::vector<std::wstring> files; std::vector<BackupCandidate> backups; std::wstring query; std::vector<EditableMetadata> metadata; std::vector<std::wstring> destinations; bool hideFileNames=false; uint64_t updateAttemptUtc=0,updateSuccessUtc=0;
+struct Job { int kind = 0; unsigned generation = 0, selection = 0; int index = -1; std::wstring path, preserve; unsigned thumbnailGeneration = 0; int width = 128; MetadataEdit edit; std::wstring fingerprint, destination, sourceKey; bool previewImage=true; bool userLoad=true, overwrite=false, autoBackup=true, metadataSearch=false; int backupLimit=10; unsigned searchGeneration=0; std::vector<std::wstring> files; std::vector<BackupCandidate> backups; std::wstring query; std::vector<EditableMetadata> metadata; std::vector<std::wstring> destinations; bool hideFileNames=false; uint64_t updateAttemptUtc=0,updateSuccessUtc=0;
     int categoryMode=0; int sortMode=0; int navigationIndex=-1; bool clearSearch=false,diskPrefetch=false,useMdb=false,manualCache=false,manualDisk=false,manualMdb=false; unsigned diskGeneration=0,applyGeneration=0,applyDelayMs=0;int backdropTheme=-1;unsigned backdropThemeRevision=0; };
 // Pending copies are removed even when a worker result is cancelled or discarded.
 struct BackdropCopy {fs::path path;bool retained=false;~BackdropCopy(){if(!retained&&!path.empty())DeleteFileW(path.c_str());}};
@@ -123,7 +123,7 @@ struct State {
     bool residentMode=false,residentOcr=false;
     ObservationColors observationColors=DefaultObservationColors();
     int observationMB=10;
-    bool observationWrap=true;
+    bool observationWrap=true,observationAuto=false; int observationAutoFrequency=1;
     bool memoryCache=true;
     bool bookmarkCache=false,diskCache=false; int diskCacheMiB=512,diskCacheMinutes=30,diskCacheVisits=5;
     std::vector<std::wstring> manualCacheFiles;
@@ -182,7 +182,7 @@ Pixels DisplayedThumbnail(int index);
 INT_PTR ShowCacheLimitDialog(int& mb);
 void RefreshSummaryLinks();
 HWND AppControl(int);HWND SideHit(POINT);
-void CreateSideView();void LayoutSideView();bool SideWheel(HWND,WPARAM,LPARAM);void ResetSideScroll();void EnsureSideVisible(HWND);
+bool SidePreviewEnabled();void CreateSideView();void LayoutSideView();bool SideWheel(HWND,WPARAM,LPARAM);void ResetSideScroll();void EnsureSideVisible(HWND);
 void ShowFontDialog(const std::function<void(HWND)>& inspect={});void SetAppFont(const std::wstring&,int,bool persist=true);
 void RunV0515UiTests(const fs::path&,std::ostream&);int RepaintTest();
 bool ThemeIsDark();
@@ -296,6 +296,8 @@ void StartManualCache(bool notify=true);
 void FinishManualCache(const Result&);
 bool SetBookmarkCache(bool enabled,bool notify=true);
 void ApplyTheme();
+void ApplyDialogTheme(HWND);
+int SideRefreshTest();
 void RunV0421ThemeTests(std::ostream&,const std::function<void(const wchar_t*)>& capture = {});
 COLORREF ThemeBackground();
 COLORREF ThemeForeground();
@@ -366,3 +368,5 @@ void RunV062StorageTests(const fs::path&,std::ostream&);void RunV062UiTests(cons
 void RunV063SettingsTests(std::ostream&);void RunV063UiTests(const fs::path&,std::ostream&);int V063Test();
 
 void RunV064Tests(const fs::path&,std::ostream&);
+
+void RunBackupStorageTests(const std::filesystem::path&,std::ostream&);

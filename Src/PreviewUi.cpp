@@ -5,7 +5,7 @@ CompositeCache composite;
 }
 namespace {
 bool NeedsOriginalPreview(){
-    if(!app.preview||app.closing||app.layout==L"none"||OcrTestSource()||stage3::RecordingOcr()||app.selectionPending||app.folderPending||app.selected<0||app.selected>=int(app.files.size())||IsFolderItem(app.selected))return false;
+    if(!SidePreviewEnabled()||!app.preview||app.closing||app.layout==L"none"||OcrTestSource()||stage3::RecordingOcr()||app.selectionPending||app.folderPending||app.selected<0||app.selected>=int(app.files.size())||IsFolderItem(app.selected))return false;
     RECT r{};GetClientRect(app.preview,&r);
     return r.right>1024||r.bottom>1024;
 }
@@ -22,7 +22,7 @@ void LoadOriginalPreview(){
     Queue(std::move(job),true);Counts(L"元画像を読込み中…（プレビュー表示）");
 }
 void RefreshPreview(){
-    if(!app.preview)return;
+    if(!app.preview||!SidePreviewEnabled())return;
     bool test=OcrTestSource(),record=stage3::RecordingOcr();auto frame=test?OcrTestPreview():record?person_ocr::Preview():std::shared_ptr<const Pixels>{};
     auto text=(frame&&!frame->data.empty())||(!test&&!record&&!app.previewPixels.data.empty())?L"":test?OcrTestStatus():record?person_ocr::Status():app.selected<0?L"画像プレビュー":app.previewFailed?L"画像読込みエラー":L"サムネイル読込み中…";
     static std::shared_ptr<const Pixels> last;static uint64_t revision=UINT64_MAX;static int source=-1;static std::wstring status;static COLORREF color=0;

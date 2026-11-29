@@ -1,5 +1,6 @@
 ﻿#define NOMINMAX
 #include "DiskThumbnailCache.h"
+#include "BackupManager.h"
 #include "ViewerSettings.h"
 #include <bcrypt.h>
 #include <fstream>
@@ -89,7 +90,16 @@ void DiskThumbnailCache::FolderIndex(const fs::path& path){
     if(!MoveFileExW(temp.c_str(),dest.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH))throw std::runtime_error("folder index replace");
 }
 void DiskThumbnailCache::Publish(const std::wstring& error){std::lock_guard<std::mutex> lock(control);status.bytes=usedBytes;status.entries=entries.size();status.error=error;}
-bool DiskThumbnailCache::Trim(size_t limit,size_t extra,const std::wstring* incoming){
+bool DiskThumbnailCache::Trim(size_t limit,size_t extra,const std::wstring* incoming,const std::wstring& protect){
+    Config shared;{std::lock_guard<std::mutex> lock(control);shared=config;}
+    if(!shared.backupLedger.empty()){
+        auto available=limit>2*1024*1024?limit-2*1024*1024:0;
+        if(!protect.empty()&&fs::file_size(protect)>available)return false;
+        auto backups=BackupStorageUsage(shared.backupLedger);
+        if(backups+usedBytes+extra>available){auto allowance=available>usedBytes+extra?available-usedBytes-extra:0;TrimBackupStorage(shared.backupLedger,allowance,protect);backups=BackupStorageUsage(shared.backupLedger);}
+        if(backups>available||extra>available-backups)return false;
+        limit-=backups;
+    }
     limit=limit>2*1024*1024?limit-2*1024*1024:0;
     if(usedBytes+extra<=limit)return true;
     Config c;{std::lock_guard<std::mutex> lock(control);c=config;}
@@ -132,13 +142,14 @@ bool DiskThumbnailCache::Get(const std::wstring& key,Pixels& pixels,bool touch){
     }catch(...){std::lock_guard<std::mutex> lock(io);Publish(L"キャッシュ読込み不可。原画像から生成します。");return false;}
 }
 bool DiskThumbnailCache::Put(const std::wstring& key,const std::wstring& source,const Pixels& pixels,bool explicitFill){
+    std::lock_guard<std::recursive_mutex> budgetLock(BackupStorageMutex());
     fs::path temporary;
     try{Config c;fs::path path;uint64_t ticket;if(!Snapshot(c,path,ticket)||(!explicitFill&&!Eligible(fs::path(source).parent_path().wstring())))return false;
         if(key.size()>32768||!pixels.width||pixels.width>256||!pixels.height||pixels.height>256||pixels.data.size()!=static_cast<size_t>(pixels.width)*pixels.height*4)return false;
         std::lock_guard<std::mutex> diskLock(io);Prepare(path);auto name=Name(key);
         Header h;h.width=pixels.width;h.height=pixels.height;h.keyChars=static_cast<uint32_t>(key.size());h.digest=Hash(pixels.data.data(),pixels.data.size());
         size_t bytes=sizeof(h)+key.size()*sizeof(wchar_t)+pixels.data.size();
-        if(explicitFill){auto old=entries.find(name);size_t prior=old==entries.end()?0:old->second.bytes;size_t limit=c.limit>2*1024*1024?c.limit-2*1024*1024:0;
+        if(explicitFill){auto old=entries.find(name);size_t prior=old==entries.end()?0:old->second.bytes;size_t budget=c.limit;if(!c.backupLedger.empty()){auto backups=BackupStorageUsage(c.backupLedger);budget=backups<budget?budget-backups:0;}size_t limit=budget>2*1024*1024?budget-2*1024*1024:0;
             if(bytes>limit||usedBytes-prior>limit-bytes)return false;
         }
         if(entries.count(name)){
@@ -155,16 +166,17 @@ bool DiskThumbnailCache::Put(const std::wstring& key,const std::wstring& source,
     }catch(...){std::lock_guard<std::mutex> lock(io);if(!temporary.empty()&&Safe(temporary.parent_path())&&Safe(temporary)){std::error_code ec;fs::remove(temporary,ec);}Publish(L"キャッシュ保存不可。原画像は変更していません。");}
     return false;
 }
+bool DiskThumbnailCache::EnsureBackupSpace(const std::wstring& protect){std::lock_guard<std::recursive_mutex> budgetLock(BackupStorageMutex());std::lock_guard<std::mutex> diskLock(io);Config c;fs::path path;{std::lock_guard<std::mutex> lock(control);c=config;path=root;}if(c.backupLedger.empty())return false;if(fs::exists(path))Prepare(path);else {ResetEntries();loadedRoot=path;}bool ok=Trim(c.limit,0,nullptr,protect);Publish(ok?L"":L"共有容量不足：バックアップを保存できません。");return ok;}
 void DiskThumbnailCache::Clear(){std::lock_guard<std::mutex> lock(control);++epoch;erase=true;pending=true;status.pending=true;if(!maintenance.joinable()){stopping=false;maintenance=std::thread([this]{Maintain();});}wake.notify_one();}
 DiskThumbnailCache::Status DiskThumbnailCache::GetStatus(){std::lock_guard<std::mutex> lock(control);return status;}
 void DiskThumbnailCache::Maintain(){
     for(;;){Config c;fs::path path;bool clear;uint64_t ticket;
         {std::unique_lock<std::mutex> lock(control);wake.wait(lock,[&]{return stopping||pending;});if(stopping)break;c=config;path=root;clear=erase;ticket=epoch;pending=false;working=true;}
-        {std::lock_guard<std::mutex> diskLock(io);try{
+        {std::lock_guard<std::recursive_mutex> budgetLock(BackupStorageMutex());std::lock_guard<std::mutex> diskLock(io);try{
             if(c.enabled||fs::exists(path)){Prepare(path);
                 if(clear){for(auto i=entries.begin();i!=entries.end();){if(!Safe(path))throw std::runtime_error("redirected cache");if(!fs::exists(path/i->first)){auto removed=i++;EraseEntry(removed);continue;}if(!Safe(path/i->first))throw std::runtime_error("redirected cache");std::error_code ec;fs::remove(path/i->first,ec);if(ec)throw std::runtime_error("cache delete");auto removed=i++;EraseEntry(removed);}}
-                else if(c.enabled&&!Trim(c.limit))throw std::runtime_error("cache trim");
-            }else if(clear){ResetEntries();loadedRoot=path;loadedEpoch=UINT64_MAX;}Publish();
+                else if((c.enabled||!c.backupLedger.empty())&&!Trim(c.limit))throw std::runtime_error("cache trim");
+            }else if(clear){ResetEntries();loadedRoot=path;loadedEpoch=UINT64_MAX;}else if(!c.backupLedger.empty()&&!Trim(c.limit))throw std::runtime_error("backup trim");Publish();
         }catch(...){Publish(L"キャッシュの確認・整理に失敗しました。");}}
         {std::lock_guard<std::mutex> lock(control);if(epoch==ticket)erase=false;else if(clear)pending=true;working=false;status.pending=pending;idle.notify_all();}
     }

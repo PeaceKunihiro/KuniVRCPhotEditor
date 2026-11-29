@@ -46,5 +46,6 @@ void ShowMonitorDialog();std::wstring MonitorStatus();void Shutdown();void RunTe
 bool RecordingOcr();bool Stopping();void RequestStop();
 bool Recording();void ToggleRecording();void AutoTick();
 std::wstring ObservationLogFolder();
+std::vector<std::pair<DWORD,uint64_t>> ObservationProcesses();
 std::filesystem::path LatestLog(const std::filesystem::path& folder);
 }

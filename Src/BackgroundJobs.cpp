@@ -32,14 +32,14 @@ void Worker(bool thumbnails) {
             } else if (job.kind == 5) {
                 // Original-resolution preview only; metadata/edit state is left untouched.
                 if(Same(fs::path(job.path).extension().wstring(),L".webp")) {
-                    auto image=ReadWebP(job.path,UINT_MAX,UINT_MAX);
+                    auto image=ReadWebP(job.path,job.width==1024?1024:UINT_MAX,job.width==1024?1024:UINT_MAX);
                     result.pixels={image.width,image.height,std::move(image.pixels)};
                 } else {
                     winrt::check_hresult(factoryHr);
                     ComPtr<IWICBitmapDecoder> decoder;
                     winrt::check_hresult(factory->CreateDecoderFromFilename(job.path.c_str(),nullptr,GENERIC_READ,WICDecodeMetadataCacheOnDemand,&decoder));
                     ComPtr<IWICBitmapFrameDecode> frame;winrt::check_hresult(decoder->GetFrame(0,&frame));
-                    result.pixels=Decode(factory.Get(),frame.Get(),UINT_MAX,UINT_MAX);
+                    result.pixels=Decode(factory.Get(),frame.Get(),job.width==1024?1024:UINT_MAX,job.width==1024?1024:UINT_MAX);
                 }
                 if(result.job.sourceKey!=ThumbnailCache::Key(job.path))throw std::runtime_error("Source changed; reload before viewing");
             } else if (job.kind == 3) {
@@ -71,7 +71,7 @@ void Worker(bool thumbnails) {
                 if (job.kind == 1) { cacheKey = ThumbnailCache::Key(job.path); cached = app.cache.Get(cacheKey, result.pixels);
                     if(!cached)cached=diskHit=app.disk.Get(cacheKey+L"|256x256|v2",result.pixels); }
                 if (!cached && Same(fs::path(job.path).extension().wstring(), L".webp")) {
-                    auto image = ReadWebP(job.path, job.kind==1?256:1024, job.kind==1?256:1024);
+                    auto image = ReadWebP(job.path, job.kind==1?256:job.previewImage?1024:1, job.kind==1?256:job.previewImage?1024:1);
                     result.pixels = { image.width, image.height, std::move(image.pixels) };
                     if (job.kind == 2) {
                         result.summary.values[2] = std::to_wstring(image.sourceWidth) + L" × " + std::to_wstring(image.sourceHeight) + L" px";
@@ -88,7 +88,7 @@ void Worker(bool thumbnails) {
                 ComPtr<IWICBitmapFrameDecode> frame; winrt::check_hresult(decoder->GetFrame(0, &frame));
                 if (job.kind == 1) result.pixels = Decode(factory.Get(), frame.Get(), 256, 256);
                 if (job.kind == 2) {
-                    result.pixels=Decode(factory.Get(),frame.Get(),1024,1024);
+                    if(job.previewImage)result.pixels=Decode(factory.Get(),frame.Get(),1024,1024);
                     UINT width = 0, height = 0; winrt::check_hresult(frame->GetSize(&width, &height));
                     result.summary.values[2] = std::to_wstring(width) + L" × " + std::to_wstring(height) + L" px";
                     result.text = Info(decoder.Get(), frame.Get(), job.path) + L"\r\n" + result.summary.notes + result.summary.xmpDetail;

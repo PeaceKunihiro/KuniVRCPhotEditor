@@ -3,7 +3,7 @@
 #include <filesystem>
 #include <vector>
 struct BackupEntry { std::wstring path, source, fingerprint; unsigned long long created=0; std::wstring sourceFingerprint; };
-struct BackupCandidate { std::wstring path, sourceKey; unsigned long long bytes=0; FILETIME modified{}; bool managed=false; };
+struct BackupCandidate { std::wstring path, sourceKey,source; unsigned long long bytes=0; FILETIME modified{}; bool managed=false; };
 std::vector<BackupEntry> ReadBackupLedger(const std::filesystem::path& ledger);
 void WriteBackupLedger(const std::filesystem::path& ledger,const std::vector<BackupEntry>& entries);
 std::vector<BackupCandidate> FindBackups(const std::wstring& folder,const std::filesystem::path& ledger);
@@ -12,3 +12,13 @@ std::wstring SaveMetadataOverwrite(const std::wstring& source,const std::wstring
     const MetadataEdit& edit,bool backup,int limit,const std::filesystem::path& ledger,
     const std::wstring& prepared = L"", const std::wstring& preparedFingerprint = L"", bool deferPrune = false);
 std::wstring PruneBackups(const std::wstring& folder,int limit,const std::filesystem::path& ledger,const std::vector<std::wstring>& protectedPaths = {});
+
+#include <mutex>
+class DiskThumbnailCache;
+std::recursive_mutex& BackupStorageMutex();
+std::filesystem::path BackupStorageFolder(const std::filesystem::path& ledger);
+uint64_t BackupStorageUsage(const std::filesystem::path& ledger);
+void ConfigureBackupStorage(const std::filesystem::path& ledger,DiskThumbnailCache* disk);
+bool TrimBackupStorage(const std::filesystem::path& ledger,uint64_t limit,const std::wstring& protect=L"");
+
+std::wstring MigrateBackups(const std::filesystem::path& ledger);

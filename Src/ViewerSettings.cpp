@@ -67,6 +67,8 @@ ViewerSettings ParseViewerSettings(const std::string& json) {
         }
     }
     settings.observationWrap=object.GetNamedBoolean(L"observationWrap",true);
+    settings.observationAuto=object.GetNamedBoolean(L"observationAuto",false);
+    settings.observationAutoFrequency=number(L"observationAutoFrequency",1,1,2,1);
     settings.observationMB=number(L"observationMB",10,1,1000,1);
     settings.memoryCache=object.GetNamedBoolean(L"memoryCache",true);
     settings.bookmarkCache=settings.diskCache&&object.GetNamedBoolean(L"bookmarkCache",false);
@@ -137,6 +139,8 @@ std::string SerializeViewerSettings(const ViewerSettings& settings) {
     }
     object.Insert(L"observationColors",modes);
     object.Insert(L"observationWrap",JsonValue::CreateBooleanValue(settings.observationWrap));
+    object.Insert(L"observationAuto",JsonValue::CreateBooleanValue(settings.observationAuto));
+    object.Insert(L"observationAutoFrequency",JsonValue::CreateNumberValue(settings.observationAutoFrequency));
     object.Insert(L"observationMB",JsonValue::CreateNumberValue(settings.observationMB));
     object.Insert(L"memoryCache",JsonValue::CreateBooleanValue(settings.memoryCache));
     object.Insert(L"bookmarkCache",JsonValue::CreateBooleanValue(settings.diskCache&&settings.bookmarkCache));

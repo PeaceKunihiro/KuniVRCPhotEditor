@@ -1,4 +1,5 @@
 ﻿#include "ViewerRuntime.h"
+#include "ImageExport.h"
 void ScheduleSelectionUpdate(){CancelMdbApply(L"画像の選択が変わったため中止しました。");app.selectionCountsDirty=true;if(app.selectionPending)return;app.selectionPending=true;app.metadataReady=false;if(app.batchLoading)StopActivity();app.batchLoading=false;++app.selection;app.currentSelection=app.selection;PostMessageW(app.window,WM_SELECTION,0,0);}
 void FlushSelectionUpdate(){if(!app.selectionPending||MdbSelectionBusy())return;app.selectionPending=false;SyncMdbSelection();int index=ListView_GetNextItem(app.list,-1,LVNI_FOCUSED);if(index<0||!(ListView_GetItemState(app.list,index,LVIS_SELECTED)&LVIS_SELECTED))index=ListView_GetNextItem(app.list,-1,LVNI_SELECTED);Select(index,false);}
 void Select(int index,bool reveal) {
@@ -10,7 +11,7 @@ void Select(int index,bool reveal) {
     if (index < 0) { SetWindowTextW(app.details, L"画像を選択してください。"); ShowSummary({}, L"画像を選択してください。"); Counts(); return; }
     if(IsFolderItem(index)){ShowSummary({},L"フォルダーをダブルクリックまたはEnterで開きます。");SetWindowTextW(app.details,app.files[index].c_str());Counts(L"フォルダー選択中");return;}
     app.previewPixels={};
-    try { if(app.previewPixels.data.empty())app.cache.Get(ThumbnailCache::Key(app.files[index]), app.previewPixels); } catch (...) {}
+    try { if(SidePreviewEnabled()&&app.previewPixels.data.empty())app.cache.Get(ThumbnailCache::Key(app.files[index]), app.previewPixels); } catch (...) {}
     InvalidateRect(app.preview,nullptr,TRUE);
     ShowSummary({}, L"メタデータを読み込んでいます…");
     SetWindowTextW(app.details, L"プレビュー・メタデータを読み込んでいます…"); Counts(L"読込み中");
@@ -37,7 +38,7 @@ void OpenFolder(const std::wstring& path, bool reload, const std::wstring& prese
 
 void StartSave() {
     FlushSelectionUpdate();
-    if(!app.editing||app.saving||app.backupBusy||app.selected<0)return;
+    if(ImageExportBusy()||!app.editing||app.saving||app.backupBusy||app.selected<0)return;
     if(!app.batchFiles.empty()){StartBatchSave();return;}
     auto edit=app.editorUi.Read();if(!edit.Changed())return;auto error=edit.Validate();if(!error.empty()){SetWindowTextW(app.editStatus,error.c_str());return;}
     std::wstring destination;
