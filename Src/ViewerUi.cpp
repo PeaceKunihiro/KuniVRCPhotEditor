@@ -1,7 +1,9 @@
+#include "ViewerRuntime.h"
+HMENU BuildViewMenu();
+void RunViewAction(UINT);
 #include "V048Features.h"
 #include "UpdateChecker.h"
 #include "LicenseUi.h"
-#include "ViewerRuntime.h"
 #include "ImageExport.h"
 #include "SevenZip.h"
 #include <unordered_set>
@@ -424,7 +426,7 @@ void Results() {
             app.sorting=false;EnableWindow(app.list,TRUE);StopActivity();SetWindowTextW(app.searchButton,L"検索");UpdateEditorControls();
             if(!result.error.empty()){Counts(L"カテゴリ表示に失敗: "+result.error);continue;}
             if(app.categoryMode==2){app.personRecords=std::move(result.personRecords);if(!app.priorityPerson.empty())BuildPersonView(app.personRecords,app.idNames.Snapshot(),app.priorityPerson,result);}else {app.personRecords.clear();app.priorityPerson.clear();}
-            app.categoryCommitting=true;app.mdbRows=std::move(result.mdbRows);CommitDisplay(std::move(result.files),job.preserve);app.categoryCommitting=false;Counts(L"カテゴリ表示完了");continue;
+            app.categoryCommitting=true;app.mdbRows=std::move(result.mdbRows);CommitDisplay(std::move(result.files),job.preserve);app.categoryCommitting=false;Layout();Counts(L"カテゴリ表示完了");continue;
         }
         if(job.kind==12){
             if(!CurrentJob(job)||job.searchGeneration!=app.currentSearchGeneration)continue;
@@ -432,7 +434,7 @@ void Results() {
             if(!result.error.empty()){Counts(L"並べ替え失敗: "+result.error);continue;}
             FlushSelectionUpdate();auto preserve=app.selected>=0?app.files[app.selected]:L"";app.restoreSelection=SelectedFiles();
             app.allFiles=std::move(result.files);std::unordered_set<std::wstring> visible(job.destinations.begin(),job.destinations.end());std::vector<std::wstring> files;for(auto& file:app.allFiles)if(visible.count(file))files.push_back(file);
-            ResetCategoryView();app.categoryMode=0;app.sortMode=job.sortMode;CommitDisplay(std::move(files),preserve);SaveSettings();Counts(L"並べ替え完了");continue;
+            ResetCategoryView();app.categoryMode=0;app.sortMode=job.sortMode;CommitDisplay(std::move(files),preserve);SaveSettings();Layout();Counts(L"並べ替え完了");continue;
         }
         if(job.kind==6){if(!CurrentJob(job)||job.searchGeneration!=app.currentSearchGeneration)continue;
             if(result.progress){Counts(result.text);continue;}
@@ -551,7 +553,7 @@ void Results() {
 }
 namespace {
 bool recordBlink=false;
-void UpdateRecordingControls(bool tick=false){TrayUpdate();auto on=stage3::Recording();recordBlink=on?(tick?!recordBlink:recordBlink):false;auto button=AppControl(RecordToggle);auto text=stage3::Stopping()?L"停止処理中…":on?L"記録停止":L"記録開始";EnableWindow(button,!stage3::Stopping());UpdateRecordingTooltip(on,!stage3::Stopping());if(Text(button)!=text)SetWindowTextW(button,text);InvalidateRect(button,nullptr,FALSE);InvalidateRect(AppControl(RecordIndicator),nullptr,FALSE);}
+void UpdateRecordingControls(bool tick=false){TrayUpdate();auto on=stage3::Recording();recordBlink=on?(tick?!recordBlink:recordBlink):false;auto button=AppControl(RecordToggle);auto text=stage3::Stopping()?L"停止処理中…":on?L"記録停止":L"記録開始";EnableWindow(button,!stage3::Stopping());UpdateRecordingTooltip(on,!stage3::Stopping());SetWindowTextW(AppControl(RecordIndicator),stage3::Stopping()?L"停止処理中":on?L"記録中":L"記録停止中");if(Text(button)!=text)SetWindowTextW(button,text);InvalidateRect(button,nullptr,FALSE);InvalidateRect(AppControl(RecordIndicator),nullptr,FALSE);}
 bool DrawRecording(DRAWITEMSTRUCT* draw){if(draw->CtlID!=RecordToggle&&draw->CtlID!=RecordIndicator)return false;int saved=SaveDC(draw->hDC);bool on=stage3::Recording();auto rect=draw->rcItem;
     if(draw->CtlID==RecordIndicator){PaintBackdrop(draw->hwndItem,draw->hDC,rect);auto brush=CreateSolidBrush(on&&recordBlink?RGB(220,35,35):RGB(135,135,135));auto oldBrush=SelectObject(draw->hDC,brush);auto oldPen=SelectObject(draw->hDC,GetStockObject(NULL_PEN));int size=std::min(rect.right-rect.left,rect.bottom-rect.top)-10;int x=(rect.left+rect.right-size)/2,y=(rect.top+rect.bottom-size)/2;Ellipse(draw->hDC,x,y,x+size,y+size);SelectObject(draw->hDC,oldBrush);SelectObject(draw->hDC,oldPen);DeleteObject(brush);}
     else {auto color=on?RGB(185,25,25):RGB(0,90,190);if(draw->itemState&ODS_SELECTED)color=on?RGB(140,15,15):RGB(0,65,140);auto brush=CreateSolidBrush(color);if(UsesBackdrop(draw->hwndItem)){PaintBackdrop(draw->hwndItem,draw->hDC,rect);FrameRect(draw->hDC,&rect,brush);auto inner=rect;InflateRect(&inner,-1,-1);FrameRect(draw->hDC,&inner,brush);}else FillRect(draw->hDC,&rect,brush);DeleteObject(brush);FrameRect(draw->hDC,&rect,GetSysColorBrush(COLOR_GRAYTEXT));auto font=SendMessageW(draw->hwndItem,WM_GETFONT,0,0);if(font)SelectObject(draw->hDC,reinterpret_cast<HGDIOBJ>(font));SetBkMode(draw->hDC,TRANSPARENT);SetTextColor(draw->hDC,UsesBackdrop(draw->hwndItem)?ThemeForeground():RGB(255,255,255));auto text=Text(draw->hwndItem);DrawTextW(draw->hDC,text.c_str(),-1,&rect,DT_CENTER|DT_VCENTER|DT_SINGLELINE);if(draw->itemState&ODS_FOCUS){InflateRect(&rect,-3,-3);DrawFocusRect(draw->hDC,&rect);}}
@@ -570,25 +572,48 @@ void Layout() {
     auto buttonWidth=[&](int id,int minimum){return icons&&(id==Browse||id==Bookmarks||id==Options||id==Help||id==SortMenu)?buttonH:std::max(minimum,UiTextWidth(Text(AppControl(id)))+20);};
     std::vector<ToolbarPosition> toolbar;
     auto put=[&](HWND h,int x,int y,int w,int height){toolbar.push_back({h,x,y,std::max(1,w),height});};
-    int folderW=buttonWidth(Browse,80),resetW=buttonWidth(ResetView,64),reloadW=std::max(28,buttonH);
-    int pathW=std::max(40,width-2*margin-folderW-resetW-reloadW-3*gap);
-    put(app.path,margin,margin,pathW,buttonH);int x=margin+pathW+gap;
-    put(AppControl(OpenPath),x,margin,reloadW,buttonH);x+=reloadW+gap;put(AppControl(Browse),x,margin,folderW,buttonH);x+=folderW+gap;put(AppControl(ResetView),x,margin,resetW,buttonH);
-    int y=margin+row,arrow=std::max(28,buttonH),historyX=margin+2*(arrow+gap),searchW=std::max(64,UiTextWidth(Text(app.searchButton))+20);
-    int historyW=std::max(52,width/3-historyX),searchX=historyX+historyW+gap;
-    put(AppControl(HistoryBack),margin,y,arrow,buttonH);put(AppControl(HistoryForward),margin+arrow+gap,y,arrow,buttonH);
-    put(app.history,historyX,y,historyW,UiScale(280));put(app.searchEdit,searchX,y,std::max(40,width-margin-searchW-gap-searchX),buttonH);put(app.searchButton,width-margin-searchW,y,searchW,buttonH);
+    int arrow=std::max(28,buttonH),folderW=buttonWidth(Browse,80),reloadW=arrow;
+    int x=margin,y=margin;
+    put(AppControl(HistoryBack),x,y,arrow,buttonH);x+=arrow+gap;
+    put(AppControl(HistoryForward),x,y,arrow,buttonH);x+=arrow+gap;
+    int pathW=std::max(40,width-margin-x-folderW-reloadW-2*gap);
+    put(app.path,x,y,pathW,buttonH);x+=pathW+gap;
+    put(AppControl(OpenPath),x,y,reloadW,buttonH);x+=reloadW+gap;
+    put(AppControl(Browse),x,y,folderW,buttonH);
+    ShowWindow(app.history,SW_HIDE);ShowWindow(AppControl(ResetView),SW_HIDE);
+    ShowWindow(app.placement,SW_HIDE);
+    y+=row;
+    int searchW=std::max(64,UiTextWidth(Text(app.searchButton))+20);
+    int modeW=std::max(110,UiTextWidth(L"メタデータ検索")+20);
+    int recordW=std::max(112,UiTextWidth(L"停止処理中…")+20);
+    int indicatorW=std::max(72,UiTextWidth(L"記録停止中")+12);
+    int searchWidth=width-2*margin-searchW-modeW-recordW-indicatorW-4*gap;
+    bool stacked=searchWidth<UiScale(120);
+    if(stacked)searchWidth=width-2*margin-searchW-modeW-2*gap;
+    x=margin;put(app.searchEdit,x,y,searchWidth,buttonH);x+=searchWidth+gap;
+    SetWindowTextW(AppControl(SearchMode),app.metadataSearch?L"メタデータ検索":L"ファイル名検索");
+    put(AppControl(SearchMode),x,y,modeW,buttonH);x+=modeW+gap;
+    put(app.searchButton,x,y,searchW,buttonH);x+=searchW+gap;
+    if(stacked){y+=row;x=margin;}
+    put(AppControl(RecordToggle),x,y,recordW,buttonH);x+=recordW+gap;
+    put(AppControl(RecordIndicator),x,y,indicatorW,buttonH);
     y+=row;x=margin;
-    for(int id:{Bookmarks,Options,Help,SortMenu}){
-        auto h=AppControl(id);SendMessageW(h,BM_SETSTYLE,icons?BS_OWNERDRAW:BS_PUSHBUTTON,FALSE);
-        int w=buttonWidth(id,id==Bookmarks?120:id==Options?116:id==Help?88:108);
-        if(x+w>width-margin&&x>margin){x=margin;y+=row;}put(h,x,y,w,buttonH);x+=w+gap;
+    const wchar_t* categories[]{L"分類：なし",L"タグ別",L"人物別",L"",L"ワールド別",L"グループ別",L"撮影者別"};
+    SetWindowTextW(AppControl(CategoryMenu),categories[std::clamp(app.displayCategoryMode,0,6)]);
+    const wchar_t* orders[]{L"名前 昇順 ▼",L"名前 降順 ▼",L"作成日 昇順 ▼",L"作成日 降順 ▼"};
+    SetWindowTextW(AppControl(SortMenu),app.displayCategoryMode?L"通常の順序 ▼":orders[std::clamp(app.sortMode,0,3)]);
+    bool compact=width<UiScale(1000);
+    ShowWindow(AppControl(ViewMenu),compact?SW_HIDE:SW_SHOW);
+    ShowWindow(AppControl(Options),compact?SW_HIDE:SW_SHOW);
+    for(int id:{Bookmarks,CategoryMenu,SortMenu,ViewMenu,Options,Help}){
+        if(compact&&(id==ViewMenu||id==Options))continue;
+        auto h=AppControl(id);
+        SendMessageW(h,BM_SETSTYLE,BS_PUSHBUTTON,FALSE);
+        int w=std::max(80,UiTextWidth(Text(h))+24);
+        if(x+w>width-margin&&x>margin){x=margin;y+=row;}
+        put(h,x,y,w,buttonH);x+=w+gap;
     }
     SendMessageW(AppControl(Browse),BM_SETSTYLE,icons?BS_OWNERDRAW:BS_PUSHBUTTON,FALSE);
-    int placementW=std::max(172,UiTextWidth(L"サイドビュー：なし")+32),recordW=std::max(104,UiTextWidth(L"記録開始")+20),indicatorW=24;
-    int recordingW=placementW+recordW+indicatorW+2*gap;
-    if(x+recordingW>width-margin){x=margin;y+=row;}else x=width-margin-recordingW;
-    put(app.placement,x,y,placementW,UiScale(180));put(AppControl(RecordToggle),x+placementW+gap,y,recordW,buttonH);put(AppControl(RecordIndicator),x+placementW+recordW+2*gap,y,indicatorW,buttonH);
     int listTop=y+row, statusH=std::max(24,UiLineHeight()+4);
     auto positions = BeginDeferWindowPos(int(toolbar.size()));
     for (const auto& control : toolbar) {
@@ -761,34 +786,35 @@ INT_PTR ShowCacheLimitDialog(int& mb) {
     return DialogBoxIndirectParamW(GetModuleHandleW(nullptr), &resource.dialog, app.window, CacheDialog, reinterpret_cast<LPARAM>(&mb));
 }
 HMENU BuildOptionsMenu() {
-    auto menu = CreatePopupMenu();
-    AppendMenuW(menu,MF_STRING,19,L"背景画像…");AppendMenuW(menu,MF_STRING|((HasBackdrop()||!app.backgroundPath.empty())?0:MF_GRAYED),20,L"背景画像を解除");
-    AppendMenuW(menu,MF_STRING,22,L"エクスポート設定…");
-    AppendMenuW(menu,MF_STRING,17,L"MDB設定…");AppendMenuW(menu,MF_STRING,18,L"フォント…");
-    AppendMenuW(menu,MF_STRING|(app.hideFileNames?MF_CHECKED:0),16,app.hideFileNames?L"表示切替: B":L"表示切替: A");
-    AppendMenuW(menu,MF_STRING|(app.idLinks?MF_CHECKED:0),15,app.idLinks?L"ページを開くボタン: ON":L"ページを開くボタン: OFF");
-    AppendMenuW(menu,MF_STRING|(app.residentMode?MF_CHECKED:0),13,app.residentMode?L"常駐モード: ON":L"常駐モード: OFF");
-    AppendMenuW(menu,MF_STRING|(app.residentOcr?MF_CHECKED:0),14,app.residentOcr?L"常駐OCR: ON（次回記録開始から）":L"常駐OCR: OFF（次回記録開始から）");
-    auto label = L"画像サムネイルキャッシュ上限: " + std::to_wstring(app.cacheMB) + L" MB…";
-    AppendMenuW(menu, MF_STRING, 1, label.c_str());
-    AppendMenuW(menu,MF_STRING|(app.diskCache?MF_CHECKED:0),12,app.diskCache?L"ディスクキャッシュ: ON…":L"ディスクキャッシュ: OFF…");
-    AppendMenuW(menu, MF_STRING | (app.saveHistory ? MF_CHECKED : MF_UNCHECKED), 2, app.saveHistory ? L"フォルダ履歴保存: ON" : L"フォルダ履歴保存: OFF");
-    AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
-    AppendMenuW(menu,MF_STRING|(app.autoBackup?MF_CHECKED:0),3,app.autoBackup?L"自動バックアップ: ON":L"自動バックアップ: OFF");
-    auto backup=L"バックアップ作成数上限: "+std::to_wstring(app.backupLimit)+L"…";AppendMenuW(menu,MF_STRING,4,backup.c_str());
-    AppendMenuW(menu,MF_STRING,5,L"バックアップ削除…");
-    AppendMenuW(menu,MF_STRING,21,L"旧バックアップを移行…");
-    AppendMenuW(menu,MF_STRING|(app.darkTheme?MF_CHECKED:0),6,app.darkTheme?L"ナイトモード: ON（ダーク）":L"ナイトモード: OFF（ライト）");
-    AppendMenuW(menu,MF_STRING|(app.metadataSearch?MF_CHECKED:0),7,app.metadataSearch?L"メタデータ検索モード: ON":L"メタデータ検索モード: OFF");
-
-    AppendMenuW(menu,MF_STRING|(app.autoThumbnails?MF_CHECKED:0),9,app.autoThumbnails?L"サムネイルサイズ自動化: ON":L"サムネイルサイズ自動化: OFF");
-    AppendMenuW(menu,MF_SEPARATOR,0,nullptr);AppendMenuW(menu,MF_STRING,8,L"記録設定…");
+    auto menu=CreatePopupMenu(),appearance=CreatePopupMenu(),recording=CreatePopupMenu(),storage=CreatePopupMenu();
+    AppendMenuW(menu,MF_POPUP,reinterpret_cast<UINT_PTR>(appearance),L"表示設定");
+    AppendMenuW(appearance,MF_STRING,19,L"背景画像…");
+    AppendMenuW(appearance,MF_STRING|((HasBackdrop()||!app.backgroundPath.empty())?0:MF_GRAYED),20,L"背景画像を解除");
+    AppendMenuW(appearance,MF_STRING,18,L"フォント…");
+    AppendMenuW(appearance,MF_STRING|(app.darkTheme?MF_CHECKED:0),6,L"ナイトモード");
+    AppendMenuW(appearance,MF_STRING|(app.idLinks?MF_CHECKED:0),15,L"ページを開くボタン");
+    AppendMenuW(menu,MF_POPUP,reinterpret_cast<UINT_PTR>(recording),L"記録・OCR");
+    AppendMenuW(recording,MF_STRING,8,L"記録設定…");
+    AppendMenuW(recording,MF_STRING|(app.residentMode?MF_CHECKED:0),13,L"常駐モード");
+    AppendMenuW(recording,MF_STRING|(app.residentOcr?MF_CHECKED:0),14,L"常駐OCR（次回記録開始から）");
+    AppendMenuW(menu,MF_POPUP,reinterpret_cast<UINT_PTR>(storage),L"保存・バックアップ");
+    AppendMenuW(storage,MF_STRING,22,L"エクスポート設定…");
+    AppendMenuW(storage,MF_STRING|(app.saveHistory?MF_CHECKED:0),2,L"フォルダー履歴保存");
+    AppendMenuW(storage,MF_STRING|(app.autoBackup?MF_CHECKED:0),3,L"自動バックアップ");
+    auto backup=L"バックアップ作成数上限："+std::to_wstring(app.backupLimit)+L"…";
+    AppendMenuW(storage,MF_STRING,4,backup.c_str());
+    AppendMenuW(storage,MF_STRING,5,L"バックアップ削除…");
+    AppendMenuW(storage,MF_STRING,21,L"旧バックアップを移行…");
+    AppendMenuW(menu,MF_STRING,1,L"キャッシュ設定…");
     return menu;
 }
 void OptionsMenu() {
     auto menu = BuildOptionsMenu();
     RECT rect{}; GetWindowRect(AppControl( Options), &rect);
     auto action = TrackUiMenu(menu, TPM_RETURNCMD | TPM_LEFTALIGN, rect.left, rect.bottom, app.window, nullptr); DestroyMenu(menu);
+    RunOptionAction(action);
+}
+void RunOptionAction(UINT action){
     if(action==22){ShowExportSettings();}
     else if(action==21){try{if(app.saving||app.backupBusy)return;auto ledger=AppDataFile(AppDirectory(),L"backups.json");auto records=ReadBackupLedger(ledger);size_t count=0;for(auto& e:records)if(fs::path(e.path).parent_path()!=BackupStorageFolder(ledger))++count;auto message=std::to_wstring(count)+L"件の旧管理バックアップをautobackupへ移行します。元画像との対応は保持し、容量超過時は古いABから整理します。移行元は検証後にごみ箱へ移動します。続けますか？";if(!count){MessageBoxW(app.window,L"移行対象はありません。",L"バックアップ移行",MB_OK);return;}if(MessageBoxW(app.window,message.c_str(),L"バックアップ移行",MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2)!=IDYES)return;Job job{15,app.generation};job.destination=ledger.wstring();app.backupBusy=true;UpdateEditorControls();Queue(std::move(job));}catch(const std::exception& e){MessageBoxW(app.window,winrt::to_hstring(e.what()).c_str(),L"バックアップ移行",MB_OK|MB_ICONERROR);}catch(...){MessageBoxW(app.window,L"バックアップ管理記録を確認してください。",L"バックアップ移行",MB_OK|MB_ICONERROR);}}
     else if(action==19){ChooseBackdrop();}
@@ -841,12 +867,16 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lpa
         ConfigureDiskCache();ConfigureMdb();
         app.window = window;
         app.path = Control(L"EDIT", L"", WS_BORDER | ES_AUTOHSCROLL | WS_TABSTOP, PathEdit);
+        SetWindowSubclass(app.path,AddressEditProc,110,0);
+        Control(L"BUTTON",L"表示 ▼",WS_TABSTOP,ViewMenu);
+        Control(L"BUTTON",L"分類 ▼",WS_TABSTOP,CategoryMenu);
+        Control(L"BUTTON",L"ファイル名検索",WS_TABSTOP,SearchMode);
         Control(L"BUTTON", L"ロード", WS_TABSTOP|BS_OWNERDRAW, OpenPath); Control(L"BUTTON", L"フォルダー", WS_TABSTOP, Browse);
-        Control(L"BUTTON", L"オプション ▼", WS_TABSTOP, Options); Control(L"BUTTON", L"ブックマーク ▼", WS_TABSTOP, Bookmarks);
+        Control(L"BUTTON", L"設定 ▼", WS_TABSTOP, Options); Control(L"BUTTON", L"ブックマーク ▼", WS_TABSTOP, Bookmarks);
         Control(L"BUTTON",L"戻る",WS_TABSTOP|BS_OWNERDRAW,HistoryBack);Control(L"BUTTON",L"進む",WS_TABSTOP|BS_OWNERDRAW,HistoryForward);
-        Control(L"BUTTON",L"リセット",WS_TABSTOP,ResetView);Control(L"BUTTON",L"ヘルプ ▼",WS_TABSTOP,Help);Control(L"BUTTON",L"並べ替え ▼",WS_TABSTOP,SortMenu);
+        Control(L"BUTTON",L"リセット",WS_TABSTOP,ResetView);Control(L"BUTTON",L"その他 ▼",WS_TABSTOP,Help);Control(L"BUTTON",L"並べ替え ▼",WS_TABSTOP,SortMenu);
         CreateBrowserTooltips();
-        Control(L"BUTTON",L"記録開始",WS_TABSTOP|BS_OWNERDRAW,RecordToggle);Control(L"STATIC",L"記録状態",SS_OWNERDRAW,RecordIndicator);CreateRecordingTooltip();SetTimer(window,RecordTimer,500,nullptr);
+        Control(L"BUTTON",L"記録開始",WS_TABSTOP|BS_OWNERDRAW,RecordToggle);Control(L"STATIC",L"記録停止中",SS_CENTER|SS_CENTERIMAGE,RecordIndicator);CreateRecordingTooltip();SetTimer(window,RecordTimer,500,nullptr);
         app.searchEdit=Control(L"EDIT",L"",WS_BORDER|ES_AUTOHSCROLL|WS_TABSTOP,SearchEdit);
         SendMessageW(app.searchEdit,EM_SETCUEBANNER,TRUE,reinterpret_cast<LPARAM>(L"検索文字列（Enter／ボタンで実行）"));
         SetWindowSubclass(app.searchEdit,SearchEditProc,40,0);app.searchButton=Control(L"BUTTON",L"検索",WS_TABSTOP,SearchButton);
@@ -935,8 +965,32 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lpa
 
         case HistoryBack: NavigateHistory(-1);break;
         case HistoryForward: NavigateHistory(1);break;
-        case SortMenu: {auto menu=CreatePopupMenu();const wchar_t* labels[]{L"ファイル名順",L"ファイル名降順",L"作成日順",L"作成日降順"};for(int i=0;i<4;++i)AppendMenuW(menu,MF_STRING|(!app.categoryMode&&i==app.sortMode?MF_CHECKED:0),i+1,labels[i]);if(app.mdbEnabled){AppendMenuW(menu,MF_SEPARATOR,0,nullptr);const wchar_t* c[]{L"タグ別",L"人物別",L"ワールド別",L"グループ別",L"撮影者別"};const int modes[]{1,2,4,5,6};for(int i=0;i<5;++i)AppendMenuW(menu,MF_STRING|(app.categoryMode==modes[i]?MF_CHECKED:0),19+modes[i],c[i]);}AppendMenuW(menu,MF_SEPARATOR,0,nullptr);AppendMenuW(menu,MF_STRING|(app.showBackupImages?MF_CHECKED:0),5,L"AB_を含む画像を表示");RECT r{};GetWindowRect(GetDlgItem(window,SortMenu),&r);auto action=TrackUiMenu(menu,TPM_RETURNCMD,r.left,r.bottom,window,nullptr);DestroyMenu(menu);if(action>=1&&action<=4)RequestSort(action-1);else if(action==5)ToggleBackupImages();else if(action>=20&&action<=25)RequestCategory(int(action-19));break;}
-        case Help: {auto menu=CreatePopupMenu();AppendMenuW(menu,MF_STRING,1,L"更新確認…");AppendMenuW(menu,MF_STRING,3,L"簡単な使い方…");AppendMenuW(menu,MF_STRING,4,L"ライセンス情報…");RECT r{};GetWindowRect(GetDlgItem(window,Help),&r);auto action=TrackUiMenu(menu,TPM_RETURNCMD,r.left,r.bottom,window,nullptr);DestroyMenu(menu);if(action==1)ShowUpdateChecker(window);if(action==3)ShowQuickHelp();if(action==4)ShowLicenseInfo();break;}
+        case SearchMode: NewOptionsAction(7);Layout();break;
+        case ViewMenu: ShowViewMenu();break;
+        case CategoryMenu: ShowCategoryMenu();break;
+        case SortMenu: {auto menu=CreatePopupMenu();const wchar_t* labels[]{L"ファイル名 昇順",L"ファイル名 降順",L"作成日 昇順",L"作成日 降順"};for(int i=0;i<4;++i)AppendMenuW(menu,MF_STRING|(!app.categoryMode&&i==app.sortMode?MF_CHECKED:0),i+1,labels[i]);if(app.categoryMode)AppendMenuW(menu,MF_STRING|MF_GRAYED,0,L"選択すると通常一覧へ切替");RECT r{};GetWindowRect(AppControl(SortMenu),&r);auto action=TrackUiMenu(menu,TPM_RETURNCMD,r.left,r.bottom,window,nullptr);DestroyMenu(menu);if(action>=1&&action<=4)RequestSort(action-1);Layout();break;}
+        case Help: {
+            auto menu=CreatePopupMenu();
+            bool compact=!IsWindowVisible(AppControl(Options));
+            if(compact){
+                AppendMenuW(menu,MF_POPUP,reinterpret_cast<UINT_PTR>(BuildViewMenu()),L"表示");
+                AppendMenuW(menu,MF_POPUP,reinterpret_cast<UINT_PTR>(BuildOptionsMenu()),L"設定");
+                AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
+            }
+            AppendMenuW(menu,MF_STRING,9001,L"更新確認…");
+            AppendMenuW(menu,MF_STRING,9003,L"簡単な使い方…");
+            AppendMenuW(menu,MF_STRING,9004,L"ライセンス情報…");
+            AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
+            AppendMenuW(menu,MF_STRING,9005,L"閲覧状態をリセット");
+            RECT r{};GetWindowRect(AppControl(Help),&r);
+            auto action=TrackUiMenu(menu,TPM_RETURNCMD,r.left,r.bottom,window,nullptr);DestroyMenu(menu);
+            if(action==9001)ShowUpdateChecker(window);
+            else if(action==9003)ShowQuickHelp();
+            else if(action==9004)ShowLicenseInfo();
+            else if(action==9005)ResetViewer();
+            else if(compact)RunViewAction(action);
+            break;
+        }
         case OpenPath: LoadAddress(Text(app.path)); break;
         case Browse: BrowseFolder(); break;
         case Options: OptionsMenu(); break;
@@ -1010,7 +1064,7 @@ void UpdateEditorControls(const MetadataEdit* snapshot,const std::wstring* valid
     EnableWindow(app.editButton,(SelectedImageCount()>1||(app.metadataReady&&!IsFolderItem(app.selected))) && !app.editing && !app.saving && !app.backupBusy && !app.batchLoading && !app.sorting && !app.folderPending && app.selected>=0);
     EnableWindow(app.saveButton,app.editing && !ImageExportBusy() && !app.saving && !app.backupBusy && !app.sorting && edit.Changed() && error.empty());
     EnableWindow(app.cancelButton,app.editing && (!app.saving||!app.batchFiles.empty()) && !app.backupBusy && !app.sorting);SetWindowTextW(app.cancelButton,app.saving&&!app.batchFiles.empty()?L"一括保存中止":L"キャンセル");
-    for(int id:{OpenPath,Browse,ResetView,History,Bookmarks,SearchButton,Options,SortMenu})EnableWindow(AppControl(id),!app.saving&&!app.backupBusy&&!app.sorting);
+    for(int id:{OpenPath,Browse,ResetView,History,Bookmarks,SearchButton,SearchMode,ViewMenu,CategoryMenu,Options,SortMenu})EnableWindow(AppControl(id),!app.saving&&!app.backupBusy&&!app.sorting);
     if(ImageExportBusy())EnableWindow(AppControl(Options),FALSE);
     UpdateNavigationControls();
     SetWindowPos(app.cancelButton,HWND_TOP,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);

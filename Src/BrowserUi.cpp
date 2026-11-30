@@ -1,5 +1,8 @@
-﻿#include "ViewerRuntime.h"
+#include "ViewerRuntime.h"
+HMENU BuildViewMenu();
+void RunViewAction(UINT);
 #include <windowsx.h>
+#include <imm.h>
 #pragma comment(lib,"msimg32.lib")
 namespace {
 struct Artwork {HBITMAP bitmap=nullptr,night=nullptr;UINT width=0,height=0;RECT source{};~Artwork(){if(bitmap)DeleteObject(bitmap);if(night)DeleteObject(night);}};
@@ -20,7 +23,7 @@ int SelectedImageCount(){if(app.selectionCountsDirty){app.selectedImageCount=app
 namespace {
 LRESULT CALLBACK ArrowKeys(HWND window,UINT message,WPARAM wp,LPARAM lp,UINT_PTR id,DWORD_PTR){if(message==WM_KEYDOWN&&wp==VK_RETURN){if(!(lp&(1LL<<30)))SendMessageW(window,BM_CLICK,0,0);return 0;}if(message==WM_NCDESTROY)RemoveWindowSubclass(window,ArrowKeys,id);return DefSubclassProc(window,message,wp,lp);}
 }
-void CreateBrowserTooltips(){auto tooltip=CreateWindowExW(WS_EX_TOPMOST,TOOLTIPS_CLASSW,nullptr,WS_POPUP|TTS_ALWAYSTIP,0,0,0,0,app.window,nullptr,GetModuleHandleW(nullptr),nullptr);for(int id:{HistoryBack,HistoryForward,OpenPath,Bookmarks,Options,Help,SortMenu,Browse}){auto button=AppControl(id);SetWindowSubclass(button,ArrowKeys,423,0);TOOLINFOW info{sizeof(info)};info.uFlags=TTF_IDISHWND|TTF_SUBCLASS;info.hwnd=app.window;info.uId=reinterpret_cast<UINT_PTR>(button);info.lpszText=const_cast<wchar_t*>(id==OpenPath?L"ロード":id==HistoryBack?L"戻る (Alt+←)":id==HistoryForward?L"進む (Alt+→)":id==Bookmarks?L"ブックマーク":id==Options?L"オプション":id==Help?L"ヘルプ":id==SortMenu?L"並べ替え":L"フォルダー");SendMessageW(tooltip,TTM_ADDTOOLW,0,reinterpret_cast<LPARAM>(&info));}}
+void CreateBrowserTooltips(){auto tooltip=CreateWindowExW(WS_EX_TOPMOST,TOOLTIPS_CLASSW,nullptr,WS_POPUP|TTS_ALWAYSTIP,0,0,0,0,app.window,nullptr,GetModuleHandleW(nullptr),nullptr);for(int id:{HistoryBack,HistoryForward,OpenPath,Bookmarks,Options,Help,SortMenu,Browse,ViewMenu,CategoryMenu,SearchMode}){auto button=AppControl(id);SetWindowSubclass(button,ArrowKeys,423,0);TOOLINFOW info{sizeof(info)};info.uFlags=TTF_IDISHWND|TTF_SUBCLASS;info.hwnd=app.window;info.uId=reinterpret_cast<UINT_PTR>(button);info.lpszText=const_cast<wchar_t*>(id==OpenPath?L"ロード":id==HistoryBack?L"戻る (Alt+←)":id==HistoryForward?L"進む (Alt+→)":id==Bookmarks?L"ブックマーク":id==Options?L"設定":id==Help?L"その他":id==ViewMenu?L"表示切替A/B・サイドビュー配置":id==CategoryMenu?L"MDB分類":id==SearchMode?L"検索対象を切り替え":id==SortMenu?L"通常一覧の並び順":L"フォルダー");SendMessageW(tooltip,TTM_ADDTOOLW,0,reinterpret_cast<LPARAM>(&info));}}
 bool IsFolderItem(int index){return ItemKind(index)==BrowserItemKind::Folder;}
 bool ShowImage(const std::wstring& path){return app.showBackupImages||!SearchContains(fs::path(path).filename().wstring(),L"AB_");}
 std::vector<std::wstring> VisibleImages(){std::vector<std::wstring> images;std::unordered_set<std::wstring> seen;for(size_t i=0;i<app.files.size();++i)if(!IsFolderItem(int(i))&&seen.insert(PathKeyForMdb(app.files[i])).second)images.push_back(app.files[i]);return images;}
@@ -54,3 +57,119 @@ void ToggleFileNames(){
 void DrawTileSelection(HDC dc,int index){if(!app.hideFileNames||!(ListView_GetItemState(app.list,index,LVIS_SELECTED)&LVIS_SELECTED))return;RECT rect{};if(!ListView_GetItemRect(app.list,index,&rect,LVIR_ICON))return;InflateRect(&rect,-1,-1);auto brush=CreateSolidBrush(GetSysColor(COLOR_HIGHLIGHT));FrameRect(dc,&rect,brush);InflateRect(&rect,-1,-1);FrameRect(dc,&rect,brush);DeleteObject(brush);}
 
 void DrawMdbBadge(HDC dc,int index){if(!MdbDuplicateRow(index))return;RECT r{};if(!ListView_GetItemRect(app.list,index,&r,LVIR_ICON))return;int side=std::clamp(int((r.right-r.left)/4),16,32);r.left=r.right-side-2;r.top=r.bottom-side-2;r.right-=2;r.bottom-=2;PaintArt(dc,r,2005);}
+
+HMENU BuildAddressMenu(HWND h,const std::vector<std::wstring>& history){
+        auto menu=CreatePopupMenu(),recent=CreatePopupMenu();
+        bool enabled=IsWindowEnabled(h);
+        for(auto item:std::vector<std::pair<UINT,const wchar_t*>>{{WM_UNDO,L"元に戻す"},{WM_CUT,L"切り取り"},{WM_COPY,L"コピー"},{WM_PASTE,L"貼り付け"},{WM_CLEAR,L"削除"},{EM_SETSEL,L"すべて選択"}})
+            AppendMenuW(menu,MF_STRING|(enabled?0:MF_GRAYED),item.first,item.second);
+        for(size_t i=0;i<history.size();++i){
+            auto label=history[i];size_t pos=0;
+            while((pos=label.find(L"&",pos))!=std::wstring::npos){label.insert(pos,L"&");pos+=2;}
+            AppendMenuW(recent,MF_STRING|(enabled?0:MF_GRAYED),10000+UINT(i),label.c_str());
+        }
+        if(history.empty())AppendMenuW(recent,MF_STRING|MF_GRAYED,0,L"履歴なし");
+        AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
+        AppendMenuW(menu,MF_POPUP,reinterpret_cast<UINT_PTR>(recent),L"履歴");
+    return menu;
+}
+LRESULT CALLBACK AddressEditProc(HWND h,UINT message,WPARAM wp,LPARAM lp,UINT_PTR id,DWORD_PTR){
+    if(message==WM_CONTEXTMENU){
+        auto history=app.recent;
+        auto menu=BuildAddressMenu(h,history);
+        POINT point{GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};
+        if(point.x==-1&&point.y==-1){RECT r{};GetWindowRect(h,&r);point={r.left,r.bottom};}
+        auto action=TrackUiMenu(menu,TPM_RETURNCMD,point.x,point.y,app.window,nullptr);
+        DestroyMenu(menu);
+        if(action>=10000&&action-10000<history.size())LoadAddress(history[action-10000]);
+        else if(action==EM_SETSEL)SendMessageW(h,EM_SETSEL,0,-1);
+        else if(action)SendMessageW(h,action,0,0);
+        return 0;
+    }
+    if(message==WM_GETDLGCODE){auto result=DefSubclassProc(h,message,wp,lp);auto key=reinterpret_cast<MSG*>(lp);return key&&key->wParam==VK_RETURN?result|DLGC_WANTMESSAGE:result;}
+    if(message==WM_KEYDOWN&&wp==VK_RETURN){
+        auto context=ImmGetContext(h);bool composing=context&&ImmGetCompositionStringW(context,GCS_COMPSTR,nullptr,0)>0;
+        if(context)ImmReleaseContext(h,context);
+        if(!composing){if(!(lp&(1LL<<30))&&IsWindowEnabled(h))LoadAddress(Text(h));return 0;}
+    }
+    if(message==WM_CHAR&&wp==VK_RETURN)return 0;
+    if(message==WM_NCDESTROY)RemoveWindowSubclass(h,AddressEditProc,id);
+    return DefSubclassProc(h,message,wp,lp);
+}
+HMENU BuildViewMenu(){
+    auto menu=CreatePopupMenu();
+    AppendMenuW(menu,MF_STRING|(app.hideFileNames?MF_CHECKED:0),16,app.hideFileNames?L"表示切替：B":L"表示切替：A");
+    AppendMenuW(menu,MF_STRING|(app.autoThumbnails?MF_CHECKED:0),9,L"サムネイルサイズ自動化");
+    AppendMenuW(menu,MF_STRING|(app.showBackupImages?MF_CHECKED:0),100,L"AB_を含む画像を表示");
+    AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
+    const wchar_t* labels[]{L"サイドビュー：右",L"サイドビュー：左",L"サイドビュー：下",L"サイドビュー：なし"};
+    int selected=app.layout==L"left"?1:app.layout==L"bottom"?2:app.layout==L"none"?3:0;
+    for(int i=0;i<4;++i)AppendMenuW(menu,MF_STRING|(i==selected?MF_CHECKED:0),200+i,labels[i]);
+    return menu;
+}
+void ShowViewMenu(){
+    auto menu=BuildViewMenu();
+    RECT r{};GetWindowRect(AppControl(ViewMenu),&r);
+    auto action=TrackUiMenu(menu,TPM_RETURNCMD,r.left,r.bottom,app.window,nullptr);DestroyMenu(menu);
+    RunViewAction(action);
+}
+void RunViewAction(UINT action){
+    if(action==100)ToggleBackupImages();
+    else if(action>=200&&action<204){SendMessageW(app.placement,CB_SETCURSEL,action-200,0);SendMessageW(app.window,WM_COMMAND,MAKEWPARAM(Placement,CBN_SELCHANGE),reinterpret_cast<LPARAM>(app.placement));}
+    else RunOptionAction(action);
+    Layout();
+}
+void ShowCategoryMenu(){
+    auto menu=CreatePopupMenu();
+    AppendMenuW(menu,MF_STRING|(!app.categoryMode?MF_CHECKED:0),1,L"分類なし");
+    const wchar_t* labels[]{L"タグ別",L"人物別",L"ワールド別",L"グループ別",L"撮影者別"};
+    const int modes[]{1,2,4,5,6};
+    for(int i=0;i<5;++i)AppendMenuW(menu,MF_STRING|(!app.mdbEnabled?MF_GRAYED:0)|(app.categoryMode==modes[i]?MF_CHECKED:0),20+modes[i],labels[i]);
+    RECT r{};GetWindowRect(AppControl(CategoryMenu),&r);
+    auto action=TrackUiMenu(menu,TPM_RETURNCMD,r.left,r.bottom,app.window,nullptr);DestroyMenu(menu);
+    if(action==1)RequestSort(app.sortMode);else if(action>=21&&action<=26)RequestCategory(action-20);
+    Layout();
+}
+int BrowserLayoutTest(){
+    auto directory=AppDirectory()/L"self-test-data";fs::create_directories(directory);
+    std::ofstream report(directory/L"v070-ui-result.txt");
+    ShowWindow(app.window,SW_SHOWNOACTIVATE);
+    int failures=0;
+    auto check=[&](bool good,const char* message){report<<(good?"PASS: ":"FAIL: ")<<message<<std::endl;if(!good)++failures;};
+    for(int pt:{10,18,24}){
+        SetAppFont(L"",pt,false);
+        for(int width:{760,1180}){
+            SetWindowPos(app.window,nullptr,0,0,width,900,SWP_NOMOVE|SWP_NOZORDER);
+            Layout();
+            RECT client{};GetClientRect(app.window,&client);
+            std::vector<RECT> boxes;
+            for(int id:{HistoryBack,HistoryForward,PathEdit,OpenPath,Browse,SearchEdit,SearchMode,SearchButton,RecordToggle,RecordIndicator,Bookmarks,CategoryMenu,SortMenu,ViewMenu,Options,Help}){
+                auto h=AppControl(id);if(!IsWindowVisible(h))continue;RECT r{};GetWindowRect(h,&r);MapWindowPoints(nullptr,app.window,reinterpret_cast<POINT*>(&r),2);
+                check(r.left>=0&&r.right<=client.right&&r.top>=0&&r.bottom<=client.bottom,"toolbar control fits window");
+                for(auto& other:boxes){RECT overlap{};check(!IntersectRect(&overlap,&r,&other),"toolbar controls do not overlap");}
+                boxes.push_back(r);
+            }
+            check(!IsWindowVisible(app.history)&&!IsWindowVisible(AppControl(ResetView))&&!IsWindowVisible(app.placement),"legacy controls are hidden");
+            check((GetWindowLongPtrW(app.path,GWL_STYLE)&ES_READONLY)==0,"address remains editable");
+        }
+    }
+    SetAppFont(L"",10,false);
+    auto addressMenu=BuildAddressMenu(app.path,{L"C:\\folder&name"});
+    check(GetMenuState(addressMenu,WM_COPY,MF_BYCOMMAND)!=UINT(-1)&&GetMenuState(addressMenu,WM_PASTE,MF_BYCOMMAND)!=UINT(-1),"address retains clipboard commands");
+    wchar_t historyLabel[256]{};GetMenuStringW(addressMenu,10000,historyLabel,256,MF_BYCOMMAND);
+    check(std::wstring(historyLabel).find(L"&&")!=std::wstring::npos,"address history escapes menu ampersands");DestroyMenu(addressMenu);
+    auto menu=BuildOptionsMenu();
+    check(GetMenuState(menu,1,MF_BYCOMMAND)!=UINT(-1)&&GetMenuState(menu,12,MF_BYCOMMAND)==UINT(-1)&&GetMenuState(menu,17,MF_BYCOMMAND)==UINT(-1),"cache settings has one entry");
+    check(GetMenuState(menu,8,MF_BYCOMMAND)!=UINT(-1)&&GetMenuState(menu,22,MF_BYCOMMAND)!=UINT(-1),"grouped settings retain recording and export");
+    DestroyMenu(menu);
+    auto path=directory/L"typed-address";fs::create_directories(path);
+    SetWindowTextW(app.path,path.c_str());
+    SendMessageW(app.path,WM_KEYDOWN,VK_RETURN,0);
+    auto until=GetTickCount64()+10000;
+    while(app.folderPending&&GetTickCount64()<until){MSG msg{};while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)){TranslateMessage(&msg);DispatchMessageW(&msg);}Sleep(10);}
+    check(Same(app.folder,path.wstring())&&!app.folderPending,"typed address Enter loads folder");
+    extern void CaptureV0412Ui(const fs::path&,HWND);
+    CaptureV0412Ui(directory/L"v070-browser.png",app.window);
+    report<<(failures?"FAILED":"ALL PASSED")<<std::endl;
+    return failures?1:0;
+}

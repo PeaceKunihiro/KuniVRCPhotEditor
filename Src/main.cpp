@@ -1,4 +1,5 @@
-﻿int DiskOptionsTest();
+int DiskOptionsTest();
+int BrowserLayoutTest();
 #include "UpdateChecker.h"
 #include "ImageExport.h"
 #include "AppVersion.h"
@@ -44,7 +45,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command, int show) {
     bool mdbTest=std::wstring(command)==L"--mdb-test";
     bool idNamesTest=std::wstring(command)==L"--id-names-test";
     bool mdbApplyTest=std::wstring(command)==L"--mdb-apply-test";
-    bool uiTest=sideRefreshTest||sevenZipTest||exportTest||observationUiTest||v063Test||v062Test||diskOptionsTest||backdropTest||fontLayoutTest||repaintTest||sideTest||previewTest||peopleTest||mdbApplyTest||idNamesTest||mdbTest||bookmarkCacheTest||tileTooltipTest||licenseDialogTest||updateDialogTest||comfortTest||shutdownTest||std::wstring(command)==L"--ui-test";
+    bool browserLayoutTest=std::wstring(command)==L"--browser-layout-test";
+    bool uiTest=browserLayoutTest||sideRefreshTest||sevenZipTest||exportTest||observationUiTest||v063Test||v062Test||diskOptionsTest||backdropTest||fontLayoutTest||repaintTest||sideTest||previewTest||peopleTest||mdbApplyTest||idNamesTest||mdbTest||bookmarkCacheTest||tileTooltipTest||licenseDialogTest||updateDialogTest||comfortTest||shutdownTest||std::wstring(command)==L"--ui-test";
     if (uiTest) {
         app.settings = AppDirectory() / L"self-test-data" / L"ui-settings.json";
         fs::create_directories(AppDirectory());
@@ -62,7 +64,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command, int show) {
     SendMessageW(window,WM_SETICON,ICON_SMALL,reinterpret_cast<LPARAM>(LoadImageW(instance,MAKEINTRESOURCEW(IDI_APP_ICON),IMAGE_ICON,GetSystemMetrics(SM_CXSMICON),GetSystemMetrics(SM_CYSMICON),LR_SHARED)));
     SendMessageW(window,WM_SETICON,ICON_BIG,reinterpret_cast<LPARAM>(main.hIcon));
     if(shutdownTest){SendMessageW(window,WM_CLOSE,0,0);int result=app.closing&&app.activeWorkers==0?0:1;winrt::uninit_apartment();return result;}
-    if(uiTest){int result=sideRefreshTest?SideRefreshTest():sevenZipTest?SevenZipExportTest():exportTest?ImageExportTest():observationUiTest?ObservationUiTest():v063Test?V063Test():v062Test?V062Test():diskOptionsTest?DiskOptionsTest():backdropTest?BackdropTest():fontLayoutTest?FontLayoutTest():repaintTest?RepaintTest():sideTest?SideViewTest():previewTest?PreviewTest():peopleTest?PeopleTest():mdbApplyTest?MdbApplyTest():idNamesTest?IdNamesTest():mdbTest?MdbTest():bookmarkCacheTest?BookmarkCacheTest():tileTooltipTest?TileTooltipTest():licenseDialogTest?LicenseDialogTest():updateDialogTest?UpdateDialogTest():comfortTest?ComfortTest():UiTest();SendMessageW(window,WM_CLOSE,0,0);if(!app.closing||app.activeWorkers)result=1;winrt::uninit_apartment();return result;}
+    if(uiTest){int result=browserLayoutTest?BrowserLayoutTest():sideRefreshTest?SideRefreshTest():sevenZipTest?SevenZipExportTest():exportTest?ImageExportTest():observationUiTest?ObservationUiTest():v063Test?V063Test():v062Test?V062Test():diskOptionsTest?DiskOptionsTest():backdropTest?BackdropTest():fontLayoutTest?FontLayoutTest():repaintTest?RepaintTest():sideTest?SideViewTest():previewTest?PreviewTest():peopleTest?PeopleTest():mdbApplyTest?MdbApplyTest():idNamesTest?IdNamesTest():mdbTest?MdbTest():bookmarkCacheTest?BookmarkCacheTest():tileTooltipTest?TileTooltipTest():licenseDialogTest?LicenseDialogTest():updateDialogTest?UpdateDialogTest():comfortTest?ComfortTest():UiTest();SendMessageW(window,WM_CLOSE,0,0);if(!app.closing||app.activeWorkers)result=1;winrt::uninit_apartment();return result;}
     ShowWindow(window, show); UpdateWindow(window);StartAutomaticUpdateCheck(window);
     MSG message{};
     while (GetMessageW(&message, nullptr, 0, 0) > 0) {
@@ -70,7 +72,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command, int show) {
 
         if(message.message==WM_KEYDOWN&&message.wParam==VK_TAB&&app.side)PostMessageW(app.side,WM_APP+16,0,0);
         if(BrowserInput(message))continue;
-        if (message.message == WM_KEYDOWN && message.wParam == VK_RETURN && message.hwnd == app.path) { LoadAddress(Text(app.path)); continue; }
+
         if (message.message == WM_MOUSEWHEEL) {
             // Route by pointer location even when another control has keyboard focus.
             POINT point{ static_cast<short>(LOWORD(message.lParam)), static_cast<short>(HIWORD(message.lParam)) };

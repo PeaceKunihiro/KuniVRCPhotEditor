@@ -237,7 +237,7 @@ void UpdateObservationWrap(){
     POINT point{};LONG anchor=LONG(SendMessageW(observationText,EM_CHARFROMPOS,0,reinterpret_cast<LPARAM>(&point)));
     SendMessageW(observationText,EM_SETTARGETDEVICE,0,app.observationWrap?0:1);
     ShowScrollBar(observationText,SB_HORZ,app.observationWrap?FALSE:TRUE);
-    SetWindowTextW(observationWrapButton,app.observationWrap?L"折り返し：ON":L"折り返し：OFF");
+    SetWindowTextW(observationWrapButton,L"折り返し");
     SendMessageW(observationWrapButton,BM_SETCHECK,app.observationWrap?BST_CHECKED:BST_UNCHECKED,0);
     auto text=observationDisplay;
     for(size_t p=0;(p=text.find(L"\r\n",p))!=std::wstring::npos;)text.replace(p,2,L"\r");
@@ -259,28 +259,30 @@ void CreateObservation(){
     observationText=CreateWindowExW(WS_EX_CLIENTEDGE,MSFTEDIT_CLASS,L"",WS_CHILD|WS_VISIBLE|ES_MULTILINE|ES_READONLY|WS_VSCROLL|WS_HSCROLL|WS_TABSTOP,0,0,1,1,app.side,reinterpret_cast<HMENU>(INT_PTR(2702)),GetModuleHandleW(nullptr),nullptr);
     observationStatus=CreateWindowExW(0,L"STATIC",L"停止",WS_CHILD|WS_VISIBLE,0,0,1,1,app.side,nullptr,GetModuleHandleW(nullptr),nullptr);
     observationWrapButton=CreateWindowExW(0,L"BUTTON",L"",WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_AUTOCHECKBOX|BS_PUSHLIKE,0,0,1,1,app.side,reinterpret_cast<HMENU>(INT_PTR(2703)),GetModuleHandleW(nullptr),nullptr);
-    observationAutoButton=CreateWindowExW(0,L"BUTTON",app.observationAuto?L"自動有効：ON":L"自動有効：OFF",WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_PUSHBUTTON,0,0,1,1,app.side,reinterpret_cast<HMENU>(INT_PTR(2704)),GetModuleHandleW(nullptr),nullptr);
+    observationAutoButton=CreateWindowExW(0,L"BUTTON",L"VRChat起動時に観測",WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_AUTOCHECKBOX,0,0,1,1,app.side,reinterpret_cast<HMENU>(INT_PTR(2704)),GetModuleHandleW(nullptr),nullptr);
     SendMessageW(observationText,EM_EXLIMITTEXT,0,600000);
     SendMessageW(observationText,EM_SETBKGNDCOLOR,0,RGB(255,255,255));
     UpdateObservationWrap();
+    SendMessageW(observationAutoButton,BM_SETCHECK,app.observationAuto?BST_CHECKED:BST_UNCHECKED,0);
     for(auto h:{observationMode,observationAutoButton,observationWrapButton,observationText,observationStatus})SendMessageW(h,WM_SETFONT,reinterpret_cast<WPARAM>(UiFont()),TRUE);
 }
 void LayoutObservation(RECT page,bool visible){
     int header=UiControlHeight(),width=std::max(1L,page.right-page.left),gap=4;
-    int needed=std::max(130,UiTextWidth(L"標準（10秒）")+24)+std::max(130,UiTextWidth(L"自動有効：OFF")+16)+std::max(130,UiTextWidth(L"折り返し：OFF")+16)+8;
-    bool narrow=width<needed;bool paired=width>=UiTextWidth(L"自動有効：OFF")+UiTextWidth(L"折り返し：OFF")+36;int rows=narrow?(paired?2:3):1;
+    int needed=std::max(130,UiTextWidth(L"標準（10秒）")+24)+std::max(130,UiTextWidth(L"VRChat起動時に観測")+16)+std::max(130,UiTextWidth(L"折り返し")+16)+8;
+    bool narrow=width<needed;bool paired=width>=UiTextWidth(L"VRChat起動時に観測")+UiTextWidth(L"折り返し")+36;int rows=narrow?(paired?2:3):1;
     if(narrow){MoveWindow(observationMode,page.left,page.top,width,200,FALSE);int autoWidth=paired?(width-gap)/2:width;MoveWindow(observationAutoButton,page.left,page.top+header+gap,autoWidth,header,FALSE);MoveWindow(observationWrapButton,paired?page.left+autoWidth+gap:page.left,page.top+(header+gap)*(paired?1:2),paired?width-autoWidth-gap:width,header,FALSE);}
-    else{int first=std::max(130,UiTextWidth(L"標準（10秒）")+24),second=std::max(130,UiTextWidth(L"自動有効：OFF")+16);MoveWindow(observationMode,page.left,page.top,first,200,FALSE);MoveWindow(observationAutoButton,page.left+first+gap,page.top,second,header,FALSE);MoveWindow(observationWrapButton,page.left+first+second+gap*2,page.top,width-first-second-gap*2,header,FALSE);}
+    else{int first=std::max(130,UiTextWidth(L"標準（10秒）")+24),second=std::max(130,UiTextWidth(L"VRChat起動時に観測")+16);MoveWindow(observationMode,page.left,page.top,first,200,FALSE);MoveWindow(observationAutoButton,page.left+first+gap,page.top,second,header,FALSE);MoveWindow(observationWrapButton,page.left+first+second+gap*2,page.top,width-first-second-gap*2,header,FALSE);}
     int statusTop=page.top+(header+gap)*rows;
     int statusHeight=UiLineHeight()+4;
     MoveWindow(observationStatus,page.left,statusTop,width,statusHeight,FALSE);
     MoveWindow(observationText,page.left,statusTop+statusHeight+3,width,std::max(1L,page.bottom-statusTop-statusHeight-3),FALSE);
     static LONG formattedWidth=0;
     if(formattedWidth!=page.right-page.left){formattedWidth=page.right-page.left;UpdateObservationWrap();}
+    SendMessageW(observationAutoButton,BM_SETCHECK,app.observationAuto?BST_CHECKED:BST_UNCHECKED,0);
     for(auto h:{observationMode,observationAutoButton,observationWrapButton,observationText,observationStatus}){ShowWindow(h,visible?SW_SHOW:SW_HIDE);if(visible)SetWindowPos(h,HWND_TOP,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);}
 }
 bool ObservationCommand(WPARAM command){
-    if(LOWORD(command)==2704&&HIWORD(command)==BN_CLICKED){app.observationAuto=!app.observationAuto;observationSuppressed={};observationProcessNext=0;if(!app.observationAuto)observationAutoManaged=false;SetWindowTextW(observationAutoButton,app.observationAuto?L"自動有効：ON":L"自動有効：OFF");SaveSettings();return true;}
+    if(LOWORD(command)==2704&&HIWORD(command)==BN_CLICKED){app.observationAuto=!app.observationAuto;observationSuppressed={};observationProcessNext=0;if(!app.observationAuto)observationAutoManaged=false;SendMessageW(observationAutoButton,BM_SETCHECK,app.observationAuto?BST_CHECKED:BST_UNCHECKED,0);SaveSettings();return true;}
     if(LOWORD(command)==ObservationMode&&HIWORD(command)==CBN_SELCHANGE){int mode=int(SendMessageW(observationMode,CB_GETCURSEL,0,0));if(!mode)observationSuppressed=observationProcess;else{app.observationAutoFrequency=mode;observationSuppressed={};SaveSettings();}observationAutoManaged=false;return true;}
     if(LOWORD(command)!=2703||HIWORD(command)!=BN_CLICKED)return false;
     app.observationWrap=SendMessageW(observationWrapButton,BM_GETCHECK,0,0)==BST_CHECKED;
