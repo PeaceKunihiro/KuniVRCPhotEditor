@@ -17,7 +17,7 @@ public:
     bool Followup(const std::wstring& context,stage3::Time time,int seconds){auto it=last.find(context);bool result=it!=last.end()&&(time<=it->second||time-it->second<=seconds*1000LL);if(it==last.end()||time>it->second)last[context]=time;return result;}
 };
 std::vector<stage3::Candidate> Match(const std::vector<Observation>& observations,const stage3::Record& record);
-Settings GetSettings();void LoadSettings(const std::filesystem::path& folder);void SetSettings(Settings settings);
+Settings GetSettings();void LoadSettings(const std::filesystem::path& folder);void SetSettings(Settings settings,const std::string& recording={},const std::filesystem::path& recordingFolder={});
 std::vector<Window> Windows();void SelectWindow(HWND window);
 void Start(HWND owner);void Stop();void Context(DWORD pid,const std::wstring& session,const std::wstring& instance,const std::vector<stage3::Person>& members={});
 bool Submit(const std::wstring& key,const stage3::Record& record,const stage3::InstanceTimeline& timeline);

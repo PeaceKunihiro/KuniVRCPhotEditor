@@ -1,4 +1,4 @@
-﻿#include "ViewerRuntime.h"
+#include "ViewerRuntime.h"
 #include "TestOcr.h"
 namespace {
 constexpr int Mode=1801,Apply=1802,Target=1803,Output=1804,TestRun=1805,FpsField=1806,High=1807;
@@ -13,13 +13,13 @@ void FillTargets(){windows=source==1?test_ocr::Windows():person_ocr::Windows();a
 bool OcrImageSource(){return source==2;}
 bool OcrTestSource(){return source!=0;}
 std::shared_ptr<const Pixels> OcrTestPreview(){auto p=test_ocr::Preview();static std::shared_ptr<const Pixels> fallback;static uint64_t revision=UINT64_MAX;if(!p&&source==2&&!app.previewPixels.data.empty()){if(!fallback||revision!=app.previewRevision){fallback=std::make_shared<Pixels>(app.previewPixels);revision=app.previewRevision;}return fallback;}fallback.reset();return p;}
-void SetHighPrecisionVisible(bool visible){
+void SetHighPrecisionVisible(bool visible,const std::string& recording,const fs::path& recordingFolder){
     if(stage3::Recording())throw std::runtime_error("Stop recording before changing OCR display");
-    auto value=person_ocr::GetSettings();if(value.showHighPrecision==visible)return;
+    auto value=person_ocr::GetSettings();if(value.showHighPrecision==visible&&recording.empty())return;
     bool modeChange=!visible&&value.highPrecision;bool active=source!=0&&test_ocr::Active();bool image=source==2&&imageRunning;
     if(modeChange&&active)test_ocr::Stop();
     value.showHighPrecision=visible;
-    try{person_ocr::SetSettings(value);}catch(...){if(modeChange&&active){if(image)RecognizeImage();else if(source==1&&testWindow)test_ocr::Capture(testWindow,value.fps,value.seconds);}throw;}
+    try{person_ocr::SetSettings(value,recording,recordingFolder);}catch(...){if(modeChange&&active){if(image)RecognizeImage();else if(source==1&&testWindow)test_ocr::Capture(testWindow,value.fps,value.seconds);}throw;}
     if(modeChange&&active){if(image)RecognizeImage();else if(source==1&&testWindow)test_ocr::Capture(testWindow,value.fps,value.seconds);}
     SetWindowTextW(high,person_ocr::GetSettings().highPrecision?L"高精度：ON":L"高精度：OFF");
     Layout();RefreshPreview();

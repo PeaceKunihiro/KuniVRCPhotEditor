@@ -11,6 +11,20 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command, int show) {
     INITCOMMONCONTROLSEX controls{ sizeof(controls), ICC_LISTVIEW_CLASSES | ICC_TAB_CLASSES }; InitCommonControlsEx(&controls);
     if(!LoadLibraryW(L"Msftedit.dll"))return 1;
     LoadSettings();
+    if(std::wstring(command).find(L"--settings-write-worker ")==0){
+        int count=0;auto args=CommandLineToArgvW(GetCommandLineW(),&count);
+        int code=1;
+        try{
+            if(count!=4)throw std::runtime_error("settings worker arguments");
+            auto folder=fs::absolute(args[2]).lexically_normal();
+            auto allowed=fs::absolute(AppDirectory()/L"self-test-data").lexically_normal();
+            auto relative=folder.lexically_relative(allowed);
+            if(relative.empty()||relative.is_absolute()||*relative.begin()==L"..")throw std::runtime_error("settings worker outside test data");
+            for(int i=0;i<20;++i)WriteSettingsSections(folder,{{std::wstring(args[3])+std::to_wstring(i),R"({"value":true})"}});
+            code=0;
+        }catch(...){}
+        LocalFree(args);winrt::uninit_apartment();return code;
+    }
     if(std::wstring(command)==L"--update-network-test"){auto folder=AppDirectory()/L"self-test-data";fs::create_directories(folder);std::ofstream report(folder/L"update-network-result.txt");int code=0;try{RunUpdateNetworkTests(folder,report);}catch(const std::exception& e){report<<"FAIL: "<<e.what()<<'\n';code=1;}winrt::uninit_apartment();return code;}
     if(std::wstring(command).find(L"--stage3-evaluate")==0){int count=0;auto args=CommandLineToArgvW(GetCommandLineW(),&count);if(count!=6){LocalFree(args);return 2;}auto log=fs::path(args[2]),photos=fs::path(args[3]),samples=fs::path(args[4]),output=fs::path(args[5]);LocalFree(args);int code=0;std::thread probe([&]{auto init=RoInitialize(RO_INIT_MULTITHREADED);std::ofstream report(output);try{winrt::check_hresult(init);stage3::EvaluateReferences(log,photos,samples,report);report<<"EVALUATION COMPLETED\n";}catch(const winrt::hresult_error& e){report<<"FAILED HRESULT="<<std::hex<<static_cast<unsigned>(e.code())<<'\n';code=1;}catch(const std::exception& e){report<<"FAILED: "<<e.what()<<'\n';code=1;}if(SUCCEEDED(init))RoUninitialize();});probe.join();winrt::uninit_apartment();return code;}
     if(std::wstring(command)==L"--ocr-test"){auto folder=AppDirectory()/L"self-test-data";fs::create_directories(folder);std::ofstream report(folder/L"ocr-result.txt");int code=0;try{person_ocr::RunCaptureTests(report);}catch(const std::exception& e){report<<"FAIL: "<<e.what()<<'\n';code=1;}winrt::uninit_apartment();return code;}

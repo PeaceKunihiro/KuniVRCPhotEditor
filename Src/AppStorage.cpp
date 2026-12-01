@@ -1,6 +1,29 @@
 ﻿#include "ViewerRuntime.h"
 namespace {
 std::recursive_mutex storageMutex;
+// Serialize the complete read/modify/replace cycle across app instances.
+class SettingsLock {
+    HANDLE handle=nullptr;
+public:
+    explicit SettingsLock(fs::path file){
+        auto folder=file.parent_path();
+        if(folder.filename()==L"Data")folder=folder.parent_path();
+        auto key=fs::absolute(folder).lexically_normal().wstring();
+        uint64_t hash=14695981039346656037ull;
+        for(auto c:key){hash^=uint64_t(towlower(c));hash*=1099511628211ull;}
+        auto name=L"Local\\KuniVRCPhotEditor.Settings."+std::to_wstring(hash);
+        handle=CreateMutexW(nullptr,FALSE,name.c_str());
+        if(!handle)winrt::throw_last_error();
+        auto wait=WaitForSingleObject(handle,15000);
+        if(wait!=WAIT_OBJECT_0&&wait!=WAIT_ABANDONED){CloseHandle(handle);handle=nullptr;throw std::runtime_error("settings lock timeout");}
+    }
+    ~SettingsLock(){if(handle){ReleaseMutex(handle);CloseHandle(handle);}}
+    SettingsLock(const SettingsLock&)=delete;
+    SettingsLock& operator=(const SettingsLock&)=delete;
+};
+void CheckSettingsProtection(const fs::path& file){
+    if(app.settingsProtected&&file==app.settings)throw std::runtime_error("Settings are protected after a read failure");
+}
 std::string ReadBytes(const fs::path& path,size_t limit=1024*1024){std::ifstream in(path,std::ios::binary);if(!in)throw std::runtime_error("storage read failed");in.seekg(0,std::ios::end);auto size=in.tellg();if(size<0||uint64_t(size)>limit)throw std::runtime_error("storage size limit");std::string bytes(size_t(size),'\0');in.seekg(0);if(!bytes.empty()&&!in.read(bytes.data(),std::streamsize(bytes.size())))throw std::runtime_error("storage read failed");return bytes;}
 std::wstring Unique(){GUID g{};winrt::check_hresult(CoCreateGuid(&g));wchar_t s[40]{};StringFromGUID2(g,s,40);return s;}
 void SafeDirectory(const fs::path& path){fs::create_directories(path);auto a=GetFileAttributesW(path.c_str());if(a==INVALID_FILE_ATTRIBUTES||!(a&FILE_ATTRIBUTE_DIRECTORY)||(a&FILE_ATTRIBUTE_REPARSE_POINT))throw std::runtime_error("redirected data folder");}
@@ -12,9 +35,22 @@ fs::path SettingsFile(const fs::path& folder){return !app.settings.empty()&&AppD
 JsonObject Root(const fs::path& file){if(!fs::exists(file)){auto root=JsonObject::Parse(winrt::to_hstring(SerializeViewerSettings(ViewerSettings{})));root.Remove(L"darkTheme");return root;}auto bytes=ReadBytes(file);ParseViewerSettings(bytes);return JsonObject::Parse(winrt::to_hstring(bytes));}
 void SaveRoot(const fs::path& file,const JsonObject& value){auto bytes=winrt::to_string(value.Stringify());ParseViewerSettings(bytes);if(fs::exists(file)){auto old=ReadBytes(file);auto json=JsonObject::Parse(winrt::to_hstring(old));if(json.GetNamedNumber(L"version")<4){auto archive=LegacyDirectory(file.parent_path())/(L"settings-before-v062-"+Unique()+L".legacy");NewBytes(archive,old);}}Atomic(file,bytes);}
 }
-std::string ReadSettingsSection(const fs::path& folder,const wchar_t* key,const wchar_t* legacy,bool& fromLegacy){std::lock_guard<std::recursive_mutex> lock(storageMutex);fromLegacy=false;auto root=Root(SettingsFile(folder));if(root.HasKey(key))return winrt::to_string(root.GetNamedObject(key).Stringify());auto old=folder/legacy;if(legacy&&*legacy&&fs::exists(old)){fromLegacy=true;return ReadBytes(old,8*1024*1024);}return {};}
-void WriteSettingsSection(const fs::path& folder,const wchar_t* key,const std::string& bytes,const wchar_t* legacy){std::lock_guard<std::recursive_mutex> lock(storageMutex);auto value=JsonObject::Parse(winrt::to_hstring(bytes));auto file=SettingsFile(folder);auto root=Root(file);root.Insert(L"version",JsonValue::CreateNumberValue(4));root.Insert(key,value);SaveRoot(file,root);if(legacy&&*legacy){auto old=folder/legacy;if(fs::exists(old)&&ReadBytes(old,8*1024*1024)==bytes){try{Archive(old,bytes);}catch(...){/* The verified unified copy is authoritative; keep the old file on archive failure. */}}}}
-void WriteViewerSettingsFile(const fs::path& file,const std::string& bytes){std::lock_guard<std::recursive_mutex> lock(storageMutex);auto root=Root(file),ui=JsonObject::Parse(winrt::to_hstring(bytes));for(auto pair:ui)root.Insert(pair.Key(),pair.Value());SaveRoot(file,root);}
+std::string ReadSettingsSection(const fs::path& folder,const wchar_t* key,const wchar_t* legacy,bool& fromLegacy){std::lock_guard<std::recursive_mutex> lock(storageMutex);fromLegacy=false;auto file=SettingsFile(folder);SettingsLock guard(file);auto root=Root(file);if(root.HasKey(key))return winrt::to_string(root.GetNamedObject(key).Stringify());auto old=folder/legacy;if(legacy&&*legacy&&fs::exists(old)){fromLegacy=true;return ReadBytes(old,8*1024*1024);}return {};}
+void WriteSettingsSections(const fs::path& folder,const std::vector<std::pair<std::wstring,std::string>>& sections){
+    std::lock_guard<std::recursive_mutex> lock(storageMutex);
+    auto file=SettingsFile(folder);CheckSettingsProtection(file);SettingsLock guard(file);
+    auto root=Root(file);
+    for(auto& section:sections)root.Insert(section.first,JsonObject::Parse(winrt::to_hstring(section.second)));
+    root.Insert(L"version",JsonValue::CreateNumberValue(4));
+    SaveRoot(file,root);
+}
+void WriteSettingsSection(const fs::path& folder,const wchar_t* key,const std::string& bytes,const wchar_t* legacy){
+    std::lock_guard<std::recursive_mutex> lock(storageMutex);
+    auto file=SettingsFile(folder);SettingsLock guard(file);
+    WriteSettingsSections(folder,{{key,bytes}});
+    if(legacy&&*legacy){auto old=folder/legacy;if(fs::exists(old)&&ReadBytes(old,8*1024*1024)==bytes){try{Archive(old,bytes);}catch(...){}}}
+}
+void WriteViewerSettingsFile(const fs::path& file,const std::string& bytes){std::lock_guard<std::recursive_mutex> lock(storageMutex);CheckSettingsProtection(file);SettingsLock guard(file);auto root=Root(file),ui=JsonObject::Parse(winrt::to_hstring(bytes));for(auto pair:ui)root.Insert(pair.Key(),pair.Value());SaveRoot(file,root);}
 fs::path AppDataFile(const fs::path& folder,const wchar_t* name){
     std::lock_guard<std::recursive_mutex> lock(storageMutex);auto old=folder/name,now=folder/L"Data"/name;
     try{SafeDirectory(folder/L"Data");if(!fs::exists(old))return now;
@@ -75,10 +111,62 @@ fs::path ObservationDataFile(const fs::path& folder){
 }
 std::wstring RuntimeStorageWarning(){std::lock_guard<std::recursive_mutex> lock(storageMutex);return runtimeWarning;}
 
+namespace {
+void MergeMissing(JsonObject target,const JsonObject& legacy,int depth=0){
+    if(depth>16)throw std::runtime_error("settings nesting limit");
+    for(auto pair:legacy){
+        if(!target.HasKey(pair.Key()))target.Insert(pair.Key(),pair.Value());
+        else if(pair.Value().ValueType()==JsonValueType::Object&&target.GetNamedValue(pair.Key()).ValueType()==JsonValueType::Object)
+            MergeMissing(target.GetNamedObject(pair.Key()),pair.Value().GetObject(),depth+1);
+    }
+}
+}
 fs::path SettingsDataFile(const fs::path& folder){
-    return ConsolidateRuntime(folder,folder/L"settings.json",folder/L"Data"/L"settings.json");
+    std::lock_guard<std::recursive_mutex> lock(storageMutex);
+    auto old=folder/L"settings.json",target=folder/L"Data"/L"settings.json";
+    SettingsLock guard(target);
+    if(fs::exists(old)&&fs::exists(target)){
+        StorageIdentity(folder);StorageIdentity(old);StorageIdentity(target);
+        auto oldBytes=ReadBytes(old),newBytes=ReadBytes(target);
+        auto previous=Root(old),current=Root(target);
+        MergeMissing(current,previous);
+        // Preserve both inputs before publishing the merged settings.
+        auto archive=LegacyDirectory(folder);
+        NewBytes(archive/(L"settings-before-merge-"+Unique()+L".legacy"),newBytes);
+        NewBytes(archive/(L"settings-old-before-merge-"+Unique()+L".legacy"),oldBytes);
+        SaveRoot(target,current);
+        Archive(old,oldBytes);
+        runtimeWarning=L"旧新設定を保全して統合しました。同じ項目はData側の値を優先しています。";
+        return target;
+    }
+    return ConsolidateRuntime(folder,old,target);
 }
 fs::path AppDirectory(){
     auto parent=app.settings.parent_path();
     return app.settings.filename()==L"settings.json"&&parent.filename()==L"Data"?parent.parent_path():parent;
+}
+
+void ImportLegacySettings(const fs::path& folder){
+    std::lock_guard<std::recursive_mutex> lock(storageMutex);
+    auto file=SettingsFile(folder);CheckSettingsProtection(file);SettingsLock guard(file);
+    for(auto entry:std::vector<std::pair<const wchar_t*,const wchar_t*>>{{L"ocr",L"ocr-settings.json"},{L"recording",L"stage3-settings.json"}}){
+        auto old=folder/entry.second;
+        if(!fs::exists(old))continue;
+        try{
+            auto root=Root(file);if(root.HasKey(entry.first))continue;
+            auto bytes=ReadBytes(old,8*1024*1024);
+            auto value=JsonObject::Parse(winrt::to_hstring(bytes));
+            if(value.GetNamedNumber(L"version")!=1)throw std::runtime_error("legacy section version");
+            if(wcscmp(entry.first,L"ocr")==0){
+                auto fps=value.GetNamedNumber(L"fps"),seconds=value.GetNamedNumber(L"seconds");
+                if(fps<5||fps>15||seconds<1||seconds>30||floor(fps)!=fps||floor(seconds)!=seconds)throw std::runtime_error("legacy OCR range");
+                value.GetNamedBoolean(L"highPrecision",false);value.GetNamedBoolean(L"showHighPrecision",false);
+            }else{
+                value.GetNamedBoolean(L"saveUserIds",false);value.GetNamedBoolean(L"saveGroupIds",true);
+                value.GetNamedString(L"logFolder",L"");value.GetNamedString(L"photoFolder",L"");
+            }
+            root.Insert(entry.first,value);root.Insert(L"version",JsonValue::CreateNumberValue(4));
+            SaveRoot(file,root);Archive(old,bytes);
+        }catch(...){runtimeWarning=L"旧設定の一部を統合できませんでした。旧ファイルを保全しています。保存先と設定内容を確認してください。";}
+    }
 }

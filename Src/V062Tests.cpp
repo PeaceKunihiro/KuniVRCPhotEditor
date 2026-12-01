@@ -1,4 +1,5 @@
-﻿#include "ViewerRuntime.h"
+#include "ViewerRuntime.h"
+#include "V048Features.h"
 void CaptureV0412Ui(const fs::path&,HWND);
 namespace {
 std::string Bytes(const fs::path& path){std::ifstream in(path,std::ios::binary);return std::string((std::istreambuf_iterator<char>(in)),{});}
@@ -21,6 +22,46 @@ void RunV062StorageTests(const fs::path& root,std::ostream& report){
     Put(file,SerializeViewerSettings(ui));auto beforeFailure=Bytes(file);check(SetFileAttributesW(file.c_str(),FILE_ATTRIBUTE_READONLY)!=FALSE,"readonly settings failure fixture enabled");
     refused=false;try{WriteSettingsSection(folder,L"ocr",ocr);}catch(...){refused=true;}SetFileAttributesW(file.c_str(),FILE_ATTRIBUTE_NORMAL);bool temporary=false;for(auto& entry:fs::directory_iterator(folder))if(entry.path().extension()==L".tmp")temporary=true;
     check(refused&&Bytes(file)==beforeFailure&&!temporary,"atomic replacement failure keeps settings and cleans only its owned temporary file");
+    auto combined=root/(L"settings-merge-"+std::to_wstring(GetTickCount64()));
+    fs::create_directories(combined/L"Data");
+    Put(combined/L"settings.json",R"({"version":3,"fontPt":18,"ocr":{"version":1,"fps":7,"seconds":8,"showHighPrecision":true},"recording":{"version":1,"saveUserIds":true,"saveGroupIds":false}})");
+    Put(combined/L"Data"/L"settings.json",R"({"version":4,"fontPt":12,"ocr":{"version":1,"fps":10,"seconds":12}})");
+    auto merged=SettingsDataFile(combined);
+    auto mergedJson=JsonObject::Parse(winrt::to_hstring(Bytes(merged)));
+    check(merged==combined/L"Data"/L"settings.json"&&!fs::exists(combined/L"settings.json")&&mergedJson.GetNamedNumber(L"fontPt")==12,"old and new settings merge into Data with current values preferred");
+    check(mergedJson.GetNamedObject(L"recording").GetNamedBoolean(L"saveUserIds")&&mergedJson.GetNamedObject(L"ocr").GetNamedBoolean(L"showHighPrecision")&&mergedJson.GetNamedObject(L"ocr").GetNamedNumber(L"fps")==10,"missing sections and nested preferences are recovered");
+    check(std::distance(fs::directory_iterator(combined/L"Data"/L"Legacy"),fs::directory_iterator{})>=2,"both pre-merge settings files are archived");
+    WriteSettingsSections(combined,{{L"ocr",R"({"version":1,"fps":8,"seconds":9})"},{L"recording",R"({"version":1,"saveUserIds":true,"saveGroupIds":false})"}});
+    auto beforeBatch=Bytes(merged);bool batchRefused=false;
+    try{WriteSettingsSections(combined,{{L"ocr",R"({"version":1,"fps":11})"},{L"recording","invalid"}});}catch(...){batchRefused=true;}
+    check(batchRefused&&Bytes(merged)==beforeBatch,"invalid batch leaves both settings sections unchanged");
+    bool protectedBefore=app.settingsProtected;auto settingsBefore=app.settings;
+    app.settings=merged;app.settingsProtected=true;
+    bool protectedWrite=false;try{WriteSettingsSections(combined,{{L"ocr","{}"}});}catch(...){protectedWrite=true;}
+    app.settingsProtected=protectedBefore;app.settings=settingsBefore;
+    check(protectedWrite&&Bytes(merged)==beforeBatch,"settings protection also covers section writes");
+    wchar_t executable[32768]{};GetModuleFileNameW(nullptr,executable,32768);
+    std::vector<PROCESS_INFORMATION> children;
+    struct CloseChildren{std::vector<PROCESS_INFORMATION>& children;~CloseChildren(){for(auto& child:children){if(WaitForSingleObject(child.hProcess,0)==WAIT_TIMEOUT){TerminateProcess(child.hProcess,1);WaitForSingleObject(child.hProcess,5000);}CloseHandle(child.hThread);CloseHandle(child.hProcess);}}} cleanup{children};
+    for(auto prefix:{L"workerA",L"workerB",L"workerC"}){
+        auto command=L"\""+std::wstring(executable)+L"\" --settings-write-worker \""+combined.wstring()+L"\" "+prefix;
+        STARTUPINFOW startup{sizeof(startup)};PROCESS_INFORMATION child{};
+        check(CreateProcessW(executable,command.data(),nullptr,nullptr,FALSE,CREATE_NO_WINDOW,nullptr,nullptr,&startup,&child)!=FALSE,"settings worker launches");
+        children.push_back(child);
+    }
+    for(auto& child:children){check(WaitForSingleObject(child.hProcess,60000)==WAIT_OBJECT_0,"settings worker finishes");DWORD exit=1;GetExitCodeProcess(child.hProcess,&exit);check(exit==0,"settings worker succeeds");}
+    mergedJson=JsonObject::Parse(winrt::to_hstring(Bytes(merged)));
+    bool complete=true;for(auto prefix:{L"workerA",L"workerB",L"workerC"})for(int i=0;i<20;++i)complete=complete&&mergedJson.HasKey(std::wstring(prefix)+std::to_wstring(i));
+    check(complete&&mergedJson.HasKey(L"ocr")&&mergedJson.HasKey(L"recording"),"cross-process saves retain all keys and existing sections");
+    auto importFolder=root/(L"settings-startup-"+std::to_wstring(GetTickCount64()));
+    fs::create_directories(importFolder);
+    Put(importFolder/L"settings.json",R"({"version":3,"fontPt":18})");
+    Put(importFolder/L"ocr-settings.json",R"({"version":1,"fps":8,"seconds":9,"showHighPrecision":true})");
+    Put(importFolder/L"stage3-settings.json",R"({"version":1,"saveUserIds":true,"saveGroupIds":false})");
+    ImportLegacySettings(importFolder);
+    auto imported=JsonObject::Parse(winrt::to_hstring(Bytes(SettingsDataFile(importFolder))));
+    check(imported.GetNamedNumber(L"fontPt")==18&&imported.GetNamedObject(L"ocr").GetNamedBoolean(L"showHighPrecision")&&imported.GetNamedObject(L"recording").GetNamedBoolean(L"saveUserIds"),"startup imports recording and OCR without opening their dialogs");
+    check(!fs::exists(importFolder/L"ocr-settings.json")&&!fs::exists(importFolder/L"stage3-settings.json"),"startup imports archive verified legacy files");
     auto ledger=folder/L"backups.json";auto newLedger=folder/L"Data"/L"backups.json";fs::remove(newLedger);Put(ledger,R"({"version":1,"entries":[]})");auto original=Bytes(ledger);auto moved=AppDataFile(folder,L"backups.json");check(moved==newLedger&&Bytes(moved)==original&&!fs::exists(ledger)&&ReadBackupLedger(moved).empty(),"backup ledger migrates losslessly into Data and remains readable");
     auto alias=folder/L"IdDisplayNames.json";auto newAlias=folder/L"Data"/L"IdDisplayNames.json";IdNameTable names{{L"grp_aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",L"表示名"}};Put(alias,SerializeIdNames(names));fs::remove(newAlias);moved=AppDataFile(folder,L"IdDisplayNames.json");check(ParseIdNames(Bytes(moved)).names==names&&!fs::exists(alias),"independent Unicode ID table migrates without changing its import format");
     fs::remove(newAlias);Put(alias,"broken legacy");check(AppDataFile(folder,L"IdDisplayNames.json")==alias&&Bytes(alias)=="broken legacy","unparseable legacy file is preserved without migration");fs::remove(alias);
@@ -41,4 +82,4 @@ void RunV062UiTests(const fs::path& root,std::ostream& report){
     bool shown=false;ShowDiskCacheDialog([&](HWND h){auto listing=Text(GetDlgItem(h,2110));auto address=NormalizeFolderAddress(folder.wstring());for(auto& c:address)c=wchar_t(towlower(c));shown=listing.find(address)!=std::wstring::npos&&listing.find(L"1枚")!=std::wstring::npos;CaptureV0412Ui(root/L"v062-disk-folders.png",h);});check(shown,"disk cache dialog displays stored source folders, image counts and size");
     app.disk.Clear();app.disk.WaitIdle();wait([&]{return app.disk.GetFolders(rows);});check(rows.empty(),"cache deletion also removes the displayed folder inventory");
 }
-int V062Test(){auto root=AppDirectory();std::ofstream report(root/L"v062-result.txt");try{RunV062StorageTests(root,report);RunV060UiTests(root,report);RunV062UiTests(root,report);report<<"ALL PASSED\n";return 0;}catch(const std::exception& e){report<<"FAIL: "<<e.what()<<std::endl;return 1;}}
+int V062Test(){auto root=AppDirectory();std::ofstream report(root/L"v062-result.txt");try{RunV062StorageTests(root,report);stage3::RunMonitorUiTests(root,report,[&](HWND h){CaptureV0412Ui(root/L"settings-recording.png",h);});RunV060UiTests(root,report);RunV062UiTests(root,report);report<<"ALL PASSED\n";return 0;}catch(const std::exception& e){report<<"FAIL: "<<e.what()<<std::endl;return 1;}}

@@ -313,7 +313,7 @@ struct WorkerLifetime { ~WorkerLifetime(){--app.activeWorkers;} };
 void CreateOcrUi();void LayoutOcrUi(RECT page,bool visible);void RefreshOcrUi();bool OcrCommand(int id,int code);
 bool DrawOcrButton(DRAWITEMSTRUCT* draw);
 bool OcrImageSource();
-bool OcrTestSource();std::shared_ptr<const Pixels> OcrTestPreview();std::wstring OcrTestStatus();void StopOcrUi();void SetHighPrecisionVisible(bool visible);
+bool OcrTestSource();std::shared_ptr<const Pixels> OcrTestPreview();std::wstring OcrTestStatus();void StopOcrUi();void SetHighPrecisionVisible(bool visible,const std::string& recording={},const fs::path& recordingFolder={});
 
 bool TrayMessage(HWND,UINT,WPARAM,LPARAM);void TrayUpdate();void TrayShutdown();void RunV0413UiTests(const fs::path&,std::ostream&);
 

@@ -112,7 +112,7 @@ void LoadSettings() {
         auto arguments=CommandLineToArgvW(GetCommandLineW(),&argumentCount);
         bool migrate=arguments&&(argumentCount<2||wcsncmp(arguments[1],L"--",2)!=0);
         if(arguments)LocalFree(arguments);
-        if(migrate)app.settings=SettingsDataFile(fs::path(executable).parent_path());
+        if(migrate){app.settings=SettingsDataFile(fs::path(executable).parent_path());ImportLegacySettings(fs::path(executable).parent_path());}
         else if(fs::exists(fs::path(executable).parent_path()/L"Data"/L"settings.json"))app.settings=fs::path(executable).parent_path()/L"Data"/L"settings.json";
         std::optional<std::string> json;
         if(fs::exists(app.settings)){
