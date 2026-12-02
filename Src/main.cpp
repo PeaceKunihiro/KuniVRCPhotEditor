@@ -1,6 +1,7 @@
 int DiskOptionsTest();
 int BrowserLayoutTest();
 #include "UpdateChecker.h"
+#include "SelfUpdate.h"
 #include "ImageExport.h"
 #include "AppVersion.h"
 #include "ViewerRuntime.h"
@@ -10,7 +11,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command, int show) {
     winrt::init_apartment(winrt::apartment_type::single_threaded);
     INITCOMMONCONTROLSEX controls{ sizeof(controls), ICC_LISTVIEW_CLASSES | ICC_TAB_CLASSES }; InitCommonControlsEx(&controls);
     if(!LoadLibraryW(L"Msftedit.dll"))return 1;
+    int updateResult=0;if(DispatchSelfUpdate(command,updateResult)){winrt::uninit_apartment();return updateResult;}
     LoadSettings();
+    if(std::wstring(command)==L"--self-update-test"){auto folder=AppDirectory()/L"self-test-data";fs::create_directories(folder);std::ofstream report(folder/L"self-update-result.txt");int code=0;try{RunSelfUpdateTests(folder,report);report<<"ALL PASSED"<<std::endl;}catch(const std::exception& e){report<<"FAIL: "<<e.what()<<std::endl;code=1;}winrt::uninit_apartment();return code;}
     if(std::wstring(command).find(L"--settings-write-worker ")==0){
         int count=0;auto args=CommandLineToArgvW(GetCommandLineW(),&count);
         int code=1;
@@ -79,7 +82,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command, int show) {
     SendMessageW(window,WM_SETICON,ICON_BIG,reinterpret_cast<LPARAM>(main.hIcon));
     if(shutdownTest){SendMessageW(window,WM_CLOSE,0,0);int result=app.closing&&app.activeWorkers==0?0:1;winrt::uninit_apartment();return result;}
     if(uiTest){int result=browserLayoutTest?BrowserLayoutTest():sideRefreshTest?SideRefreshTest():sevenZipTest?SevenZipExportTest():exportTest?ImageExportTest():observationUiTest?ObservationUiTest():v063Test?V063Test():v062Test?V062Test():diskOptionsTest?DiskOptionsTest():backdropTest?BackdropTest():fontLayoutTest?FontLayoutTest():repaintTest?RepaintTest():sideTest?SideViewTest():previewTest?PreviewTest():peopleTest?PeopleTest():mdbApplyTest?MdbApplyTest():idNamesTest?IdNamesTest():mdbTest?MdbTest():bookmarkCacheTest?BookmarkCacheTest():tileTooltipTest?TileTooltipTest():licenseDialogTest?LicenseDialogTest():updateDialogTest?UpdateDialogTest():comfortTest?ComfortTest():UiTest();SendMessageW(window,WM_CLOSE,0,0);if(!app.closing||app.activeWorkers)result=1;winrt::uninit_apartment();return result;}
-    ShowWindow(window, show); UpdateWindow(window);StartAutomaticUpdateCheck(window);
+    ShowWindow(window, show); UpdateWindow(window);ConfirmSelfUpdate();StartAutomaticUpdateCheck(window);
     MSG message{};
     while (GetMessageW(&message, nullptr, 0, 0) > 0) {
         if(ImageExportDialogMessage(&message))continue;

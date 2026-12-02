@@ -6,7 +6,7 @@
 
 VS2022でリポジトリ直下の `KuniVRCPhotEditor.sln` を開き、Debug／x64を選びます。Ctrl＋Shift＋Bでビルド、Ctrl＋F5で起動します。
 
-`build.cmd Release` でRelease／x64を生成し、出力は `x64\Release\KuniVRCPhotEditor_vN.M.X.exe`（現在は `KuniVRCPhotEditor_v0.7.1.exe`）です。Debugも `x64\Debug` 配下に同じ版付き名称で生成します。build.cmdはこの開発PCのVS2022 Community配置を使用します。`build.cmd Debug Test`／`build.cmd Release Test` は自己・UI・終了試験を実行します。試験用書込み先はEXE配下のself-test-dataで、本番設定・参照写真は変更しません。試験成功は全要件や実VRChat精度の保証ではありません。
+`build.cmd Release` でRelease／x64を生成し、出力は `x64\Release\KuniVRCPhotEditor_vN.M.X.exe`（現在は `KuniVRCPhotEditor_v0.9.0.exe`）です。Debugも `x64\Debug` 配下に同じ版付き名称で生成します。build.cmdはこの開発PCのVS2022 Community配置を使用します。`build.cmd Debug Test`／`build.cmd Release Test` は自己・UI・終了試験を実行します。試験用書込み先はEXE配下のself-test-dataで、本番設定・参照写真は変更しません。試験成功は全要件や実VRChat精度の保証ではありません。
 
 統合キャッシュ設定の画面仕様、容量単位、無効化・再有効化の動作は[統合仕様](CACHE_SETTINGS_PLAN.md)を参照してください。v0.6.12の既存記録ではDebug／Releaseビルド、観測・設定移行・v062統合設定・キャッシュ・MDB対象試験、各3回終了試験が成功しています。全体UI・実環境の大量データ移行は未検証です。詳細は[引継ぎ履歴](../work_logs/KuniVRCPhotEditor_history.md)を参照してください。一覧サムネイルはメモリ、ディスク、原画像の順に取得します。通常のディスク追加条件と明示的な［キャッシュする］の条件は[利用ガイド](USER_GUIDE.md#オプション注意点)に記載しています。
 
@@ -58,3 +58,9 @@ SevenZip.cppで既存settings.jsonのexportセクションへ設定を保持し�
 ## サイドビュー・設定画面の対象検証（v0.6.16）
 
 `--side-refresh-test`で下部プレビューの追従、MDB切替時の観測選択、全配置の外側スクロール非表示とログのホイール、フォントの色見本・無効入力・最小サイズ・固定フッター・フォーカス追従、エクスポート設定の配色を検査する。合成データと画像はself-test-data内へ保存する。既存の観測・サイドビュー・フォント・7-Zip対象試験も使用する。実施結果と未検証範囲は[改修記録](BOTTOM_SIDEVIEW_FONT_PLAN.md)を参照。
+
+## 自己更新の検証
+
+SelfUpdate.cppの更新専用モードは通常設定の読込みより前に分岐します。更新後の--updated起動は通常の設定移行・常駐・観測自動開始の対象です。--self-update-testはEXE/self-test-dataだけに親・ヘルパー・新版の専用コピーを作成し、実プロセス間で導入・起動確認・復旧を検査します。結果はself-test-data/self-update-result.txtへ保存します。
+
+公開Stableを用いた実更新と、専用コピーの試験を区別します。試験のためにStableや本番設定を差し替えないでください。

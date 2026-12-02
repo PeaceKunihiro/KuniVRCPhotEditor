@@ -1,4 +1,5 @@
-﻿#include "ViewerRuntime.h"
+#include "ViewerRuntime.h"
+#include "SelfUpdate.h"
 #include <windowsx.h>
 #include "Observation.inl"
 namespace {

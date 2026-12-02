@@ -1,4 +1,5 @@
 #include "ViewerRuntime.h"
+#include "SelfUpdate.h"
 HMENU BuildViewMenu();
 void RunViewAction(UINT);
 #include "V048Features.h"
@@ -110,7 +111,7 @@ void LoadSettings() {
     try {
         int argumentCount=0;
         auto arguments=CommandLineToArgvW(GetCommandLineW(),&argumentCount);
-        bool migrate=arguments&&(argumentCount<2||wcsncmp(arguments[1],L"--",2)!=0);
+        bool migrate=arguments&&(argumentCount<2||wcsncmp(arguments[1],L"--",2)!=0||wcscmp(arguments[1],L"--updated")==0);
         if(arguments)LocalFree(arguments);
         if(migrate){app.settings=SettingsDataFile(fs::path(executable).parent_path());ImportLegacySettings(fs::path(executable).parent_path());}
         else if(fs::exists(fs::path(executable).parent_path()/L"Data"/L"settings.json"))app.settings=fs::path(executable).parent_path()/L"Data"/L"settings.json";
@@ -132,8 +133,8 @@ void LoadSettings() {
         app.settingsError = L"設定の読込みに失敗しました。元のsettings.jsonを保全し、今回は設定を保存しません。";
     }
 }
-void SaveSettings(bool notify) {
-    if (app.settingsProtected) return;
+bool SaveSettings(bool notify) {
+    if (app.settingsProtected) return false;
     try {
         ViewerSettings settings;settings.fontName=app.fontName;settings.fontPt=app.fontPt;settings.backgroundPath=app.backgroundPath;settings.backgroundCopies=app.backgroundCopies;settings.backgroundThemes=app.backgroundThemes;settings.hideFileNames=app.hideFileNames;settings.updateAttemptUtc=app.updateAttemptUtc;settings.updateSuccessUtc=app.updateSuccessUtc;settings.showBackupImages=app.showBackupImages;settings.navigation=app.navigation;settings.navigationIndex=app.navigationIndex;settings.idLinks=app.idLinks;settings.sortMode=app.sortMode;settings.mdbEnabled=app.mdbEnabled;settings.mdbMode=app.mdbMode;settings.mdbCapacityMB=app.mdbCapacityMB;settings.categoryMode=app.categoryMode;
         settings.autoThumbnails=app.autoThumbnails;settings.sideWidth=app.sideWidth;settings.sideHeight=app.sideHeight;
@@ -143,8 +144,10 @@ void SaveSettings(bool notify) {
         settings.last = app.last; settings.layout = app.layout; settings.history = app.recent; settings.bookmarks = app.bookmarks;
         auto bytes = SerializeViewerSettings(settings);
         WriteViewerSettingsFile(app.settings,bytes);
+        return true;
     } catch (...) {
         if(notify)MessageBoxW(app.window, L"設定ファイルへ保存できませんでした。保存先・アクセス権を確認してください。", L"設定保存エラー", MB_OK | MB_ICONWARNING);
+        return false;
     }
 }
 

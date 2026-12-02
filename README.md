@@ -1,6 +1,6 @@
 # KuniVRCPhotEditor
 
-VRChat写真のメタデータを閲覧・編集し、新しい写真へ同室者情報やOCRによるモデル候補を記録するWindows用アプリです。本体は **v0.7.1**。Stableの配布版はファイル名の版番号を確認してください。
+VRChat写真のメタデータを閲覧・編集し、新しい写真へ同室者情報やOCRによるモデル候補を記録するWindows用アプリです。本体は **v0.9.0**。Stableの配布版はファイル名の版番号を確認してください。
 
 [簡単な使い方](Stable/readme.md) ｜ [詳しい使い方](Documents/USER_GUIDE.md) ｜ [更新履歴](Documents/UPDATELOG.md)
 
@@ -81,6 +81,6 @@ VRChatの［設定］→［Debug］→［Logging］を **Full**、カメラの *
 
 ## 更新確認・関連文書
 
-［ヘルプ］→［更新確認］から配布版を確認・取得できます。起動時も原則1日1回確認します。取得は了承後に行い、実行・展開・EXEの差替えは手動です。
+［ヘルプ］→［更新確認］から配布版を確認・取得できます。起動時も原則1日1回確認します。［最新版取得］は配布ファイルを保存します。［更新して再起動］は、同じ最新版のEXEがあり同じメジャー版の場合に、取得・検証後の確認を経て同じフォルダーへ導入し、新版を起動します。旧EXEと設定バックアップを保持します。ZIPのみの配布やメジャー更新は手動導入となります。詳しくは[自己更新](Documents/USER_GUIDE.md#self-update)を参照してください。
 
 [利用ガイド](Documents/USER_GUIDE.md) ｜ [Stable簡易手順](Stable/readme.md) ｜ [UPDATELOG](Documents/UPDATELOG.md) ｜ [開発・ビルド](Documents/DEVELOPMENT.md) ｜ [要件](Documents/VIEWER_REQUIREMENTS.md) ｜ [Stage4計画](Documents/KuniVRCPhotEditor_Stage4.md) ｜ [Stage5仕様](Documents/KuniVRCPhotEditor_Stage5.md) ｜ [第三者ライセンス](Documents/THIRD_PARTY_NOTICES.md)

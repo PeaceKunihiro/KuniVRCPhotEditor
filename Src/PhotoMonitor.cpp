@@ -1,5 +1,6 @@
-#include "V048Features.h"
 #include "ViewerRuntime.h"
+#include "SelfUpdate.h"
+#include "V048Features.h"
 #include "Stage3.h"
 #include "OcrRuntime.h"
 #include <tlhelp32.h>
@@ -161,7 +162,7 @@ void ResidentTick(){
         Start(config);autoManaged=true;autoProcess=process;autoCreated=created;
     }catch(...){manualStopped=true;auto processes=Processes();if(processes.size()==1){suppressedProcess=processes[0];suppressedCreated=Creation(suppressedProcess);}std::lock_guard<std::mutex> lock(mutex);state=L"自動開始保留：記録設定・ログ・アクセス権を確認";}
 }
-void AutoTick(){if(app.closing||monitorDialogOpen||wcsstr(GetCommandLineW(),L"--")||!testDataRoot.empty()||GetTickCount64()-autoChecked<2000)return;autoChecked=GetTickCount64();ResidentTick();}
+void AutoTick(){if(app.closing||monitorDialogOpen||!NormalApplicationLaunch()||!testDataRoot.empty()||GetTickCount64()-autoChecked<2000)return;autoChecked=GetTickCount64();ResidentTick();}
 bool Recording(){std::lock_guard<std::mutex> lock(mutex);return running;}
 bool RecordingOcr(){std::lock_guard<std::mutex> lock(mutex);return running&&recordingOcr;}
 bool Stopping(){std::lock_guard<std::mutex> lock(mutex);return running&&stop;}

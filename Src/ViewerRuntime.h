@@ -206,7 +206,7 @@ std::wstring Normalize(const std::wstring& value);
 void RefreshHistory();
 int ReadThumbnailWidth(const JsonObject& object);
 void LoadSettings();
-void SaveSettings(bool notify=true);
+bool SaveSettings(bool notify=true);
 void ToggleFileNames();
 std::wstring FolderPickerStart();
 Pixels Decode(IWICImagingFactory* factory, IWICBitmapFrameDecode* frame, UINT maxWidth, UINT maxHeight);

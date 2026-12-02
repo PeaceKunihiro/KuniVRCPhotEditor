@@ -295,7 +295,7 @@ void RefreshObservationAppearance(){
 }
 void ObservationTick(){
     if(!observationMode||app.closing)return;
-    if(GetTickCount64()>=observationProcessNext&&!wcsstr(GetCommandLineW(),L"--")){observationProcessNext=GetTickCount64()+2000;try{auto processes=stage3::ObservationProcesses();ObservationAutoState(processes);if(app.observationAuto&&processes.size()>1)SetWindowTextW(observationStatus,L"複数VRChat：自動開始保留");}catch(...){SetWindowTextW(observationStatus,L"VRChat検出待ち");}}
+    if(GetTickCount64()>=observationProcessNext&&NormalApplicationLaunch()){observationProcessNext=GetTickCount64()+2000;try{auto processes=stage3::ObservationProcesses();ObservationAutoState(processes);if(app.observationAuto&&processes.size()>1)SetWindowTextW(observationStatus,L"複数VRChat：自動開始保留");}catch(...){SetWindowTextW(observationStatus,L"VRChat検出待ち");}}
     int mode=int(SendMessageW(observationMode,CB_GETCURSEL,0,0));
     if(mode!=observationFrequency){if(!mode||!observationFrequency)observationReset=true;observationFrequency=mode;observationNext=0;}
     if(observationFuture.valid()){
