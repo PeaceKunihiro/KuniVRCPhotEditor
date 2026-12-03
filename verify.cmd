@@ -1,4 +1,4 @@
-﻿@echo off
+@echo off
 setlocal EnableDelayedExpansion
 set "KUNI_TEST_CONFIG=Debug"
 if /i "%~1"=="Release" set "KUNI_TEST_CONFIG=Release"
@@ -8,6 +8,9 @@ if not defined KUNI_TEST_VERSION exit /b 1
 set "KUNI_TEST_VERSION=%KUNI_TEST_VERSION:L=%"
 set "KUNI_TEST_VERSION=%KUNI_TEST_VERSION:"=%"
 set "KUNI_TEST_EXE=%~dp0x64\%KUNI_TEST_CONFIG%\KuniVRCPhotEditor_v%KUNI_TEST_VERSION%.exe"
+"%KUNI_TEST_EXE%" --thumbnail-cache-test
+if not "%errorlevel%"=="0" exit /b 1
+type "%~dp0x64\%KUNI_TEST_CONFIG%\self-test-data\thumbnail-cache-result.txt"
 "%KUNI_TEST_EXE%" --self-test
 if not "%errorlevel%"=="0" exit /b 1
 type "%~dp0x64\%KUNI_TEST_CONFIG%\self-test-data\result.txt"

@@ -30,13 +30,19 @@ HBITMAP Thumbnail(const Pixels& pixels, int width) {
     double spanX=tile?width/scale:pixels.width,spanY=tile?height/scale:pixels.height;
     double sourceLeft=(pixels.width-spanX)/2,sourceTop=(pixels.height-spanY)/2;
     auto x = (width - drawWidth) / 2, y = (height - drawHeight) / 2;
-    for (UINT row = 0; row < drawHeight; ++row) for (UINT col = 0; col < drawWidth; ++col) {
-        double sx=std::clamp(sourceLeft+(col+0.5)*spanX/drawWidth-0.5,0.0,double(pixels.width-1)),sy=std::clamp(sourceTop+(row+0.5)*spanY/drawHeight-0.5,0.0,double(pixels.height-1));
-        UINT x0 = UINT(sx), y0 = UINT(sy), x1 = std::min(x0 + 1, pixels.width - 1), y1 = std::min(y0 + 1, pixels.height - 1);
-        double fx = sx - x0, fy = sy - y0; double channels[4]{};
-        for (int c = 0; c < 4; ++c) channels[c] =
-            (1 - fy) * ((1 - fx) * pixels.data[(size_t(y0) * pixels.width + x0) * 4 + c] + fx * pixels.data[(size_t(y0) * pixels.width + x1) * 4 + c]) +
-            fy * ((1 - fx) * pixels.data[(size_t(y1) * pixels.width + x0) * 4 + c] + fx * pixels.data[(size_t(y1) * pixels.width + x1) * 4 + c]);
+    struct Sample{UINT first,second;double fraction;};
+    auto samples=[](UINT count,double start,double span,UINT limit){
+        std::vector<Sample> result(count);
+        for(UINT i=0;i<count;++i){double value=std::clamp(start+(i+0.5)*span/count-0.5,0.0,double(limit-1));UINT first=UINT(value);result[i]={first,std::min(first+1,limit-1),value-first};}
+        return result;
+    };
+    auto columns=samples(drawWidth,sourceLeft,spanX,pixels.width);
+    auto rows=samples(drawHeight,sourceTop,spanY,pixels.height);
+    for(UINT row=0;row<drawHeight;++row)for(UINT col=0;col<drawWidth;++col){
+        auto cx=columns[col],cy=rows[row];double fx=cx.fraction,fy=cy.fraction,channels[4]{};
+        auto upper=pixels.data.data()+size_t(cy.first)*pixels.width*4;
+        auto lower=pixels.data.data()+size_t(cy.second)*pixels.width*4;
+        for(int c=0;c<4;++c)channels[c]=(1-fy)*((1-fx)*upper[cx.first*4+c]+fx*upper[cx.second*4+c])+fy*((1-fx)*lower[cx.first*4+c]+fx*lower[cx.second*4+c]);
         auto dest = target + ((row + y) * width + col + x) * 4;
         for (int c = 0; c < 3; ++c) dest[c] = BYTE(std::clamp(transparent?(channels[3]>0?channels[c]*255/channels[3]:0):channels[c]+background[c]*(255-channels[3])/255, 0.0, 255.0));
         if(transparent)dest[3]=BYTE(std::clamp(channels[3],0.0,255.0));

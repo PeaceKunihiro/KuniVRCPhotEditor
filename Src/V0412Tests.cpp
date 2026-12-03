@@ -3,6 +3,7 @@
 #include <iostream>
 void CaptureV0412Ui(const fs::path&,HWND);
 void RunV055UiTests(const fs::path&,std::ostream&);
+void RunThumbnailCacheUiTests(const fs::path&,std::ostream&);
 namespace {
 void BookmarkCacheTests(const fs::path& directory,std::ostream& report){
     auto check=[&](bool ok,const char* label){if(!ok)throw std::runtime_error(label);report<<"PASS: v0.5.5 "<<label<<'\n';};
@@ -101,18 +102,20 @@ void RunV0412UiTests(const fs::path& directory,std::ostream& report){
     check(appliedCallback,"disk apply callback executes before modal dialog closes");
     check(app.diskCache&&app.diskCacheMiB==128&&app.diskCacheMinutes==2&&app.diskCacheVisits==2,"disk dialog applies enabled state and numeric settings");
     app.diskCache=false;app.diskCacheMiB=512;app.diskCacheMinutes=30;app.diskCacheVisits=5;ConfigureDiskCache();app.disk.WaitIdle();SaveSettings();
-    auto menu=BuildOptionsMenu();wchar_t name[128]{};GetMenuStringW(menu,12,name,128,MF_BYCOMMAND);DestroyMenu(menu);check(std::wstring(name).find(L"ディスクキャッシュ")!=std::wstring::npos,"options exposes disk cache configuration");
+    auto menu=BuildOptionsMenu();wchar_t name[128]{};GetMenuStringW(menu,1,name,128,MF_BYCOMMAND);DestroyMenu(menu);check(std::wstring(name).find(L"キャッシュ設定")!=std::wstring::npos,"settings exposes unified cache configuration");
     // Real worker integration: five successful loads, persistence and subsequent disk hits.
+    auto frequency=directory/L"v0412-frequency";fs::create_directories(frequency);fs::copy_file(directory/L"sample.jpg",frequency/L"sample.jpg",fs::copy_options::overwrite_existing);
     app.diskCache=true;app.diskCacheVisits=5;ConfigureDiskCache();app.disk.WaitIdle();app.disk.Clear();app.disk.WaitIdle();
     auto pump=[&](auto complete){auto deadline=GetTickCount64()+15000;while(!complete()){if(GetTickCount64()>deadline)throw std::runtime_error("v0412 async timeout");MSG m{};while(PeekMessageW(&m,nullptr,0,0,PM_REMOVE)){TranslateMessage(&m);DispatchMessageW(&m);}Sleep(10);}};
-    for(int i=0;i<4;++i){OpenFolder(directory.wstring(),true);pump([]{return !app.folderPending&&!app.files.empty()&&ThumbnailsReady();});}
-    OpenFolder(directory.wstring(),true,L"",false);pump([]{return !app.folderPending&&ThumbnailsReady();});check(!app.disk.Eligible(directory.wstring())&&app.disk.GetStatus().entries==0,"internal load is excluded from frequency threshold");
-    OpenFolder((directory/L"missing-v0412-folder").wstring());pump([]{return !app.folderPending;});check(!app.disk.Eligible(directory.wstring()),"failed load is excluded from frequency threshold");
-    OpenFolder(directory.wstring(),true);pump([]{return !app.folderPending&&ThumbnailsReady();});
-    check(app.disk.Eligible(directory.wstring())&&app.disk.GetStatus().entries>0,"fifth successful UI load persists requested thumbnails");
-    auto count=app.disk.GetStatus().entries;OpenFolder(directory.wstring(),true,L"",false);pump([]{return !app.folderPending&&ThumbnailsReady();});check(app.disk.GetStatus().entries>=count,"internal reload remains usable without new frequency event");
+    for(int i=0;i<4;++i){OpenFolder(frequency.wstring(),true);pump([]{return !app.folderPending&&!app.files.empty()&&ThumbnailsReady();});}
+    OpenFolder(frequency.wstring(),true,L"",false);pump([]{return !app.folderPending&&ThumbnailsReady();});check(!app.disk.Eligible(frequency.wstring())&&app.disk.GetStatus().entries==0,"internal load is excluded from frequency threshold");
+    OpenFolder((directory/L"missing-v0412-folder").wstring());pump([]{return !app.folderPending;});check(!app.disk.Eligible(frequency.wstring()),"failed load is excluded from frequency threshold");
+    OpenFolder(frequency.wstring(),true);pump([]{return !app.folderPending&&ThumbnailsReady();});
+    check(app.disk.Eligible(frequency.wstring())&&app.disk.GetStatus().entries>0,"fifth successful UI load persists requested thumbnails");
+    auto count=app.disk.GetStatus().entries;OpenFolder(frequency.wstring(),true,L"",false);pump([]{return !app.folderPending&&ThumbnailsReady();});check(app.disk.GetStatus().entries>=count,"internal reload remains usable without new frequency event");
     app.diskCache=false;ConfigureDiskCache();app.disk.WaitIdle();SaveSettings();
     RunV055UiTests(directory,report);
+    RunThumbnailCacheUiTests(directory,report);
 }
 
 void RunV055UiTests(const fs::path& directory,std::ostream& report){

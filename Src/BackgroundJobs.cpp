@@ -67,9 +67,30 @@ void Worker(bool thumbnails) {
                 }
                 std::wstring cacheKey;
                 auto cacheTicket = app.cache.Ticket();
-                bool cached = false,diskHit=false;
-                if (job.kind == 1) { cacheKey = ThumbnailCache::Key(job.path); cached = app.cache.Get(cacheKey, result.pixels);
-                    if(!cached)cached=diskHit=app.disk.Get(cacheKey+L"|256x256|v2",result.pixels); }
+                auto diskTicket=app.disk.Ticket();
+                bool cached=false,diskHit=false,known=false,hasDigest=false;
+                SourceDigest sourceDigest{};
+                std::unique_ptr<ThumbnailSource> source;
+                if(job.kind==1){
+                    cacheKey=ThumbnailCache::Key(job.path);
+                    bool reuse=app.reuseThumbnailNames.load();
+                    cached=app.cache.Get(cacheKey,result.pixels,&known,&sourceDigest);
+                    if(cached&&reuse&&!known){app.cache.Erase(cacheKey);cached=false;}
+                    if(!cached)cached=diskHit=app.disk.Get(cacheKey+L"|256x256|v2",result.pixels,true,&known,&sourceDigest);
+                    if(reuse&&cached&&!known){cached=false;diskHit=false;}
+                    hasDigest=cached&&known;
+                    if(reuse&&!cached){
+                        try{
+                        source=std::make_unique<ThumbnailSource>(job.path);
+                        if(source->key!=cacheKey)throw std::runtime_error("Source changed while opening thumbnail");
+                        sourceDigest=source->Digest([&]{return !app.stopping&&CurrentJob(job);});hasDigest=true;
+                        cached=app.cache.GetSource(source->name,source->size,sourceDigest,result.pixels);
+                        if(cached){Pixels diskPixels;diskHit=app.disk.GetSource(source->name,source->size,sourceDigest,diskPixels);}
+                        else cached=diskHit=app.disk.GetSource(source->name,source->size,sourceDigest,result.pixels);
+                        }catch(...){source.reset();hasDigest=false;cached=false;diskHit=false;}
+                    }
+                }
+                if(app.stopping||!CurrentJob(job))continue;
                 if (!cached && Same(fs::path(job.path).extension().wstring(), L".webp")) {
                     auto image = ReadWebP(job.path, job.kind==1?256:job.previewImage?1024:1, job.kind==1?256:job.previewImage?1024:1);
                     result.pixels = { image.width, image.height, std::move(image.pixels) };
@@ -96,9 +117,11 @@ void Worker(bool thumbnails) {
                 }
                 if (job.kind == 1 && CurrentJob(job) && cacheKey == ThumbnailCache::Key(job.path)) {if(job.manualCache){
                     result.cacheMemory=app.cache.PutAvailable(cacheKey,result.pixels,cacheTicket);
-                    if(job.manualDisk)result.cacheDisk=diskHit||app.disk.Put(cacheKey+L"|256x256|v2",job.path,result.pixels,true);
+                    if(job.manualDisk)result.cacheDisk=diskHit||app.disk.Put(cacheKey+L"|256x256|v2",job.path,result.pixels,true,hasDigest?&sourceDigest:nullptr,diskTicket);
                     if(job.manualMdb&&CurrentJob(job))result.cacheMdb=app.mdb.AddAvailable(job.path);
-                }else{if(!job.diskPrefetch)app.cache.Put(cacheKey,result.pixels,cacheTicket);if(!diskHit)app.disk.Put(cacheKey+L"|256x256|v2",job.path,result.pixels);}}
+                }else{if(!job.diskPrefetch)app.cache.Put(cacheKey,result.pixels,cacheTicket);if(!diskHit)app.disk.Put(cacheKey+L"|256x256|v2",job.path,result.pixels,false,hasDigest?&sourceDigest:nullptr,diskTicket);}
+                    if(hasDigest)app.cache.SetSource(cacheKey,ThumbnailSourceName(job.path),fs::file_size(job.path),sourceDigest,cacheTicket);
+                }
             }
         } catch (const winrt::hresult_error& error) { result.error = ErrorText(error.code()); }
           catch (const fs::filesystem_error& error) { result.error = ErrorText(HRESULT_FROM_WIN32(error.code().value())); }

@@ -1,4 +1,4 @@
-# KuniVRCPhotEditor 開発ガイド
+﻿# KuniVRCPhotEditor 開発ガイド
 
 [概要](../README.md) ｜ [利用ガイド](USER_GUIDE.md) ｜ [簡易手順](../Stable/readme.md)
 
@@ -6,7 +6,7 @@
 
 VS2022でリポジトリ直下の `KuniVRCPhotEditor.sln` を開き、Debug／x64を選びます。Ctrl＋Shift＋Bでビルド、Ctrl＋F5で起動します。
 
-`build.cmd Release` でRelease／x64を生成し、出力は `x64\Release\KuniVRCPhotEditor_vN.M.X.exe`（現在は `KuniVRCPhotEditor_v0.9.0.exe`）です。Debugも `x64\Debug` 配下に同じ版付き名称で生成します。build.cmdはこの開発PCのVS2022 Community配置を使用します。`build.cmd Debug Test`／`build.cmd Release Test` は自己・UI・終了試験を実行します。試験用書込み先はEXE配下のself-test-dataで、本番設定・参照写真は変更しません。試験成功は全要件や実VRChat精度の保証ではありません。
+`build.cmd Release` でRelease／x64を生成し、出力は `x64\Release\KuniVRCPhotEditor_vN.M.X.exe`（現在は `KuniVRCPhotEditor_v0.10.0.exe`）です。Debugも `x64\Debug` 配下に同じ版付き名称で生成します。build.cmdはこの開発PCのVS2022 Community配置を使用します。`build.cmd Debug Test`／`build.cmd Release Test` は自己・UI・終了試験を実行します。試験用書込み先はEXE配下のself-test-dataで、本番設定・参照写真は変更しません。試験成功は全要件や実VRChat精度の保証ではありません。
 
 統合キャッシュ設定の画面仕様、容量単位、無効化・再有効化の動作は[統合仕様](CACHE_SETTINGS_PLAN.md)を参照してください。v0.6.12の既存記録ではDebug／Releaseビルド、観測・設定移行・v062統合設定・キャッシュ・MDB対象試験、各3回終了試験が成功しています。全体UI・実環境の大量データ移行は未検証です。詳細は[引継ぎ履歴](../work_logs/KuniVRCPhotEditor_history.md)を参照してください。一覧サムネイルはメモリ、ディスク、原画像の順に取得します。通常のディスク追加条件と明示的な［キャッシュする］の条件は[利用ガイド](USER_GUIDE.md#オプション注意点)に記載しています。
 
@@ -64,3 +64,11 @@ SevenZip.cppで既存settings.jsonのexportセクションへ設定を保持し�
 SelfUpdate.cppの更新専用モードは通常設定の読込みより前に分岐します。更新後の--updated起動は通常の設定移行・常駐・観測自動開始の対象です。--self-update-testはEXE/self-test-dataだけに親・ヘルパー・新版の専用コピーを作成し、実プロセス間で導入・起動確認・復旧を検査します。結果はself-test-data/self-update-result.txtへ保存します。
 
 公開Stableを用いた実更新と、専用コピーの試験を区別します。試験のためにStableや本番設定を差し替えないでください。
+
+## サムネイルキャッシュ（v0.10.0）
+
+--thumbnail-cache-testは本番設定の読込み前に分岐し、self-test-dataだけを使用する。原画像SHA照合、同名同サイズ同時刻の別内容拒否、RAM単独再利用、旧形式、再起動時索引、4ワーカー、Clear世代、破損拒否、設定往復、拡縮前後の画素一致を検査し、温キャッシュの処理中央値を記録する。--disk-options-testは設定と実ワーカーのRAM／ディスク再利用・重複保存防止も検査する。詳細と結果は[性能改修記録](THUMBNAIL_CACHE_PERFORMANCE_PLAN_2026-12-03.md)へ記載する。
+
+.dtcの旧magic 0x31435444は従来どおり画素SHAを検証する。新magic 0x32435444はキーの直後に原画像SHA32バイトを加え、ヘッダーSHAはその32バイト＋PBGRA画素を検証する。ファイル名・パスキーは従来と共通。原画像を保護してハッシュと生成を行う場合だけ対応情報を登録し、旧画素へ後付けしない。名前＋サイズの索引は保存ファイルから再構築し、専用の外部索引ファイルを増やさない。キャッシュは再生成可能な派生データで、新版は旧形式を読める。
+
+ディスクGetはio下でファイルハンドルと項目世代を取得してから、読込みとSHAを排他外で行い、返却前に項目・設定世代を再確認する。利用時刻はLRUへ即時反映し、ファイルへの反映は背景で約250ms単位に集約する（通常終了時も反映）。メモリGetは共有された不変画素を保持してから排他外でコピーする。返却Pixelsは独立したままとする。

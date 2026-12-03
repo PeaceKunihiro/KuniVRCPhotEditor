@@ -1,5 +1,6 @@
 ﻿#pragma once
 #include "ThumbnailCache.h"
+#include "ThumbnailSource.h"
 #include <map>
 #include <deque>
 #include <thread>
@@ -24,8 +25,10 @@ public:
     enum class Presence {Pending=-1,Missing=0,Present=1};
     // Index hint for MDB priority only. Never reads or validates pixel data.
     Presence Probe(const std::wstring&);
-    bool Get(const std::wstring&,Pixels&,bool touch=true);
-    bool Put(const std::wstring&,const std::wstring& source,const Pixels&,bool explicitFill=false);
+    bool Get(const std::wstring&,Pixels&,bool touch=true,bool* sourceKnown=nullptr,SourceDigest* sourceDigest=nullptr);
+    bool GetSource(const std::wstring&,uint64_t,const SourceDigest&,Pixels&);
+    bool Put(const std::wstring&,const std::wstring& source,const Pixels&,bool explicitFill=false,const SourceDigest* sourceDigest=nullptr,uint64_t expectedTicket=UINT64_MAX);
+    uint64_t Ticket(){std::lock_guard<std::mutex> lock(control);return epoch;}
     bool EnsureBackupSpace(const std::wstring& protect);
     void Clear();
     Status GetStatus();
@@ -35,7 +38,7 @@ public:
     void Stop();
 private:
     friend void RunV0511Tests(const std::filesystem::path&,std::ostream&);
-    struct Entry {size_t bytes;std::filesystem::file_time_type used;std::wstring folder;};
+    struct Entry {size_t bytes;std::filesystem::file_time_type used;std::wstring folder;std::wstring key,sourceName;uint64_t sourceSize=0,serial=0;SourceDigest sourceDigest{};bool known=false;};
     std::mutex control,io;
     std::condition_variable wake,idle;
     std::thread maintenance;
@@ -47,7 +50,10 @@ private:
     std::vector<std::pair<std::wstring,int64_t>> pendingVisits;
     std::map<std::wstring,int64_t> folderUses;
     std::map<std::wstring,Entry> entries;
+    std::multimap<std::pair<std::wstring,uint64_t>,std::wstring> sources;
     size_t usedBytes=0;
+    uint64_t nextSerial=0;
+    std::map<std::wstring,std::filesystem::file_time_type> dirtyTouches;
     std::map<std::wstring,FolderStatus> folderStats;
     std::set<std::pair<std::filesystem::file_time_type,std::wstring>> lru;
     void ResetEntries();

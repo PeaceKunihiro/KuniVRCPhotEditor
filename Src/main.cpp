@@ -1,4 +1,4 @@
-int DiskOptionsTest();
+﻿int DiskOptionsTest();
 int BrowserLayoutTest();
 #include "UpdateChecker.h"
 #include "SelfUpdate.h"
@@ -7,11 +7,13 @@ int BrowserLayoutTest();
 #include "ViewerRuntime.h"
 #include "resource.h"
 #pragma comment(linker, "/manifestdependency:\"type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
+void RunThumbnailPerformanceTests(const fs::path&,std::ostream&);
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command, int show) {
     winrt::init_apartment(winrt::apartment_type::single_threaded);
     INITCOMMONCONTROLSEX controls{ sizeof(controls), ICC_LISTVIEW_CLASSES | ICC_TAB_CLASSES }; InitCommonControlsEx(&controls);
     if(!LoadLibraryW(L"Msftedit.dll"))return 1;
     int updateResult=0;if(DispatchSelfUpdate(command,updateResult)){winrt::uninit_apartment();return updateResult;}
+    if(std::wstring(command)==L"--thumbnail-cache-test"){wchar_t executable[32768]{};if(!GetModuleFileNameW(nullptr,executable,ARRAYSIZE(executable)))return 1;auto folder=fs::path(executable).parent_path()/L"self-test-data";fs::create_directories(folder);std::ofstream report(folder/L"thumbnail-cache-result.txt");int code=0;try{RunThumbnailPerformanceTests(folder,report);report<<"ALL PASSED"<<std::endl;}catch(const std::exception& error){report<<"FAIL: "<<error.what()<<std::endl;code=1;}catch(...){report<<"FAIL: unexpected exception"<<std::endl;code=1;}winrt::uninit_apartment();return code;}
     LoadSettings();
     if(std::wstring(command)==L"--self-update-test"){auto folder=AppDirectory()/L"self-test-data";fs::create_directories(folder);std::ofstream report(folder/L"self-update-result.txt");int code=0;try{RunSelfUpdateTests(folder,report);report<<"ALL PASSED"<<std::endl;}catch(const std::exception& e){report<<"FAIL: "<<e.what()<<std::endl;code=1;}winrt::uninit_apartment();return code;}
     if(std::wstring(command).find(L"--settings-write-worker ")==0){
@@ -68,7 +70,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command, int show) {
         app.settings = AppDirectory() / L"self-test-data" / L"ui-settings.json";
         fs::create_directories(AppDirectory());
         app.last.clear();app.directories.clear();app.folderItems.clear();app.navigation.clear();app.navigationIndex=-1;app.showBackupImages=true; app.recent.clear(); app.settingsError.clear(); app.settingsProtected = false;
-        app.mdbEnabled=false;app.mdbMode=0;app.mdbCapacityMB=100;app.categoryMode=0;app.hideFileNames=false;app.updateAttemptUtc=app.updateSuccessUtc=0;app.residentMode=false;app.residentOcr=false;app.observationColors=DefaultObservationColors();app.observationWrap=true;app.observationAuto=false;app.observationAutoFrequency=1;app.observationMB=10;app.memoryCache=true;app.bookmarkCache=false;app.diskCache=false;app.diskCacheMiB=512;app.diskCacheMinutes=30;app.diskCacheVisits=5;
+        app.mdbEnabled=false;app.mdbMode=0;app.mdbCapacityMB=100;app.categoryMode=0;app.hideFileNames=false;app.updateAttemptUtc=app.updateSuccessUtc=0;app.residentMode=false;app.residentOcr=false;app.observationColors=DefaultObservationColors();app.observationWrap=true;app.observationAuto=false;app.observationAutoFrequency=1;app.observationMB=10;app.memoryCache=true;app.reuseThumbnailNames=false;app.bookmarkCache=false;app.diskCache=false;app.diskCacheMiB=512;app.diskCacheMinutes=30;app.diskCacheVisits=5;
         app.fontName.clear();app.fontPt=10;app.backgroundPath.clear();app.backgroundCopies.clear();app.backgroundThemes.clear();app.backdropThemeRevision=0;
         app.autoBackup=true;app.backupLimit=10;app.darkTheme=false;app.metadataSearch=false;
         app.autoThumbnails=false;app.sideWidth=400;app.sideHeight=300;app.manualThumbnailWidth=128;app.layout = L"right"; app.thumbnailWidth = app.activeThumbnailWidth = 128; app.cacheMB = 100; app.saveHistory = true; app.bookmarks.clear();

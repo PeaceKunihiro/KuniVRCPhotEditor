@@ -125,6 +125,7 @@ struct State {
     int observationMB=10;
     bool observationWrap=true,observationAuto=false; int observationAutoFrequency=1;
     bool memoryCache=true;
+    std::atomic<bool> reuseThumbnailNames{false};
     bool bookmarkCache=false,diskCache=false; int diskCacheMiB=512,diskCacheMinutes=30,diskCacheVisits=5;
     std::vector<std::wstring> manualCacheFiles;
     size_t manualCacheCursor=0,manualMemoryCount=0,manualDiskCount=0,manualMdbCount=0,manualCacheErrors=0;

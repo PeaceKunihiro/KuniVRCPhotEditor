@@ -56,6 +56,7 @@ ViewerSettings ParseViewerSettings(const std::string& json) {
     settings.autoThumbnails=object.GetNamedBoolean(L"autoThumbnails",false);
     settings.sideWidth=number(L"sideWidth",400,280,10000,1);settings.sideHeight=number(L"sideHeight",300,120,10000,1);
     settings.residentMode=object.GetNamedBoolean(L"residentMode",false);settings.residentOcr=object.GetNamedBoolean(L"residentOcr",false);
+    settings.reuseThumbnailNames=object.GetNamedBoolean(L"reuseThumbnailNames",false);
     settings.diskCache=object.GetNamedBoolean(L"diskCache",false);
     if(object.HasKey(L"observationColors")){
         auto modes=object.GetNamedArray(L"observationColors");
@@ -131,6 +132,7 @@ std::string SerializeViewerSettings(const ViewerSettings& settings) {
     object.Insert(L"autoThumbnails",JsonValue::CreateBooleanValue(settings.autoThumbnails));
     object.Insert(L"sideWidth",JsonValue::CreateNumberValue(settings.sideWidth));object.Insert(L"sideHeight",JsonValue::CreateNumberValue(settings.sideHeight));
     object.Insert(L"residentMode",JsonValue::CreateBooleanValue(settings.residentMode));object.Insert(L"residentOcr",JsonValue::CreateBooleanValue(settings.residentOcr));
+    object.Insert(L"reuseThumbnailNames",JsonValue::CreateBooleanValue(settings.reuseThumbnailNames));
     object.Insert(L"diskCache",JsonValue::CreateBooleanValue(settings.diskCache));
     JsonArray modes;
     for(auto& palette:settings.observationColors){

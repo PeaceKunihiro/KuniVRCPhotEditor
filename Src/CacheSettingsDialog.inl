@@ -1,4 +1,4 @@
-namespace {
+﻿namespace {
 constexpr int enabledIds[]{2400,2100,2300};
 constexpr int sectionIds[]{2410,2411,2412,2413};
 constexpr int usageIds[]{2420,2421,2422};
@@ -31,7 +31,8 @@ void LayoutCacheDialog(HWND h){
     int footer=control+20,viewport=std::max(1,height-footer);
     bool narrow=width<780;
     int rowHeight=narrow?control+line+12:control+12;
-    int detailsTop=line+10+rowHeight*4+8;
+    int reuseTop=line+10+rowHeight*4+8;
+    int detailsTop=reuseTop+control*2+8;
     int detailHeight=state->section==1?control*3+156:std::max(control*2+24,line*5);
     int total=detailsTop+detailHeight+10;
     state->scroll=std::clamp(state->scroll,0,std::max(0,total-viewport));
@@ -60,6 +61,7 @@ void LayoutCacheDialog(HWND h){
         if(i==3)place(2440,capacityX+80,y+3,36,line);
         place(i<3?usageIds[i]:2423,narrow?64:490,narrow?y+control+2:y+3,narrow?width-80:width-502,line);
     }
+    place(2450,14,reuseTop,width-28,control*2);
     bool disk=state->section==1;
     place(2106,14,detailsTop,width-28,control,disk);
     place(2111,14,detailsTop+control+6,145,line,disk);
@@ -126,6 +128,8 @@ INT_PTR CALLBACK UnifiedCacheDialogProc(HWND h,UINT msg,WPARAM wp,LPARAM lp){
             SendMessageW(c,WM_SETFONT,reinterpret_cast<WPARAM>(UiFont()),TRUE);
             return c;
         };
+        add(L"BUTTON",L"別フォルダーの同名画像をSHA-256で照合・再利用（原画像の読込みが増えます）",BS_AUTOCHECKBOX|BS_MULTILINE|WS_TABSTOP,14,0,740,48,2450);
+        CheckDlgButton(h,2450,app.reuseThumbnailNames?BST_CHECKED:BST_UNCHECKED);
         add(L"STATIC",L"有効",0,12,8,50,22,2500);
         add(L"STATIC",L"項目（選択して詳細を表示）",0,64,8,215,22,2501);
         add(L"STATIC",L"容量上限",0,290,8,170,22,2502);
@@ -257,6 +261,7 @@ INT_PTR CALLBACK UnifiedCacheDialogProc(HWND h,UINT msg,WPARAM wp,LPARAM lp){
         if(!mdb)app.categoryMode=0;
         ConfigureMdb();
     }
+    if(app.reuseThumbnailNames!=Checked(h,2450)){app.reuseThumbnailNames=Checked(h,2450);app.cache.Clear();ApplyThumbnailSize(true);}
     app.observationMB=observation;SaveSettings();ObservationTick();
     if(!disabled.empty()&&!state->inspect)MessageBoxW(h,(disabled+L"を無効にしました。\r\n保存済みのキャッシュは自動削除されません").c_str(),L"キャッシュ設定",MB_OK|MB_ICONINFORMATION);
     EndDialog(h,IDOK);
