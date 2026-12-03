@@ -27,7 +27,7 @@ std::wstring MdbRevision(const std::wstring& path){
 MdbRecord ReadMdbSource(const std::wstring& path){
     MdbRecord row;row.path=path;row.revision=MdbRevision(path);row.backup=BackupName(path);
     auto summary=ReadPhotoSummary(path);row.failed=summary.metadataFailed;
-    row.text=summary.xmpDetail;for(size_t i=3;i<summary.values.size();++i)row.text+=L"\n"+summary.values[i];
+    row.text=summary.xmpDetail;row.dateOffset=int64_t(row.text.size()+1);for(size_t i=3;i<summary.values.size();++i)row.text+=L"\n"+summary.values[i];
     ComPtr<IWICImagingFactory> factory;CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&factory));
     if(factory&&!Same(fs::path(path).extension().wstring(),L".webp")){ComPtr<IWICBitmapDecoder> decoder;if(SUCCEEDED(factory->CreateDecoderFromFilename(path.c_str(),nullptr,GENERIC_READ,WICDecodeMetadataCacheOnDemand,&decoder))){ComPtr<IWICBitmapFrameDecode> frame;if(SUCCEEDED(decoder->GetFrame(0,&frame))){ComPtr<IWICMetadataQueryReader> reader;if(SUCCEEDED(frame->GetMetadataQueryReader(&reader))){int count=0;bool unsupported=false,failed=false;Metadata(reader.Get(),L"",row.text,0,count,unsupported,failed);}}}}
     auto add=[&](int axis,const std::wstring& value,const std::wstring& label,int roles=0){if(value.empty())return;for(auto& t:row.terms)if(t.axis==axis&&t.value==value&&t.label==label){t.roles|=roles;return;}row.terms.push_back({axis,value,label,roles});};
@@ -79,6 +79,8 @@ struct MetadataDb::Impl {
             Sql(db,"PRAGMA foreign_keys=ON; PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; PRAGMA cache_size=-4096; PRAGMA temp_store=MEMORY;");
             if(!version)Sql(db,"PRAGMA auto_vacuum=FULL; VACUUM;");
             Sql(db,"CREATE TABLE IF NOT EXISTS photos(path TEXT PRIMARY KEY COLLATE NOCASE, revision TEXT NOT NULL, body TEXT NOT NULL, terms TEXT NOT NULL, used INTEGER NOT NULL, priority INTEGER NOT NULL, bytes INTEGER NOT NULL); CREATE INDEX IF NOT EXISTS photo_usage ON photos(priority,used); CREATE TABLE IF NOT EXISTS items(path TEXT NOT NULL COLLATE NOCASE REFERENCES photos(path) ON DELETE CASCADE, axis INTEGER NOT NULL, value TEXT NOT NULL, label TEXT NOT NULL, roles INTEGER NOT NULL, PRIMARY KEY(path,axis,value,label)); CREATE INDEX IF NOT EXISTS item_values ON items(axis,value,label); PRAGMA user_version=1;");
+            Sql(db,"CREATE TABLE IF NOT EXISTS photo_content(path TEXT PRIMARY KEY COLLATE NOCASE REFERENCES photos(path) ON DELETE CASCADE, revision TEXT NOT NULL, sha BLOB NOT NULL, date_offset INTEGER NOT NULL)");
+            {bool date=false;{Statement columns(db,"PRAGMA table_info(photo_content)");while(columns.Step()==SQLITE_ROW)if(columns.Text(1)==L"date_offset")date=true;}if(!date)Sql(db,"ALTER TABLE photo_content ADD COLUMN date_offset INTEGER NOT NULL DEFAULT -1");}
             if(c.mode!=1)Sql(db,"UPDATE photos SET priority=0 WHERE priority<>0");
             tick=Scalar(db,"SELECT COALESCE(MAX(used),0) FROM photos");openedRoot=folder;applied=ticket;
             Trim(c,0,true);if(auto limit=c.Limit()){auto pages=std::max<uint64_t>(32,(limit/2-65536)/4096);Sql(db,"PRAGMA max_page_count="+std::to_string(pages));}Publish();return true;
@@ -186,3 +188,62 @@ std::vector<std::wstring> MetadataDb::Values(int axis){std::vector<std::wstring>
 MdbStatus MetadataDb::Status(){std::lock_guard<std::mutex> l(impl->control);auto s=impl->status;s.pending=impl->tasks.size();s.working=impl->active||impl->pending;return s;}
 void MetadataDb::WaitIdle(){std::unique_lock<std::mutex> l(impl->control);impl->idle.wait(l,[&]{return !impl->pending&&impl->active==0&&impl->tasks.empty();});}
 void MetadataDb::Stop(){if(!impl)return;{std::lock_guard<std::mutex> l(impl->control);impl->stopping=true;++impl->epoch;impl->tasks.clear();impl->wake.notify_all();}for(auto& w:impl->workers)if(w.joinable())w.join();impl->workers.clear();{std::lock_guard<std::mutex> l(impl->io);std::vector<fs::path> roots;{std::lock_guard<std::mutex> c(impl->control);roots=impl->eraseRoots;}for(auto& p:roots)try{impl->Delete(p);}catch(...){impl->Error(L"MDB削除が未完了です。残存ファイルを確認してください。",true);}impl->Close();}{std::lock_guard<std::mutex> l(impl->control);impl->pending=false;impl->active=0;impl->idle.notify_all();}}
+
+uint64_t MetadataDb::Ticket(){std::lock_guard<std::mutex> lock(impl->control);return impl->epoch;}
+void MetadataDb::ExportStored(const fs::path& snapshot,const std::function<void(const MdbRecord&,const SourceDigest*)>& emit,const std::function<bool()>& active){
+    sqlite3* copy=nullptr;sqlite3_backup* backup=nullptr;
+    try{
+        {std::lock_guard<std::mutex> lock(impl->io);MdbConfig config;uint64_t ticket;
+            bool online=impl->Sync(config,ticket);sqlite3* input=impl->db;
+            struct Offline{sqlite3* db=nullptr;HANDLE owner=INVALID_HANDLE_VALUE;~Offline(){if(db)sqlite3_close_v2(db);if(owner!=INVALID_HANDLE_VALUE)CloseHandle(owner);}} offline;
+            if(!online){
+                fs::path folder;{std::lock_guard<std::mutex> control(impl->control);if(impl->stopping)return;folder=impl->root;}
+                if(!fs::exists(folder/L"mdb.sqlite"))return;
+                for(auto name:{L"mdb.sqlite-journal",L"mdb.sqlite-wal",L"mdb.sqlite-shm"})if(fs::exists(folder/name))throw std::runtime_error("MDBを有効にして正常終了した後、再度書き出してください。");
+                if(!Safe(folder)||!Safe(folder.parent_path())||!Safe(folder/L"owner.lock")||!Safe(folder/L"mdb.sqlite"))throw std::runtime_error("MDB export path redirected");
+                offline.owner=CreateFileW((folder/L"owner.lock").c_str(),GENERIC_READ,0,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
+                if(offline.owner==INVALID_HANDLE_VALUE||!Owned(offline.owner))throw std::runtime_error("MDB export is in use or not owned");
+                Check(sqlite3_open_v2(winrt::to_string((folder/L"mdb.sqlite").wstring()).c_str(),&offline.db,SQLITE_OPEN_READONLY,nullptr));input=offline.db;
+            }
+            fs::path inputFile=online?impl->openedRoot/L"mdb.sqlite":fs::path(winrt::to_hstring(sqlite3_db_filename(input,"main")).c_str());
+            auto inputBytes=fs::file_size(inputFile);auto freeBytes=fs::space(snapshot.parent_path()).available;
+            if(inputBytes>64ull*1024*1024*1024||freeBytes<64ull*1024*1024||inputBytes>freeBytes-64ull*1024*1024)throw std::runtime_error("MDBの作業用空き容量が不足、または64GiBを超えています。");
+            if(fs::exists(snapshot))throw std::runtime_error("Snapshot already exists");
+            Check(sqlite3_open16(snapshot.c_str(),&copy));
+            backup=sqlite3_backup_init(copy,"main",input,"main");if(!backup)throw std::runtime_error("MDB snapshot unavailable");
+            int rc;do{if(!active())throw std::runtime_error("Cancelled");rc=sqlite3_backup_step(backup,64);if(rc!=SQLITE_OK&&rc!=SQLITE_DONE)Check(rc);}while(rc!=SQLITE_DONE);
+            Check(sqlite3_backup_finish(backup));backup=nullptr;
+        }
+        if(Scalar(copy,"PRAGMA user_version")!=1)throw std::runtime_error("Unsupported MDB export schema");
+        {Statement check(copy,"PRAGMA quick_check(1)");if(check.Step()!=SQLITE_ROW||check.Text(0)!=L"ok")throw std::runtime_error("MDB snapshot is corrupt");}
+        bool hasContent=Scalar(copy,"SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='photo_content'")!=0;
+        if(hasContent){bool date=false;Statement columns(copy,"PRAGMA table_info(photo_content)");while(columns.Step()==SQLITE_ROW)if(columns.Text(1)==L"date_offset")date=true;hasContent=date;}
+        Statement q(copy,hasContent?"SELECT p.path,p.revision,p.body,p.terms,c.sha,c.date_offset FROM photos p LEFT JOIN photo_content c ON p.path=c.path AND p.revision=c.revision ORDER BY p.path":"SELECT path,revision,body,terms,NULL,-1 FROM photos ORDER BY path");
+        while(q.Step()==SQLITE_ROW){if(!active())throw std::runtime_error("Cancelled");MdbRecord row;row.path=q.Text(0);row.revision=q.Text(1);auto separator=row.revision.find(L'|');if(separator!=std::wstring::npos&&PathKey(row.revision.substr(0,separator))==row.path)row.path=row.revision.substr(0,separator);row.text=q.Text(2);Decode(q.Text(3),row);SourceDigest digest{};row.dateOffset=q.Number(5);bool known=sqlite3_column_bytes(q.p,4)==32&&row.dateOffset>=0&&uint64_t(row.dateOffset)<row.text.size();if(known)memcpy(digest.data(),sqlite3_column_blob(q.p,4),32);emit(row,known?&digest:nullptr);}
+        // Statement is finalized by its scope before closing the snapshot.
+    }catch(...){if(backup)sqlite3_backup_finish(backup);if(copy)sqlite3_close_v2(copy);throw;}
+    if(copy)sqlite3_close_v2(copy);
+}
+bool MetadataDb::RememberContent(const MdbRecord& row,const SourceDigest& digest,uint64_t expected){
+    try{
+    std::lock_guard<std::mutex> lock(impl->io);MdbConfig c;uint64_t ticket;if(!impl->Sync(c,ticket)||ticket!=expected)return false;
+    Statement put(impl->db,"INSERT OR REPLACE INTO photo_content SELECT path,revision,?,? FROM photos WHERE path=? AND revision=? AND body=? AND terms=?");
+    Check(sqlite3_bind_blob(put.p,1,digest.data(),32,SQLITE_TRANSIENT));put.Number(2,row.dateOffset);put.Text(3,PathKey(row.path));put.Text(4,row.revision);put.Text(5,row.text);put.Text(6,Encode(row));put.Step();return sqlite3_changes(impl->db)!=0;
+    }catch(...){return false;}
+}
+bool MetadataDb::Import(const MdbRecord& row,const SourceDigest& digest,uint64_t expected,bool& kept){
+    kept=false;if(row.backup||row.failed||BackupName(row.path)||row.revision!=MdbRevision(row.path))return false;
+    auto key=PathKey(row.path),json=Encode(row);uint64_t bytes=uint64_t((row.text.size()+json.size()+row.revision.size()+key.size())*2)+640;
+    for(auto& term:row.terms)bytes+=(term.value.size()+term.label.size()+key.size())*2+128;
+    std::lock_guard<std::mutex> lock(impl->io);MdbConfig config;uint64_t ticket;
+    if(!impl->Sync(config,ticket)||ticket!=expected)return false;
+    {Statement exists(impl->db,"SELECT 1 FROM photos WHERE path=?");exists.Text(1,key);if(exists.Step()==SQLITE_ROW){kept=true;return true;}}
+    if(config.Limit()&&(bytes>config.Limit()/4||uint64_t(Scalar(impl->db,"SELECT COALESCE(SUM(bytes),0) FROM photos"))+bytes>config.Limit()/4))return false;
+    Sql(impl->db,"BEGIN IMMEDIATE");try{
+        {Statement put(impl->db,"INSERT INTO photos VALUES(?,?,?,?,?,?,?)");put.Text(1,key);put.Text(2,row.revision);put.Text(3,row.text);put.Text(4,json);put.Number(5,++impl->tick);put.Number(6,0);put.Number(7,bytes);put.Step();}
+        for(auto& term:row.terms){Statement put(impl->db,"INSERT INTO items VALUES(?,?,?,?,?)");put.Text(1,key);put.Number(2,term.axis);put.Text(3,term.value);put.Text(4,term.label);put.Number(5,term.roles);put.Step();}
+        {Statement put(impl->db,"INSERT INTO photo_content VALUES(?,?,?,?)");put.Text(1,key);put.Text(2,row.revision);Check(sqlite3_bind_blob(put.p,3,digest.data(),32,SQLITE_TRANSIENT));put.Number(4,row.dateOffset);put.Step();}
+        {std::lock_guard<std::mutex> guard(impl->control);if(ticket!=impl->epoch||!impl->cfg.enabled||impl->stopping)throw std::runtime_error("MDB configuration changed");if(row.revision!=MdbRevision(row.path))throw std::runtime_error("MDB import source changed");Sql(impl->db,"COMMIT");}
+        impl->Publish();return true;
+    }catch(...){sqlite3_exec(impl->db,"ROLLBACK",nullptr,nullptr,nullptr);throw;}
+}

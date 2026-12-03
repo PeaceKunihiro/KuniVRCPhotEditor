@@ -20,3 +20,7 @@ SevenZipResult RunSevenZip(const SevenZipOptions&,const std::vector<std::wstring
 std::wstring ProbeSevenZip(const SevenZipOptions&,std::atomic<bool>&);
 void ValidateSevenZipPassword(const SevenZipOptions&,const std::wstring&);
 void RunSevenZipSettingsTests(const std::filesystem::path&,std::ostream&);
+struct SevenZipStreamResult {DWORD code=0;std::string text,diagnostic;uint64_t bytes=0;bool truncated=false;};
+SevenZipStreamResult RunSevenZipSeparated(const SevenZipOptions&,const std::vector<std::wstring>&,
+ const std::filesystem::path&,const std::wstring&,std::atomic<bool>&,
+ const std::function<void(const void*,size_t)>& sink={},uint64_t limit=1048576,DWORD timeout=120000);

@@ -1,4 +1,6 @@
 ﻿#include "ViewerRuntime.h"
+#include "CacheExchange.h"
+#include "MyList.h"
 #include "BackupManager.h"
 #include "CacheSettingsDialog.inl"
 void ConfigureDiskCache(){

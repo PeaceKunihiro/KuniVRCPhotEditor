@@ -27,8 +27,11 @@ public:
     Presence Probe(const std::wstring&);
     bool Get(const std::wstring&,Pixels&,bool touch=true,bool* sourceKnown=nullptr,SourceDigest* sourceDigest=nullptr);
     bool GetSource(const std::wstring&,uint64_t,const SourceDigest&,Pixels&);
-    bool Put(const std::wstring&,const std::wstring& source,const Pixels&,bool explicitFill=false,const SourceDigest* sourceDigest=nullptr,uint64_t expectedTicket=UINT64_MAX);
+    bool Put(const std::wstring&,const std::wstring& source,const Pixels&,bool explicitFill=false,const SourceDigest* sourceDigest=nullptr,uint64_t expectedTicket=UINT64_MAX,bool preserveExisting=false,bool* kept=nullptr);
     uint64_t Ticket(){std::lock_guard<std::mutex> lock(control);return epoch;}
+    std::vector<std::wstring> StoredKeys();
+    bool ReadStored(const std::wstring&,Pixels&,bool*,SourceDigest*);
+    bool Import(const std::wstring&,const std::wstring&,const Pixels&,const SourceDigest&,uint64_t,bool& kept);
     bool EnsureBackupSpace(const std::wstring& protect);
     void Clear();
     Status GetStatus();
@@ -61,7 +64,8 @@ private:
     void SetEntry(const std::wstring&,Entry);
     Status status;
     void Maintain();
-    bool Snapshot(Config&,std::filesystem::path&,uint64_t&);
+    bool Snapshot(Config&,std::filesystem::path&,uint64_t&,bool allowDisabled=false);
+    bool ReadCache(const std::wstring&,Pixels&,bool,bool*,SourceDigest*,bool);
     bool Prepare(const std::filesystem::path&);
     bool Trim(size_t,size_t extra=0,const std::wstring* incoming=nullptr,const std::wstring& protect=L"");
     void FolderIndex(const std::filesystem::path&);

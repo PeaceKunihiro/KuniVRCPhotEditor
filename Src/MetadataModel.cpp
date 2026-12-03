@@ -1,4 +1,4 @@
-#define NOMINMAX
+﻿#define NOMINMAX
 #include "MetadataModel.h"
 #include "ExtendedXmp.h"
 #include "PngCrc.h"
@@ -227,6 +227,11 @@ std::wstring ChooseDate(const std::wstring& xmp, const std::wstring& filename, c
     if (!created.empty()) return created + L"（ファイル作成日時・ローカル時刻）";
     if (!modified.empty()) return modified + L"（ファイル更新日時・ローカル時刻）";
     return L"";
+}
+std::wstring PhotoFallbackDate(const std::wstring& path) {
+    WIN32_FILE_ATTRIBUTE_DATA a{};std::wstring created,modified;
+    if(GetFileAttributesExW(path.c_str(),GetFileExInfoStandard,&a)){created=FileDate(a.ftCreationTime);modified=FileDate(a.ftLastWriteTime);}
+    return ChooseDate(L"",fs::path(path).filename().wstring(),created,modified);
 }
 PhotoSummary ReadPhotoSummary(const std::wstring& path, const std::vector<ValidatedXmpView>& validated) {
     PhotoSummary result; result.values[0] = fs::path(path).filename().wstring();

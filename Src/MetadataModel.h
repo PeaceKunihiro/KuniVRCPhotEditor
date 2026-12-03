@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 #include <windows.h>
 #include <array>
 #include <string>
@@ -19,6 +19,7 @@ struct XmpFields {
 };
 bool ParseXmp(const std::string& xml, XmpFields& fields, std::wstring& error);
 bool ValidXmpDate(const std::wstring& text);
+std::wstring PhotoFallbackDate(const std::wstring& path);
 std::wstring FilenameDate(const std::wstring& filename);
 std::wstring ChooseDate(const std::wstring& xmp, const std::wstring& filename,
     const std::wstring& created, const std::wstring& modified);

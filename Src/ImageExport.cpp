@@ -1,4 +1,5 @@
-#include "ViewerRuntime.h"
+﻿#include "ViewerRuntime.h"
+#include "MyList.h"
 #include "ImageExport.h"
 #include "SevenZip.h"
 #include <windowsx.h>
@@ -205,9 +206,10 @@ void ShowImageContextMenu(POINT point){
     FlushSelectionUpdate();auto files=SelectedFiles();auto menu=CreatePopupMenu(),choices=CreatePopupMenu();auto flags=MF_STRING|((files.empty()||busy||app.saving||app.backupBusy||app.batchLoading||app.folderPending)?MF_GRAYED:0);
     bool seven=false;UINT archiveFlags=flags;try{auto& options=GetSevenZipOptions();seven=options.enabled&&options.seven;}catch(...){archiveFlags|=MF_GRAYED;Counts(L"エクスポート設定を読み込めません。設定ファイルを確認してください。");}
     AppendMenuW(choices,archiveFlags,1,seven?L"7zファイル…":L"ZIPファイル…");AppendMenuW(choices,flags,2,L"フォルダー…");auto label=L"エクスポート（"+std::to_wstring(files.size())+L"枚）";AppendMenuW(menu,MF_POPUP,reinterpret_cast<UINT_PTR>(choices),label.c_str());
+    AppendMenuW(menu,MF_STRING,50,L"マイリストに追加／管理…");
     AppendMenuW(menu,MF_SEPARATOR,0,nullptr);auto singleFlags=MF_STRING|((files.size()==1&&SingleImageReady())?0:MF_GRAYED);
     AppendMenuW(menu,singleFlags,SetBackground,L"背景に設定");AppendMenuW(menu,singleFlags,OpenExplorer,L"エクスプローラーで開く");
-    int action=0;if(menuFixture){try{action=menuFixture(menu);}catch(...){menuFixtureError=std::current_exception();}}else if(app.settings.filename()!=L"ui-settings.json")action=TrackUiMenu(menu,TPM_RETURNCMD|TPM_RIGHTBUTTON,point.x,point.y,app.window,nullptr);DestroyMenu(menu);if(action==1||action==2)StartExport(action==1);else RunImageAction(action,files);
+    int action=0;if(menuFixture){try{action=menuFixture(menu);}catch(...){menuFixtureError=std::current_exception();}}else if(app.settings.filename()!=L"ui-settings.json")action=TrackUiMenu(menu,TPM_RETURNCMD|TPM_RIGHTBUTTON,point.x,point.y,app.window,nullptr);DestroyMenu(menu);if(action==1||action==2)StartExport(action==1);else if(action==50){try{mylist::Show(app.window,files);}catch(const std::exception& e){MessageBoxW(app.window,winrt::to_hstring(e.what()).c_str(),L"マイリスト",MB_OK|MB_ICONERROR);}}else RunImageAction(action,files);
 }
 void PollImageExport(){
     if(!busy)return;

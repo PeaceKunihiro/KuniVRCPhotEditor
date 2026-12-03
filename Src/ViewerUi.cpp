@@ -1,5 +1,7 @@
 ﻿#include "ViewerRuntime.h"
 #include "SelfUpdate.h"
+#include "CacheExchange.h"
+#include "MyList.h"
 HMENU BuildViewMenu();
 void RunViewAction(UINT);
 #include "V048Features.h"
@@ -357,7 +359,7 @@ void ApplyThumbnailSize(bool force) {
     auto previous = ListView_SetImageList(app.list, images, LVSIL_NORMAL); app.thumbs = images;
     if (previous) ImageList_Destroy(previous);
     app.slotLimit = slots; app.imageBytes = retained;
-    app.cache.SetLimit(app.memoryCache ? size_t(app.cacheMB) * 1000000 - retained : 0);
+    mylist::UpdateRamBudget(uint64_t(app.cacheMB)*1000000,retained,app.memoryCache);
     UpdateThumbnailSpacing();
     app.loaded = 0; ResetThumbnailTracking();
     SendMessageW(app.list, WM_SETREDRAW, FALSE, 0);
@@ -809,6 +811,7 @@ HMENU BuildOptionsMenu() {
     AppendMenuW(storage,MF_STRING,5,L"バックアップ削除…");
     AppendMenuW(storage,MF_STRING,21,L"旧バックアップを移行…");
     AppendMenuW(menu,MF_STRING,1,L"キャッシュ設定…");
+    AppendMenuW(menu,MF_STRING,23,L"マイリスト…");
     return menu;
 }
 void OptionsMenu() {
@@ -818,7 +821,8 @@ void OptionsMenu() {
     RunOptionAction(action);
 }
 void RunOptionAction(UINT action){
-    if(action==22){ShowExportSettings();}
+    if(action==23){try{mylist::Show(app.window,SelectedFiles());}catch(const std::exception& e){MessageBoxW(app.window,winrt::to_hstring(e.what()).c_str(),L"マイリスト",MB_OK|MB_ICONERROR);}}
+    else if(action==22){ShowExportSettings();}
     else if(action==21){try{if(app.saving||app.backupBusy)return;auto ledger=AppDataFile(AppDirectory(),L"backups.json");auto records=ReadBackupLedger(ledger);size_t count=0;for(auto& e:records)if(fs::path(e.path).parent_path()!=BackupStorageFolder(ledger))++count;auto message=std::to_wstring(count)+L"件の旧管理バックアップをautobackupへ移行します。元画像との対応は保持し、容量超過時は古いABから整理します。移行元は検証後にごみ箱へ移動します。続けますか？";if(!count){MessageBoxW(app.window,L"移行対象はありません。",L"バックアップ移行",MB_OK);return;}if(MessageBoxW(app.window,message.c_str(),L"バックアップ移行",MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2)!=IDYES)return;Job job{15,app.generation};job.destination=ledger.wstring();app.backupBusy=true;UpdateEditorControls();Queue(std::move(job));}catch(const std::exception& e){MessageBoxW(app.window,winrt::to_hstring(e.what()).c_str(),L"バックアップ移行",MB_OK|MB_ICONERROR);}catch(...){MessageBoxW(app.window,L"バックアップ管理記録を確認してください。",L"バックアップ移行",MB_OK|MB_ICONERROR);}}
     else if(action==19){ChooseBackdrop();}
     else if(action==20){ClearBackdrop();}
@@ -893,7 +897,7 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lpa
         UpdateThumbnailSpacing();
         app.thumbs = CreateThumbnails(app.activeThumbnailWidth, app.slotLimit, app.imageBytes);
         if (!app.thumbs) return -1;
-        app.cache.SetLimit(app.memoryCache ? size_t(app.cacheMB) * 1000000 - app.imageBytes : 0); ListView_SetImageList(app.list, app.thumbs, LVSIL_NORMAL);
+        mylist::UpdateRamBudget(uint64_t(app.cacheMB)*1000000,app.imageBytes,app.memoryCache); ListView_SetImageList(app.list, app.thumbs, LVSIL_NORMAL);
         CreateCategoryBar();
         CreateSideView();app.sideBuilding=true;
         app.preview = Control(L"KuniPreview", L"", 0, 0);
@@ -1041,6 +1045,8 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lpa
     case WM_CLOSE: {
         FlushSelectionUpdate();
         if(app.closing)return 0;
+        if(!mylist::Close())return 0;
+        if(!CloseCacheExchange())return 0;
         if(!CloseImageExport())return 0;
         if(!GuardTransition([window]{SendMessageW(window,WM_CLOSE,0,0);}))return 0;
         KillTimer(window, ZoomTimer);

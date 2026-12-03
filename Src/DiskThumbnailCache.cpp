@@ -53,7 +53,7 @@ bool DiskThumbnailCache::Eligible(const std::wstring& folder,Clock::time_point n
     auto key=Folder(folder);std::lock_guard<std::mutex> lock(control);if(!config.enabled)return false;if(config.bookmarkPriority&&Under(key,config.bookmarks))return true;auto i=visits.find(key);if(i==visits.end())return false;
     while(!i->second.empty()&&now-i->second.front()>std::chrono::minutes(config.minutes))i->second.pop_front();return i->second.size()>=static_cast<size_t>(config.visits);
 }
-bool DiskThumbnailCache::Snapshot(Config& c,fs::path& p,uint64_t& ticket){std::lock_guard<std::mutex> lock(control);c=config;p=root;ticket=epoch;return c.enabled&&!stopping&&!erase;}
+bool DiskThumbnailCache::Snapshot(Config& c,fs::path& p,uint64_t& ticket,bool allowDisabled){std::lock_guard<std::mutex> lock(control);c=config;p=root;ticket=epoch;return (c.enabled||allowDisabled)&&!stopping&&!erase;}
 bool DiskThumbnailCache::Prepare(const fs::path& path){
     if(path.empty())throw std::runtime_error("empty cache path");
     // Reject junctions/symlinks both at the cache and its executable-directory parent.
@@ -138,9 +138,17 @@ DiskThumbnailCache::Presence DiskThumbnailCache::Probe(const std::wstring& key){
     {std::lock_guard<std::mutex> lock(control);if(!config.enabled||stopping)return Presence::Missing;if(ticket!=epoch||root!=path||erase)return Presence::Pending;}
     return found?Presence::Present:Presence::Missing;
 }
-bool DiskThumbnailCache::Get(const std::wstring& key,Pixels& pixels,bool touch,bool* sourceKnown,SourceDigest* sourceDigest){
+std::vector<std::wstring> DiskThumbnailCache::StoredKeys(){
+    Config c;fs::path path;uint64_t ticket;if(!Snapshot(c,path,ticket,true))return {};
+    std::lock_guard<std::mutex> lock(io);if(!fs::exists(path))return {};Prepare(path);
+    std::vector<std::wstring> result;for(auto& item:entries)if(!item.second.key.empty())result.push_back(item.second.key);return result;
+}
+bool DiskThumbnailCache::ReadStored(const std::wstring& key,Pixels& pixels,bool* known,SourceDigest* digest){return ReadCache(key,pixels,false,known,digest,true);}
+bool DiskThumbnailCache::Import(const std::wstring& key,const std::wstring& source,const Pixels& pixels,const SourceDigest& digest,uint64_t ticket,bool& kept){kept=false;return Put(key,source,pixels,true,&digest,ticket,true,&kept);}
+bool DiskThumbnailCache::Get(const std::wstring& key,Pixels& pixels,bool touch,bool* sourceKnown,SourceDigest* sourceDigest){return ReadCache(key,pixels,touch,sourceKnown,sourceDigest,false);}
+bool DiskThumbnailCache::ReadCache(const std::wstring& key,Pixels& pixels,bool touch,bool* sourceKnown,SourceDigest* sourceDigest,bool allowDisabled){
     struct File{HANDLE handle=INVALID_HANDLE_VALUE;~File(){if(handle!=INVALID_HANDLE_VALUE)CloseHandle(handle);}} file;
-    try{Config c;fs::path path;uint64_t ticket;if(!Snapshot(c,path,ticket))return false;
+    try{Config c;fs::path path;uint64_t ticket;if(!Snapshot(c,path,ticket,allowDisabled))return false;
         auto name=Name(key);Entry entry;
         {
             std::lock_guard<std::mutex> diskLock(io);Prepare(path);auto found=entries.find(name);if(found==entries.end())return false;
@@ -162,7 +170,7 @@ bool DiskThumbnailCache::Get(const std::wstring& key,Pixels& pixels,bool touch,b
         {
             std::lock_guard<std::mutex> diskLock(io);auto found=entries.find(name);
             if(loadedRoot!=path||found==entries.end()||found->second.serial!=entry.serial||known!=entry.known||(known&&source!=entry.sourceDigest))return false;
-            std::lock_guard<std::mutex> lock(control);if(epoch!=ticket||!config.enabled||erase||stopping)return false;
+            std::lock_guard<std::mutex> lock(control);if(epoch!=ticket||(!allowDisabled&&!config.enabled)||erase||stopping)return false;
             if(touch){auto now=fs::file_time_type::clock::now();lru.erase({found->second.used,name});found->second.used=now;lru.emplace(now,name);dirtyTouches[name]=now;pending=true;status.pending=true;}
         }
         if(sourceKnown)*sourceKnown=known;if(sourceDigest&&known)*sourceDigest=source;pixels=std::move(candidate);return true;
@@ -178,12 +186,13 @@ bool DiskThumbnailCache::GetSource(const std::wstring& name,uint64_t size,const 
     }catch(...){}
     return false;
 }
-bool DiskThumbnailCache::Put(const std::wstring& key,const std::wstring& source,const Pixels& pixels,bool explicitFill,const SourceDigest* sourceDigest,uint64_t expectedTicket){
+bool DiskThumbnailCache::Put(const std::wstring& key,const std::wstring& source,const Pixels& pixels,bool explicitFill,const SourceDigest* sourceDigest,uint64_t expectedTicket,bool preserveExisting,bool* kept){
     std::lock_guard<std::recursive_mutex> budgetLock(BackupStorageMutex());
     fs::path temporary;
     try{Config c;fs::path path;uint64_t ticket;if(!Snapshot(c,path,ticket)||(expectedTicket!=UINT64_MAX&&expectedTicket!=ticket)||(!explicitFill&&!Eligible(fs::path(source).parent_path().wstring())))return false;
         if(key.size()>32768||!pixels.width||pixels.width>256||!pixels.height||pixels.height>256||pixels.data.size()!=static_cast<size_t>(pixels.width)*pixels.height*4)return false;
         std::lock_guard<std::mutex> diskLock(io);Prepare(path);auto name=Name(key);
+        if(preserveExisting&&entries.count(name)){if(kept)*kept=true;return true;}
         Header h;h.width=pixels.width;h.height=pixels.height;h.keyChars=static_cast<uint32_t>(key.size());if(sourceDigest)h.magic=0x32435444;
         h.digest=sourceDigest?ThumbnailBoundDigest(*sourceDigest,pixels.data):Hash(pixels.data.data(),pixels.data.size());
         size_t bytes=sizeof(h)+key.size()*sizeof(wchar_t)+(sourceDigest?32:0)+pixels.data.size();

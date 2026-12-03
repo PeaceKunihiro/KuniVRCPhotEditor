@@ -51,13 +51,13 @@ ViewerSettings ParseViewerSettings(const std::string& json) {
     settings.hideFileNames=object.GetNamedBoolean(L"hideFileNames",false);
     auto timestamp=[&](const wchar_t* key){auto value=object.GetNamedValue(key,JsonValue::CreateNumberValue(0));if(value.ValueType()!=JsonValueType::Number)return uint64_t(0);double n=value.GetNumber();return std::isfinite(n)&&n>=0&&n<=253402300799.0&&std::floor(n)==n?uint64_t(n):uint64_t(0);};
     settings.updateAttemptUtc=timestamp(L"updateAttemptUtc");settings.updateSuccessUtc=timestamp(L"updateSuccessUtc");
-    settings.showBackupImages=object.GetNamedBoolean(L"showBackupImages",true);
+    settings.showBackupImages=object.GetNamedBoolean(L"showBackupImages",settings.showBackupImages);
     settings.thumbnailWidth = number(L"thumbnailWidth", 128, 64, 256, 32);
     settings.autoThumbnails=object.GetNamedBoolean(L"autoThumbnails",false);
     settings.sideWidth=number(L"sideWidth",400,280,10000,1);settings.sideHeight=number(L"sideHeight",300,120,10000,1);
     settings.residentMode=object.GetNamedBoolean(L"residentMode",false);settings.residentOcr=object.GetNamedBoolean(L"residentOcr",false);
     settings.reuseThumbnailNames=object.GetNamedBoolean(L"reuseThumbnailNames",false);
-    settings.diskCache=object.GetNamedBoolean(L"diskCache",false);
+    settings.diskCache=object.GetNamedBoolean(L"diskCache",settings.diskCache);
     if(object.HasKey(L"observationColors")){
         auto modes=object.GetNamedArray(L"observationColors");
         if(modes.Size()!=2)throw std::runtime_error("observation palette modes");
@@ -73,10 +73,10 @@ ViewerSettings ParseViewerSettings(const std::string& json) {
     settings.observationMB=number(L"observationMB",10,1,1000,1);
     settings.memoryCache=object.GetNamedBoolean(L"memoryCache",true);
     settings.bookmarkCache=settings.diskCache&&object.GetNamedBoolean(L"bookmarkCache",false);
-    settings.diskCacheMiB=number(L"diskCacheMiB",512,128,2048,1);
+    settings.diskCacheMiB=number(L"diskCacheMiB",settings.diskCacheMiB,128,2048,1);
     if(settings.diskCacheMiB!=128&&settings.diskCacheMiB!=256&&settings.diskCacheMiB!=512&&settings.diskCacheMiB!=1024&&settings.diskCacheMiB!=2048)throw std::runtime_error("disk capacity");
-    settings.diskCacheMinutes=number(L"diskCacheMinutes",30,1,1440,1);
-    settings.diskCacheVisits=number(L"diskCacheVisits",5,2,100,1);
+    settings.diskCacheMinutes=number(L"diskCacheMinutes",settings.diskCacheMinutes,1,1440,1);
+    settings.diskCacheVisits=number(L"diskCacheVisits",settings.diskCacheVisits,2,100,1);
     settings.cacheMB = number(L"thumbnailCacheMB", 100, 16, 2048, 1);
     settings.autoBackup=object.GetNamedBoolean(L"autoBackup",true);
     settings.darkTheme=object.GetNamedBoolean(L"darkTheme",false);

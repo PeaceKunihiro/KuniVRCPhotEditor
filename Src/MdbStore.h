@@ -5,8 +5,9 @@
 #include <string>
 #include <vector>
 #include <cstdint>
+#include "ThumbnailSource.h"
 struct MdbTerm {int axis=0;std::wstring value,label;int roles=0;};
-struct MdbRecord {std::wstring path,revision,text;std::vector<MdbTerm> terms;bool backup=false,failed=false,peopleReady=false;};
+struct MdbRecord {std::wstring path,revision,text;std::vector<MdbTerm> terms;bool backup=false,failed=false,peopleReady=false;int64_t dateOffset=-1;};
 struct MdbRow {std::wstring key,label;bool multiple=false;};
 struct MdbConfig {bool enabled=false;int mode=0,capacityMB=100;uint64_t Limit()const{return mode==2?0:mode==1?4000000000ULL:uint64_t(capacityMB)*1000000;}};
 struct MdbStatus {uint64_t bytes=0,entries=0,hits=0,parsed=0;size_t pending=0;bool working=false,deletionFailed=false;std::wstring error;};
@@ -19,6 +20,10 @@ public:
     void Configure(const std::filesystem::path&,MdbConfig,std::function<MdbRecord(const std::wstring&)>,std::function<int(const std::wstring&)>,bool purge=false);
     MdbRecord Read(const std::wstring&,int priority=-1,bool includeText=true,bool requirePeople=false);
     bool AddAvailable(const std::wstring&);
+    uint64_t Ticket();
+    void ExportStored(const std::filesystem::path& snapshot,const std::function<void(const MdbRecord&,const SourceDigest*)>&,const std::function<bool()>&);
+    bool RememberContent(const MdbRecord&,const SourceDigest&,uint64_t);
+    bool Import(const MdbRecord&,const SourceDigest&,uint64_t,bool& kept);
     // Cached probe: 1=present, 0=absent, -1=retry, <-1=unavailable.
     void SetDisplayBusy(bool);
     void Queue(const std::wstring&);

@@ -1,6 +1,19 @@
 ﻿#include "ViewerRuntime.h"
 void RunV064Tests(const fs::path& root,std::ostream& report){
     auto check=[&](bool ok,const char* text){if(!ok)throw std::runtime_error(text);report<<"PASS: v064 "<<text<<std::endl;};
+    auto defaults=[](const ViewerSettings& value){return value.diskCache&&value.diskCacheMiB==2048&&value.diskCacheMinutes==60&&value.diskCacheVisits==2&&!value.showBackupImages;};
+    check(defaults(ViewerSettings{})&&defaults(InitialViewerSettings(std::nullopt,[]{return false;})),"v0101 fresh install uses requested disk and backup-display defaults");
+    for(int version:{1,2,3,4}){
+        auto omitted=ParseViewerSettings("{\"version\":"+std::to_string(version)+"}");
+        check(defaults(omitted),"v0101 missing fields receive the new defaults");
+        auto saved=ParseViewerSettings("{\"version\":"+std::to_string(version)+R"(,"diskCache":false,"diskCacheMiB":512,"diskCacheMinutes":30,"diskCacheVisits":5,"showBackupImages":true})");
+        check(!saved.diskCache&&saved.diskCacheMiB==512&&saved.diskCacheMinutes==30&&saved.diskCacheVisits==5&&saved.showBackupImages,"v0101 explicit saved preferences remain unchanged");
+        auto roundtrip=ParseViewerSettings(SerializeViewerSettings(saved));
+        check(!roundtrip.diskCache&&roundtrip.diskCacheMiB==512&&roundtrip.diskCacheMinutes==30&&roundtrip.diskCacheVisits==5&&roundtrip.showBackupImages,"v0101 previous preferences survive another save and reload");
+    }
+    auto roundtrip=ParseViewerSettings(SerializeViewerSettings(ViewerSettings{}));
+    check(defaults(roundtrip),"v0101 new defaults survive save and reload");
+    check(roundtrip.memoryCache&&roundtrip.cacheMB==100&&!roundtrip.bookmarkCache&&!roundtrip.reuseThumbnailNames&&roundtrip.autoBackup&&roundtrip.backupLimit==10&&!roundtrip.mdbEnabled&&!roundtrip.residentMode&&!roundtrip.residentOcr&&roundtrip.observationMB==10&&roundtrip.observationWrap&&!roundtrip.observationAuto&&roundtrip.fontPt==12&&roundtrip.autoThumbnails&&roundtrip.layout==L"right","v0101 other startup preferences remain unchanged");
     int queries=0;bool systemDark=true;auto query=[&](){++queries;return systemDark;};
     auto first=InitialViewerSettings(std::nullopt,query);check(first.darkTheme&&first.autoThumbnails&&queries==1,"first launch inherits Windows dark preference and keeps new-install defaults");
     systemDark=false;check(!InitialViewerSettings(std::nullopt,query).darkTheme&&queries==2,"first launch inherits Windows light preference");

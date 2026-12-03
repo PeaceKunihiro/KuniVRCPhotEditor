@@ -77,7 +77,7 @@ struct State {
     MetadataDb mdb;std::vector<MdbRow> mdbRows;std::map<std::wstring,bool> mdbSelectionChanges;
     bool selectionCountsDirty=true;int selectedImageCount=0,selectedFolderCount=0;
     bool hideFileNames=false; uint64_t updateAttemptUtc=0,updateSuccessUtc=0;
-    int sortMode=0; bool sorting=false,idLinks=true,showBackupImages=true;
+    int sortMode=0; bool sorting=false,idLinks=true,showBackupImages=ViewerSettings::DefaultShowBackupImages;
     std::vector<std::wstring> directories,navigation; std::unordered_set<std::wstring> folderItems; int navigationIndex=-1;
     std::vector<std::wstring> batchFiles, restoreSelection, batchCompleted;
     std::vector<EditableMetadata> batchMetadata;
@@ -126,7 +126,7 @@ struct State {
     bool observationWrap=true,observationAuto=false; int observationAutoFrequency=1;
     bool memoryCache=true;
     std::atomic<bool> reuseThumbnailNames{false};
-    bool bookmarkCache=false,diskCache=false; int diskCacheMiB=512,diskCacheMinutes=30,diskCacheVisits=5;
+    bool bookmarkCache=false,diskCache=ViewerSettings::DefaultDiskCache; int diskCacheMiB=ViewerSettings::DefaultDiskCacheMiB,diskCacheMinutes=ViewerSettings::DefaultDiskCacheMinutes,diskCacheVisits=ViewerSettings::DefaultDiskCacheVisits;
     std::vector<std::wstring> manualCacheFiles;
     size_t manualCacheCursor=0,manualMemoryCount=0,manualDiskCount=0,manualMdbCount=0,manualCacheErrors=0;
     unsigned manualCacheGeneration=0,manualCacheDiskGeneration=0,manualCacheThumbnailGeneration=0;

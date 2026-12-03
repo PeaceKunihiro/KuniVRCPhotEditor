@@ -15,6 +15,8 @@ inline ObservationColors DefaultObservationColors(){
 uint32_t ParseObservationRgb(const std::wstring&);
 std::wstring FormatObservationRgb(uint32_t);
 struct ViewerSettings {
+    static constexpr bool DefaultDiskCache=true,DefaultShowBackupImages=false;
+    static constexpr int DefaultDiskCacheMiB=2048,DefaultDiskCacheMinutes=60,DefaultDiskCacheVisits=2;
     int thumbnailWidth = 128, cacheMB = 100;
     bool saveHistory = true, autoBackup=true, darkTheme=false, metadataSearch=false;
     int backupLimit=10;
@@ -23,14 +25,14 @@ struct ViewerSettings {
     bool autoThumbnails=true; int sideWidth=400,sideHeight=300;
     bool residentMode=false,residentOcr=false;
     bool hideFileNames=false; uint64_t updateAttemptUtc=0,updateSuccessUtc=0;
-    int sortMode=0; bool idLinks=true,showBackupImages=true;
+    int sortMode=0; bool idLinks=true,showBackupImages=DefaultShowBackupImages;
     std::vector<std::wstring> navigation; int navigationIndex=-1;
     ObservationColors observationColors=DefaultObservationColors();
     int observationMB=10;
     bool observationWrap=true,observationAuto=false; int observationAutoFrequency=1;
     bool memoryCache=true;
     bool reuseThumbnailNames=false;
-    bool bookmarkCache=false,diskCache=false; int diskCacheMiB=512,diskCacheMinutes=30,diskCacheVisits=5;
+    bool bookmarkCache=false,diskCache=DefaultDiskCache; int diskCacheMiB=DefaultDiskCacheMiB,diskCacheMinutes=DefaultDiskCacheMinutes,diskCacheVisits=DefaultDiskCacheVisits;
     bool mdbEnabled=false;int mdbMode=0,mdbCapacityMB=100,categoryMode=0;
     std::wstring fontName;int fontPt=12;
     std::wstring backgroundPath;

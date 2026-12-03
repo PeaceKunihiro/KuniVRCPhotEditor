@@ -1,6 +1,6 @@
 ﻿namespace {
 constexpr int enabledIds[]{2400,2100,2300};
-constexpr int sectionIds[]{2410,2411,2412,2413};
+constexpr int sectionIds[]{2410,2411,2412,2413,2414};
 constexpr int usageIds[]{2420,2421,2422};
 constexpr const wchar_t* sectionNames[]{L"サムネイル（メモリ）",L"ディスクキャッシュ",L"MDB"};
 struct CacheDialogState {
@@ -11,7 +11,7 @@ struct CacheDialogState {
 void LayoutCacheDialog(HWND);
 bool Checked(HWND h,int id){return IsDlgButtonChecked(h,id)==BST_CHECKED;}
 void SelectSection(HWND h,int section){
-    for(int i=0;i<4;++i){
+    for(int i=0;i<5;++i){
         SendDlgItemMessageW(h,sectionIds[i],BM_SETCHECK,i==section?BST_CHECKED:BST_UNCHECKED,0);
         InvalidateRect(GetDlgItem(h,sectionIds[i]),nullptr,TRUE);
     }
@@ -31,9 +31,9 @@ void LayoutCacheDialog(HWND h){
     int footer=control+20,viewport=std::max(1,height-footer);
     bool narrow=width<780;
     int rowHeight=narrow?control+line+12:control+12;
-    int reuseTop=line+10+rowHeight*4+8;
+    int reuseTop=line+10+rowHeight*5+8;
     int detailsTop=reuseTop+control*2+8;
-    int detailHeight=state->section==1?control*3+156:std::max(control*2+24,line*5);
+    int detailHeight=state->section==1?control*3+156:std::max(control*4+36,line*5);
     int total=detailsTop+detailHeight+10;
     state->scroll=std::clamp(state->scroll,0,std::max(0,total-viewport));
     SCROLLINFO info{sizeof(info),SIF_RANGE|SIF_PAGE|SIF_POS};
@@ -49,17 +49,18 @@ void LayoutCacheDialog(HWND h){
     int capacityX=buttonWidth+66;
     place(2500,12,4,45,line);place(2501,64,4,buttonWidth,line);
     place(2502,capacityX,4,190,line);place(2503,490,4,width-502,line,!narrow);
-    int capacityIds[]{2401,2101,2301,2441};
-    for(int i=0;i<4;++i){
+    int capacityIds[]{2401,2101,2301,2441,2460};
+    for(int i=0;i<5;++i){
         int y=line+10+i*rowHeight;
         if(i<3)place(enabledIds[i],16,y,36,control);
         place(sectionIds[i],64,y,buttonWidth,control);
-        int capacityWidth=i==1?125:i==2?86:74;
-        place(capacityIds[i],capacityX,y,capacityWidth,control,true,i==1||i==2);
+        int capacityWidth=i==1?125:i==2?86:i==4?86:74;
+        place(capacityIds[i],capacityX,y,capacityWidth,control,true,i==1||i==2||i==4);
         if(i==0)place(2504,capacityX+80,y+3,36,line);
         if(i==2){place(2302,capacityX+90,y,66,control);place(2505,capacityX+160,y+3,36,line);}
         if(i==3)place(2440,capacityX+80,y+3,36,line);
-        place(i<3?usageIds[i]:2423,narrow?64:490,narrow?y+control+2:y+3,narrow?width-80:width-502,line);
+        if(i==4){place(2461,capacityX+90,y,66,control);place(2462,capacityX+160,y+3,36,line);}
+        place(i<3?usageIds[i]:i==3?2423:2424,narrow?64:490,narrow?y+control+2:y+3,narrow?width-80:width-502,line);
     }
     place(2450,14,reuseTop,width-28,control*2);
     bool disk=state->section==1;
@@ -74,6 +75,8 @@ void LayoutCacheDialog(HWND h){
     place(2304,14,detailsTop,std::min(260,width-28),control,state->section==2);
     place(2430,14,detailsTop,width-28,line*5,state->section==0);
     place(2443,14,detailsTop,width-28,line*5,state->section==3);
+    place(2463,14,detailsTop,width-28,line*2,state->section==4);place(2464,14,detailsTop+line*2+8,width-28,control,state->section==4);place(2466,14,detailsTop+line*2+control+16,220,line,state->section==4);place(2465,240,detailsTop+line*2+control+12,90,control,state->section==4);
+    MoveWindow(GetDlgItem(h,2451),14,height-control-10,std::max(110,std::min(190,width-270)),control,TRUE);
     MoveWindow(GetDlgItem(h,IDOK),width-242,height-control-10,100,control,TRUE);
     MoveWindow(GetDlgItem(h,IDCANCEL),width-130,height-control-10,116,control,TRUE);
 }
@@ -84,6 +87,7 @@ std::wstring UsageLabel(uint64_t bytes,uint64_t limit,uint64_t unit,const wchar_
     return text;
 }
 void RefreshCacheUsage(HWND h,int section){
+    SetDlgItemTextW(h,2424,mylist::CacheUsage().c_str());
     auto disk=app.disk.GetStatus();
     auto mdb=app.mdb.Status();
     SetDlgItemTextW(h,usageIds[0],UsageLabel(app.cache.Bytes()+app.imageBytes,uint64_t(app.cacheMB)*1000000,1000000,L" MB").c_str());
@@ -183,9 +187,15 @@ INT_PTR CALLBACK UnifiedCacheDialogProc(HWND h,UINT msg,WPARAM wp,LPARAM lp){
         add(L"STATIC",L"MB",0,370,167,50,22,2440);
         add(L"STATIC",L"",0,490,167,280,26,2423);
         add(L"STATIC",L"観測ログをUTF-8の1行1イベントで保存します。初期10 MB、1～1000 MB。上限を超えると古いイベントから削除します。観測の開始・停止は観測タブで選択します。保存先はEXE配下のData/observation-events.txtです。",0,14,229,730,90,2443);
+        mylist::Config ml;try{ml=mylist::LoadConfig(AppDirectory());}catch(const std::exception& e){MessageBoxW(h,winrt::to_hstring(e.what()).c_str(),L"マイリスト設定を読めません",MB_OK|MB_ICONERROR);EndDialog(h,IDCANCEL);return TRUE;}
+        add(L"BUTTON",L"マイリスト",BS_RADIOBUTTON|BS_PUSHLIKE|WS_TABSTOP,64,206,208,28,2414);
+        auto mlModes=combo(2460,290,206,128);for(auto label:{L"自動",L"任意",L"オフ"})SendMessageW(mlModes,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(label));SendMessageW(mlModes,CB_SETCURSEL,ml.mode,0);number(2461,ml.gib,426,206,54);EnableWindow(GetDlgItem(h,2461),ml.mode==1);add(L"STATIC",L"GiB",0,482,209,40,22,2462);add(L"STATIC",L"",0,490,209,280,26,2424);
+        add(L"STATIC",L"マイリスト専用の独立容量です。参照切れ・使用中を保護し、OFFでも保存分を自動削除しません。",0,14,260,730,70,2463);
+        add(L"BUTTON",L"登録時に自動キャッシュ（容量設定とは独立）",BS_AUTOCHECKBOX|WS_TABSTOP,14,330,700,28,2464);CheckDlgButton(h,2464,ml.automatic?BST_CHECKED:BST_UNCHECKED);number(2465,ml.vramMiB,240,365,90);add(L"STATIC",L"VRAM使用目安（MiB）",0,14,365,220,24,2466);
+        add(L"BUTTON",L"共有…",WS_TABSTOP,14,452,190,30,2451);
         add(L"BUTTON",L"適用",BS_DEFPUSHBUTTON|WS_TABSTOP,532,452,100,30,IDOK);
         add(L"BUTTON",L"キャンセル",WS_TABSTOP,645,452,106,30,IDCANCEL);
-        RECT r{0,0,775,497};AdjustWindowRectEx(&r,DWORD(GetWindowLongPtrW(h,GWL_STYLE)),FALSE,0);
+        RECT r{0,0,900,580};AdjustWindowRectEx(&r,DWORD(GetWindowLongPtrW(h,GWL_STYLE)),FALSE,0);
         SetWindowPos(h,nullptr,0,0,r.right-r.left,r.bottom-r.top,SWP_NOMOVE|SWP_NOZORDER);
         ScaleUiDialog(h);SelectSection(h,state->section);RefreshCacheUsage(h,state->section);
         SetFocus(GetDlgItem(h,sectionIds[state->section]));SetTimer(h,1,500,nullptr);
@@ -226,13 +236,18 @@ INT_PTR CALLBACK UnifiedCacheDialogProc(HWND h,UINT msg,WPARAM wp,LPARAM lp){
         EnableWindow(GetDlgItem(h,2304),app.mdbEnabled&&Checked(h,2300));
         return TRUE;
     }
+    if(id==2414){state->section=4;SelectSection(h,4);return TRUE;}
+    if(id==2460){EnableWindow(GetDlgItem(h,2461),SendDlgItemMessageW(h,2460,CB_GETCURSEL,0,0)==1);return TRUE;}
     if(id==2413){SetFocus(GetDlgItem(h,2413));state->section=3;SelectSection(h,3);RefreshCacheUsage(h,3);return TRUE;}
     if(id==2301){EnableWindow(GetDlgItem(h,2302),SendDlgItemMessageW(h,2301,CB_GETCURSEL,0,0)==0);return TRUE;}
     if(id==2106&&Checked(h,2106)){CheckDlgButton(h,2100,BST_CHECKED);return TRUE;}
+    if(id==2451){ShowCacheExchange(h);RefreshCacheUsage(h,state->section);return TRUE;}
     if(id==2304){ShowIdNamesDialog(h);return TRUE;}
     if(id==2105){if(MessageBoxW(h,L"保存したディスクサムネイルを削除しますか？",L"キャッシュ削除",MB_YESNO|MB_DEFBUTTON2)==IDYES){++app.diskGeneration;app.disk.Clear();}return TRUE;}
     if(id==IDCANCEL){EndDialog(h,IDCANCEL);return TRUE;}
     if(id!=IDOK)return FALSE;
+    mylist::Config ml;ml.mode=int(SendDlgItemMessageW(h,2460,CB_GETCURSEL,0,0));ml.gib=GetDlgItemInt(h,2461,nullptr,FALSE);ml.vramMiB=GetDlgItemInt(h,2465,nullptr,FALSE);ml.automatic=Checked(h,2464);
+
     int observation=GetDlgItemInt(h,2441,nullptr,FALSE);
     int memory=GetDlgItemInt(h,2401,nullptr,FALSE),minutes=GetDlgItemInt(h,2102,nullptr,FALSE),visits=GetDlgItemInt(h,2103,nullptr,FALSE);
     int mode=int(SendDlgItemMessageW(h,2301,CB_GETCURSEL,0,0));
@@ -240,6 +255,7 @@ INT_PTR CALLBACK UnifiedCacheDialogProc(HWND h,UINT msg,WPARAM wp,LPARAM lp){
     if(observation<1||observation>1000||memory<16||memory>2048||minutes<1||minutes>1440||visits<2||visits>100||capacity<100||capacity>4000){
         MessageBoxW(h,L"観測は1～1000 MB、メモリは16～2048 MB、MDBは100～4000 MB、判定期間は1～1440分、ロード回数は2～100で指定してください。",L"設定値を確認してください",MB_OK);return TRUE;
     }
+    try{auto before=mylist::LoadConfig(AppDirectory());mylist::SaveConfig(AppDirectory(),ml);if(before.mode!=2&&ml.mode==2&&!state->inspect)MessageBoxW(h,L"保存済みのキャッシュは自動削除されません。",L"マイリスト",MB_OK|MB_ICONINFORMATION);}catch(const std::exception& e){MessageBoxW(h,winrt::to_hstring(e.what()).c_str(),L"マイリスト設定",MB_OK);return TRUE;}
     bool mem=Checked(h,2400),disk=Checked(h,2100),mdb=Checked(h,2300),priority=disk&&Checked(h,2106);
     int selected=int(SendDlgItemMessageW(h,2101,CB_GETCURSEL,0,0));
     int diskMB=int(SendDlgItemMessageW(h,2101,CB_GETITEMDATA,selected,0));
@@ -249,7 +265,7 @@ INT_PTR CALLBACK UnifiedCacheDialogProc(HWND h,UINT msg,WPARAM wp,LPARAM lp){
     if(memory!=app.cacheMB){ChangeCacheLimit(memory);if(memory!=app.cacheMB)return TRUE;}
     if(mem!=app.memoryCache){
         app.memoryCache=mem;++app.diskGeneration;
-        app.cache.SetLimit(mem?size_t(memory)*1000000-app.imageBytes:0);
+        mylist::UpdateRamBudget(uint64_t(memory)*1000000,app.imageBytes,mem);
     }
     if(disk!=app.diskCache||priority!=app.bookmarkCache||diskMB!=app.diskCacheMiB||minutes!=app.diskCacheMinutes||visits!=app.diskCacheVisits){
         app.diskCache=disk;app.bookmarkCache=priority;app.diskCacheMiB=diskMB;
