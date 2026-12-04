@@ -1,4 +1,5 @@
-﻿#include "MyListInternal.h"
+#include "ImageDecode.h"
+#include "MyListInternal.h"
 #include <array>
 #include <webp/decode.h>
 namespace mylist {
@@ -52,7 +53,7 @@ void Header(const std::vector<BYTE>& b,const std::wstring& name,uint64_t compres
  else if(jpeg){size_t at=2;while(at+4<=b.size()){Need(p[at]==255,"JPEGマーカーが不正です。");while(at<b.size()&&p[at]==255)++at;Need(at<b.size(),"JPEGヘッダーが不足しています。");auto marker=p[at++];if(marker==0xd8||(marker>=0xd0&&marker<=0xd7))continue;Need(marker!=0xda&&marker!=0xd9&&at+2<=b.size(),"JPEG寸法を取得できません。");auto length=uint16_t(p[at])<<8|p[at+1];Need(length>=2&&at+length<=b.size(),"JPEGヘッダーが事前検査の上限を超えます。");if(marker>=0xc0&&marker<=0xcf&&marker!=0xc4&&marker!=0xc8&&marker!=0xcc){Need(length>=8,"JPEG寸法が不正です。");h=uint16_t(p[at+3])<<8|p[at+4];w=uint16_t(p[at+5])<<8|p[at+6];break;}at+=length;}Need(Same(fs::path(name).extension().wstring(),L".jpg")||Same(fs::path(name).extension().wstring(),L".jpeg"),"JPEG形式と拡張子が一致しません。");}
  else if(webp){WebPBitstreamFeatures features{};Need(WebPGetFeatures(p,b.size(),&features)==VP8_STATUS_OK&&features.width>0&&features.height>0,"WebPヘッダーが不正です。");w=features.width;h=features.height;Need(Same(fs::path(name).extension().wstring(),L".webp"),"WebP形式と拡張子が一致しません。");}
  else throw std::runtime_error("画像形式と拡張子が一致しません。");
- Need(w&&h&&w<=UINT64_MAX/h&&w*h<=UINT64_MAX/16,"画像寸法の計算が対応範囲外です。");auto work=jpeg?MiB+w*64:webp?compressedFileBytes+w*h*12:w*h*8;Need(work+MiB<=AvailableRam(),"画像検証の作業メモリが不足しています。設定容量を増やしてください。");
+ Need(w&&h&&w<=UINT64_MAX/h&&w*h<=UINT64_MAX/16,"画像寸法の計算が対応範囲外です。");image::Info info;if(png)info=image::PngHeader(b.data(),b.size(),compressedFileBytes);else{info.format=jpeg?image::Format::Jpeg:image::Format::WebP;info.width=UINT(w);info.height=UINT(h);info.encodedBytes=compressedFileBytes;}image::Request request;request.width=request.height=64;request.pixelLimit=0;request.budget=AvailableRam();image::Fit(info,request);
 }
 struct PackFile {std::wstring name;fs::path source;uint64_t size=0,offset=0;uint32_t crc=0;};
 void StoredZip(const fs::path& output,std::vector<PackFile>& files,Progress& p){
@@ -76,7 +77,7 @@ Manifest Verify(Archive& archive,const fs::path& source,const SevenZipOptions& o
   fs::path file=destination.empty()?fs::path{}:destination/fs::path(image.name);
   Need(!file.empty(),"画像検証用の作業領域が必要です。");Directory(file.parent_path());FreeSpace(file.parent_path(),image.size);File out(CreateFileW(file.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr));winrt::check_bool(out.h!=INVALID_HANDLE_VALUE);
   archive.Extract(*e,source,options,password,p,[&](const void* b,size_t n){out.Write(b,DWORD(n));at+=n;p.done+=n;});out.Flush();CloseHandle(out.h);out.h=INVALID_HANDLE_VALUE;Need(Hash(file,p)==image.sha,"画像のSHAが一致しません。");
-  auto bytes=AvailableRam();auto reservation=ReserveRam(bytes);Need(bytes>=MiB&&reservation,"画像検証用のRAMが不足しています。");DecodeImage(file,64,64,bytes,p);
+  auto reservation=ReserveDecode(file,64,64,p);DecodeImage(file,64,64,reservation->bytes,p);
  }
  return manifest;
 }
@@ -102,7 +103,7 @@ Id ImportZip(Store& store,const fs::path& source,const fs::path& destination,con
 void RecoverImportFolder(Store& store,const fs::path& folder,const fs::path& destination,const std::wstring& sha,const std::wstring& operation,Progress& p){
  Need(Hash(folder/L"manifest.json",p)==sha,"取込み復旧用manifestが一致しません。");PlainAncestors(folder/L"import-pending.json");{File marker(CreateFileW((folder/L"import-pending.json").c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr));Need(marker.h!=INVALID_HANDLE_VALUE&&marker.Size()<=65536,"取込みの所有記録が不正です。");std::string text(size_t(marker.Size()),'\0');marker.Read(text.data(),DWORD(text.size()));auto o=JsonObject::Parse(winrt::to_hstring(text));Need(o.GetNamedString(L"format")==L"KPE-MyList-import-pending"&&o.GetNamedString(L"operation")==operation&&SameFolderAddress(std::wstring(o.GetNamedString(L"target")),destination.wstring()),"取込みの所有情報が一致しません。");}File in(CreateFileW((folder/L"manifest.json").c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr));Need(in.h!=INVALID_HANDLE_VALUE&&in.Size()<=MaxManifest,"取込み復旧用manifestが不正です。");std::string text(size_t(in.Size()),'\0');in.Read(text.data(),DWORD(text.size()));std::vector<Entry> entries{{L"manifest.json",0,0,0,uint64_t(text.size())}};
  PlainAncestors(folder/L"images");for(auto& e:fs::directory_iterator(folder/L"images")){Need(e.is_regular_file()&&Plain(e.path()),"復旧フォルダーに想定外のデータがあります。");Entry entry;entry.name=L"images/"+e.path().filename().wstring();entry.size=e.file_size();entries.push_back(entry);}for(auto& e:fs::directory_iterator(folder))Need(e.path().filename()==L"images"||e.path().filename()==L"manifest.json"||e.path().filename()==L"import-pending.json","復旧フォルダーに想定外のデータがあります。");auto manifest=ReadManifest(text,entries);
- for(auto& image:manifest.images){p.Check();auto path=folder/fs::path(image.name);Need(Hash(path,p)==image.sha,"復旧画像のSHAが一致しません。");auto budget=AvailableRam();auto ram=ReserveRam(budget);Need(budget>=MiB&&ram,"復旧検証用メモリが不足しています。");DecodeImage(path,64,64,budget,p);}if(folder!=destination){PlainAncestors(destination.parent_path());Need(!fs::exists(destination),"取込み復旧先が既に存在します。");winrt::check_bool(MoveFileExW(folder.c_str(),destination.c_str(),MOVEFILE_WRITE_THROUGH));}std::vector<ImportedItem> files;for(auto& item:manifest.rows)files.push_back({(destination/fs::path(item.image)).wstring(),item.registered,item.date});store.Import(manifest.name,manifest.settings,files,p,operation);DeleteFileW((destination/L"import-pending.json").c_str());
+ for(auto& image:manifest.images){p.Check();auto path=folder/fs::path(image.name);Need(Hash(path,p)==image.sha,"復旧画像のSHAが一致しません。");auto ram=ReserveDecode(path,64,64,p);DecodeImage(path,64,64,ram->bytes,p);}if(folder!=destination){PlainAncestors(destination.parent_path());Need(!fs::exists(destination),"取込み復旧先が既に存在します。");winrt::check_bool(MoveFileExW(folder.c_str(),destination.c_str(),MOVEFILE_WRITE_THROUGH));}std::vector<ImportedItem> files;for(auto& item:manifest.rows)files.push_back({(destination/fs::path(item.image)).wstring(),item.registered,item.date});store.Import(manifest.name,manifest.settings,files,p,operation);DeleteFileW((destination/L"import-pending.json").c_str());
 }
 
 bool ZipNeedsPassword(const fs::path& path){Archive zip(path);return std::any_of(zip.entries.begin(),zip.entries.end(),[](auto& e){return (e.flags&1)!=0;});}

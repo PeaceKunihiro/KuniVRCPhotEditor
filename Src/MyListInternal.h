@@ -7,6 +7,7 @@
 #include <cstring>
 #pragma comment(lib,"winsqlite3.lib")
 namespace mylist {
+std::shared_ptr<Reservation> ReserveDecode(const fs::path&,UINT,UINT,Progress&,bool essential=true);
 void RecoverImportFolder(Store&,const std::filesystem::path&,const std::filesystem::path&,const std::wstring&,const std::wstring&,Progress&);
 constexpr uint64_t GiB=1024ull*1024*1024,MiB=1024ull*1024,MaxImage=256*MiB,MaxPackage=10*GiB,MaxManifest=4*MiB;
 inline void Need(bool ok,const char* message){if(!ok)throw std::runtime_error(message);}

@@ -1,5 +1,7 @@
-﻿#include "ViewerRuntime.h"
+#include "ViewerRuntime.h"
 #include "CacheExchange.h"
+#include "ImageDecode.h"
+#include "Performance.h"
 #include <winsqlite/winsqlite3.h>
 #include <array>
 #include <cstring>
@@ -152,7 +154,7 @@ void CheckAsset(const Asset& a){
     Require(!a.pixels.data.empty()||a.metadata,"Empty cache asset");
     if(a.metadata){Require(a.dateOffset>0&&uint64_t(a.dateOffset)<a.body.size()&&a.body[size_t(a.dateOffset)-1]==L'\n'&&a.body.find(L'\n',size_t(a.dateOffset))!=a.body.npos,"Invalid metadata date position");Require(MetadataHash(source,a.body,a.terms,a.people,a.dateOffset)==a.metadataHash,"MDB情報の整合性確認に失敗しました。");MdbRecord row;DecodeTerms(a.terms,row);}
 }
-Asset ReadAsset(Query& q){Asset a;a.sha=q.S(0);auto size=q.I(1);Require(size>=0,"Invalid source size");a.size=uint64_t(size);
+Asset ReadAsset(Query& q){image::Info cached;cached.width=cached.height=256;image::Request request;auto admission=perf::Acquire(&cached,request);Asset a;a.pixels.ram=admission->ram;a.sha=q.S(0);auto size=q.I(1);Require(size>=0,"Invalid source size");a.size=uint64_t(size);
     if(!q.Null(2)){auto width=q.I(2),height=q.I(3);Require(width>0&&width<=256&&height>0&&height<=256,"Invalid thumbnail size");a.pixels.width=UINT(width);a.pixels.height=UINT(height);a.pixels.data=q.B(4);auto hash=q.B(5);Require(hash.size()==32,"Invalid pixel hash");memcpy(a.pixelHash.data(),hash.data(),32);}
     else Require(q.Null(3)&&q.Null(4)&&q.Null(5),"Incomplete pixel fields");
     if(!q.Null(6)){a.metadata=true;a.dateOffset=q.I(10);a.body=q.S(6);a.terms=q.S(7);auto people=q.I(8);Require(people==0||people==1,"Invalid metadata profile");a.people=people!=0;auto hash=q.B(9);Require(hash.size()==32,"Invalid metadata hash");memcpy(a.metadataHash.data(),hash.data(),32);}
@@ -174,8 +176,7 @@ void WriteAsset(Db& db,const Asset& a,const std::wstring& path,CacheExchangeProg
     if(!a.pixels.data.empty())++p.disk;if(a.metadata)++p.mdb;if(added)++p.entries;
 }
 Pixels DecodePhoto(const std::wstring& path){
-    if(Same(fs::path(path).extension().wstring(),L".webp")){auto image=ReadWebP(path,256,256);return {image.width,image.height,std::move(image.pixels)};}
-    ComPtr<IWICImagingFactory> factory;winrt::check_hresult(CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&factory)));ComPtr<IWICBitmapDecoder> decoder;winrt::check_hresult(factory->CreateDecoderFromFilename(path.c_str(),nullptr,GENERIC_READ,WICDecodeMetadataCacheOnDemand,&decoder));ComPtr<IWICBitmapFrameDecode> frame;winrt::check_hresult(decoder->GetFrame(0,&frame));return Decode(factory.Get(),frame.Get(),256,256);
+    image::Request r;r.path=path;r.width=256;r.height=256;return image::Load(r).pixels;
 }
 void Schema(Db& db){
     Require(Number(db,"PRAGMA application_id")==Magic&&Number(db,"PRAGMA user_version")==1,"未対応のキャッシュパック形式または版です。");
@@ -192,6 +193,7 @@ std::wstring CacheExchangeProgress::Summary()const{
         L"件\r\n容量・設定・非対応による未保持: "+std::to_wstring(skipped.load())+L"件 / 読込み等の失敗: "+std::to_wstring(errors.load())+L"件";
 }
 void ExportCachePackage(const CacheExchangeOptions& options,DiskThumbnailCache& disk,MetadataDb& mdb,const IdNameTable& names,CacheExchangeProgress& p){
+    perf::Context context(perf::Priority::Background,[&]{p.Check();});
     Require(options.disk||options.mdb||options.names,"書き出すキャッシュを選択してください。");auto root=fs::absolute(options.photos).lexically_normal();Root(root);auto destination=fs::absolute(options.package).lexically_normal();auto extension=Lower(destination.extension().wstring());Require(extension==L".zip"||extension==L".kpecache","ZIP または KPECACHEのファイル名を指定してください。");Require(!fs::exists(destination),"新しい書出し先のファイル名を指定してください。");
     Workspace work(options.work);auto file=work.root/L"pack.sqlite";
     {Db db(file,false,&p);db.Sql("PRAGMA page_size=4096; PRAGMA max_page_count=16777216; PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; PRAGMA application_id="+std::to_string(Magic)+"; PRAGMA user_version=1; CREATE TABLE assets(sha TEXT PRIMARY KEY,size INTEGER NOT NULL,width INTEGER,height INTEGER,pixels BLOB,pixel_hash BLOB,body TEXT,terms TEXT,people INTEGER,metadata_hash BLOB,date_offset INTEGER); CREATE TABLE paths(relative TEXT PRIMARY KEY,sha TEXT NOT NULL); CREATE TABLE names(id TEXT PRIMARY KEY,name TEXT NOT NULL); CREATE TABLE manifest(key TEXT PRIMARY KEY,value BLOB NOT NULL);");
@@ -220,6 +222,7 @@ void ExportCachePackage(const CacheExchangeOptions& options,DiskThumbnailCache& 
     Publish(file,destination,p);
 }
 void ImportCachePackage(const CacheExchangeOptions& options,DiskThumbnailCache& disk,MetadataDb& mdb,IdNameStore* names,CacheExchangeProgress& p,bool preview){
+    perf::Context context(perf::Priority::Background,[&]{p.Check();});
     Require(options.disk||options.mdb||options.names,"取り込むキャッシュを選択してください。");auto root=fs::absolute(options.photos).lexically_normal();Root(root);Workspace work(options.work);
     HeldFile package(options.package,GENERIC_READ,OPEN_EXISTING);package.Size();auto ext=Lower(options.package.extension().wstring());Require(ext==L".zip"||ext==L".kpecache","本アプリのZIPまたはKPECACHEを指定してください。");
     auto path=options.package;if(ext==L".zip"){path=work.root/L"unpacked.sqlite";Unzip(package,path,p);}

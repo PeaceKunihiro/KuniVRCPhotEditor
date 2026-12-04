@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 #include <string>
 #include <array>
 #include <cstdint>
@@ -38,6 +38,7 @@ struct ViewerSettings {
     std::wstring backgroundPath;
     std::vector<std::pair<std::wstring,std::wstring>> backgroundCopies;
     std::map<std::wstring,bool> backgroundThemes;
+    int performanceMode=0;
 };
 std::wstring NormalizeFolderAddress(const std::wstring& path);
 bool SameFolderAddress(const std::wstring& a, const std::wstring& b);

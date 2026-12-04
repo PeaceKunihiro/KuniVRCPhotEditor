@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 #include <windows.h>
 #include <filesystem>
 #include <list>
@@ -11,7 +11,8 @@
 #include <memory>
 #include <array>
 #include <map>
-struct Pixels { UINT width = 0, height = 0; std::vector<BYTE> data; };
+namespace mylist {struct Reservation;}
+struct Pixels { UINT width = 0, height = 0; std::vector<BYTE> data; std::shared_ptr<mylist::Reservation> ram; };
 // One cache is shared by the thumbnail workers. Files are opened read-only.
 class ThumbnailCache {
     struct Entry { std::wstring key; std::shared_ptr<const Pixels> pixels; std::wstring sourceName; uint64_t sourceSize=0; std::array<BYTE,32> digest{}; bool known=false; };
@@ -64,7 +65,7 @@ public:
         {std::lock_guard<std::mutex> lock(mutex);
             if((ticket!=UINT64_MAX&&ticket!=epoch)||index.count(key)||pixels.data.size()>limit)return;
         }
-        auto copy=std::make_shared<const Pixels>(pixels);
+        auto copy=std::make_shared<const Pixels>(Pixels{pixels.width,pixels.height,pixels.data});
         std::lock_guard<std::mutex> lock(mutex);
         if (ticket != UINT64_MAX && ticket != epoch) return;
         if(index.count(key))return;
@@ -79,7 +80,7 @@ public:
             if(index.count(key))return true;
             if(pixels.data.size()>limit||bytes>limit-pixels.data.size())return false;
         }
-        auto copy=std::make_shared<const Pixels>(pixels);
+        auto copy=std::make_shared<const Pixels>(Pixels{pixels.width,pixels.height,pixels.data});
         std::lock_guard<std::mutex> lock(mutex);
         if(ticket!=epoch)return false;
         if(index.count(key))return true;
@@ -89,6 +90,7 @@ public:
     }
     void Clear() { std::lock_guard<std::mutex> lock(mutex); ++epoch; sources.clear(); index.clear(); entries.clear(); bytes = 0; }
     size_t Bytes() { std::lock_guard<std::mutex> lock(mutex); return bytes; }
+    void ResizeLimit(size_t value){std::lock_guard<std::mutex> lock(mutex);limit=value;while(!entries.empty()&&bytes>limit)Evict();}
     void SetLimit(size_t value) {
         std::lock_guard<std::mutex> lock(mutex); limit = value; ++epoch;
         while (!entries.empty() && bytes > limit) { Evict(); }

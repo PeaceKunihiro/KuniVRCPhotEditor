@@ -1,4 +1,4 @@
-#include "ViewerRuntime.h"
+﻿#include "ViewerRuntime.h"
 #include <unordered_set>
 namespace {
 bool Active(const Job& j){return !app.stopping&&j.generation==app.currentGeneration&&((j.kind!=6&&j.kind!=12&&j.kind!=13)||j.searchGeneration==app.currentSearchGeneration)&&(j.kind!=10||j.selection==app.currentSelection)&&(j.kind!=14||MdbApplyCurrent(j));}
@@ -12,7 +12,7 @@ void CommitDisplay(std::vector<std::wstring> files,const std::wstring& preserve)
     if(app.categoryMode&&app.mdbEnabled&&!app.categoryCommitting&&!files.empty()){app.categoryCommitting=true;app.mdbRows.clear();CommitDisplay(files,preserve);app.categoryCommitting=false;app.restoreSelection=SelectedFiles();StartCategory(files,preserve);return;}
     if(!app.categoryCommitting)app.mdbRows.clear();app.mdbSelectionChanges.clear();
     files.erase(std::remove_if(files.begin(),files.end(),[](auto& path){return app.folderItems.count(path)||!ShowImage(path);}),files.end());
-    if(!app.folder.empty())files.insert(files.begin(),app.directories.begin(),app.directories.end());
+    if(!app.mylistView&&!app.folder.empty())files.insert(files.begin(),app.directories.begin(),app.directories.end());
     ++app.thumbnailGeneration;app.currentThumbnailGeneration=app.thumbnailGeneration;
     app.updatingSelection=true;
     ListView_EnableGroupView(app.list,FALSE);ListView_RemoveAllGroups(app.list);ListView_DeleteAllItems(app.list);Select(-1);app.files=std::move(files);app.loaded=0;ResetThumbnailTracking();

@@ -5,20 +5,24 @@ int BrowserLayoutTest();
 #include "ImageExport.h"
 #include "CacheExchange.h"
 #include "MyList.h"
+#include "Performance.h"
 #include "AppVersion.h"
 #include "ViewerRuntime.h"
 #include "resource.h"
 #pragma comment(linker, "/manifestdependency:\"type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
 void RunThumbnailPerformanceTests(const fs::path&,std::ostream&);
+void RunImageDecodeTests(const fs::path&,std::ostream&);
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command, int show) {
     winrt::init_apartment(winrt::apartment_type::single_threaded);
     INITCOMMONCONTROLSEX controls{ sizeof(controls), ICC_LISTVIEW_CLASSES | ICC_TAB_CLASSES }; InitCommonControlsEx(&controls);
     if(!LoadLibraryW(L"Msftedit.dll"))return 1;
     int decoderResult=0;if(mylist::DispatchDecoder(command,decoderResult)){winrt::uninit_apartment();return decoderResult;}
     int updateResult=0;if(DispatchSelfUpdate(command,updateResult)){winrt::uninit_apartment();return updateResult;}
+    if(std::wstring(command)==L"--image-decode-test"){wchar_t exe[32768]{};if(!GetModuleFileNameW(nullptr,exe,ARRAYSIZE(exe)))return 1;auto root=fs::path(exe).parent_path()/L"self-test-data";fs::create_directories(root);std::ofstream report(root/L"image-decode-result.txt");int code=0;try{RunImageDecodeTests(root,report);report<<"ALL PASSED"<<std::endl;}catch(const std::exception& e){report<<"FAIL: "<<e.what()<<std::endl;code=1;}catch(...){report<<"FAIL: unexpected exception"<<std::endl;code=1;}winrt::uninit_apartment();return code;}
     if(std::wstring(command)==L"--thumbnail-cache-test"){wchar_t executable[32768]{};if(!GetModuleFileNameW(nullptr,executable,ARRAYSIZE(executable)))return 1;auto folder=fs::path(executable).parent_path()/L"self-test-data";fs::create_directories(folder);std::ofstream report(folder/L"thumbnail-cache-result.txt");int code=0;try{RunThumbnailPerformanceTests(folder,report);report<<"ALL PASSED"<<std::endl;}catch(const std::exception& error){report<<"FAIL: "<<error.what()<<std::endl;code=1;}catch(...){report<<"FAIL: unexpected exception"<<std::endl;code=1;}winrt::uninit_apartment();return code;}
     if(std::wstring(command)==L"--cache-exchange-test"){wchar_t executable[32768]{};if(!GetModuleFileNameW(nullptr,executable,ARRAYSIZE(executable)))return 1;auto folder=fs::path(executable).parent_path()/L"self-test-data";fs::create_directories(folder);std::ofstream report(folder/L"cache-exchange-result.txt");int code=0;try{RunCacheExchangeTests(folder,report);report<<"ALL PASSED"<<std::endl;}catch(const std::exception& error){report<<"FAIL: "<<error.what()<<std::endl;code=1;}catch(...){report<<"FAIL: unexpected exception"<<std::endl;code=1;}winrt::uninit_apartment();return code;}
     if(std::wstring(command)==L"--mylist-test"){wchar_t executable[32768]{};if(!GetModuleFileNameW(nullptr,executable,ARRAYSIZE(executable)))return 1;auto folder=fs::path(executable).parent_path()/L"self-test-data";fs::create_directories(folder);std::ofstream report(folder/L"mylist-result.txt");int code=0;try{mylist::RunTests(folder,report);report<<"ALL PASSED"<<std::endl;}catch(const std::exception& e){report<<"FAIL: "<<e.what()<<std::endl;code=1;}catch(...){report<<"FAIL: unexpected exception"<<std::endl;code=1;}winrt::uninit_apartment();return code;}
+    if(std::wstring(command)==L"--performance-test"){wchar_t exe[32768]{};GetModuleFileNameW(nullptr,exe,ARRAYSIZE(exe));auto root=fs::path(exe).parent_path()/L"self-test-data";fs::create_directories(root);std::ofstream report(root/L"performance-result.txt");int code=0;try{perf::RunTests(root,report);report<<"ALL PASSED"<<std::endl;}catch(const std::exception& e){report<<"FAIL: "<<e.what()<<std::endl;code=1;}catch(...){report<<"FAIL: unexpected error"<<std::endl;code=1;}winrt::uninit_apartment();return code;}
     LoadSettings();
     if(std::wstring(command)==L"--self-update-test"){auto folder=AppDirectory()/L"self-test-data";fs::create_directories(folder);std::ofstream report(folder/L"self-update-result.txt");int code=0;try{RunSelfUpdateTests(folder,report);report<<"ALL PASSED"<<std::endl;}catch(const std::exception& e){report<<"FAIL: "<<e.what()<<std::endl;code=1;}winrt::uninit_apartment();return code;}
     if(std::wstring(command).find(L"--settings-write-worker ")==0){
@@ -47,7 +51,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command, int show) {
     if(std::wstring(command)==L"--observation-test"){int result=ObservationTest();winrt::uninit_apartment();return result;}
     if (std::wstring(command) == L"--self-test") { auto result = SelfTest(); winrt::uninit_apartment(); return result; }
     if (std::wstring(command) == L"--photos-test") { auto result = PhotosTest(); winrt::uninit_apartment(); return result; }
-    bool myListUiTest=std::wstring(command)==L"--mylist-ui-test";
+    bool performanceUiTest=std::wstring(command)==L"--performance-ui-test"||std::wstring(command)==L"--performance-dialog-test"||std::wstring(command)==L"--performance-shutdown-test";
+    bool myListUiTest=std::wstring(command)==L"--mylist-ui-test"||std::wstring(command)==L"--mylist-gallery-test";
     bool cacheExchangeUiTest=std::wstring(command)==L"--cache-exchange-ui-test";
     bool sideRefreshTest=std::wstring(command)==L"--side-refresh-test";
     bool sevenZipTest=std::wstring(command)==L"--sevenzip-test";
@@ -72,14 +77,14 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command, int show) {
     bool idNamesTest=std::wstring(command)==L"--id-names-test";
     bool mdbApplyTest=std::wstring(command)==L"--mdb-apply-test";
     bool browserLayoutTest=std::wstring(command)==L"--browser-layout-test";
-    bool uiTest=myListUiTest||cacheExchangeUiTest||browserLayoutTest||sideRefreshTest||sevenZipTest||exportTest||observationUiTest||v063Test||v062Test||diskOptionsTest||backdropTest||fontLayoutTest||repaintTest||sideTest||previewTest||peopleTest||mdbApplyTest||idNamesTest||mdbTest||bookmarkCacheTest||tileTooltipTest||licenseDialogTest||updateDialogTest||comfortTest||shutdownTest||std::wstring(command)==L"--ui-test";
+    bool uiTest=performanceUiTest||myListUiTest||cacheExchangeUiTest||browserLayoutTest||sideRefreshTest||sevenZipTest||exportTest||observationUiTest||v063Test||v062Test||diskOptionsTest||backdropTest||fontLayoutTest||repaintTest||sideTest||previewTest||peopleTest||mdbApplyTest||idNamesTest||mdbTest||bookmarkCacheTest||tileTooltipTest||licenseDialogTest||updateDialogTest||comfortTest||shutdownTest||std::wstring(command)==L"--ui-test";
     if (uiTest) {
         app.settings = AppDirectory() / L"self-test-data" / L"ui-settings.json";
         fs::create_directories(AppDirectory());
         app.last.clear();app.directories.clear();app.folderItems.clear();app.navigation.clear();app.navigationIndex=-1;app.showBackupImages=true; app.recent.clear(); app.settingsError.clear(); app.settingsProtected = false;
         app.mdbEnabled=false;app.mdbMode=0;app.mdbCapacityMB=100;app.categoryMode=0;app.hideFileNames=false;app.updateAttemptUtc=app.updateSuccessUtc=0;app.residentMode=false;app.residentOcr=false;app.observationColors=DefaultObservationColors();app.observationWrap=true;app.observationAuto=false;app.observationAutoFrequency=1;app.observationMB=10;app.memoryCache=true;app.reuseThumbnailNames=false;app.bookmarkCache=false;app.diskCache=false;app.diskCacheMiB=512;app.diskCacheMinutes=30;app.diskCacheVisits=5;
         app.fontName.clear();app.fontPt=10;app.backgroundPath.clear();app.backgroundCopies.clear();app.backgroundThemes.clear();app.backdropThemeRevision=0;
-        app.autoBackup=true;app.backupLimit=10;app.darkTheme=false;app.metadataSearch=false;
+        app.performanceMode=0;app.autoBackup=true;app.backupLimit=10;app.darkTheme=false;app.metadataSearch=false;
         app.autoThumbnails=false;app.sideWidth=400;app.sideHeight=300;app.manualThumbnailWidth=128;app.layout = L"right"; app.thumbnailWidth = app.activeThumbnailWidth = 128; app.cacheMB = 100; app.saveHistory = true; app.bookmarks.clear();
     }
     WNDCLASSW preview{}; preview.style=CS_DBLCLKS; preview.lpfnWndProc = PreviewProc; preview.hInstance = instance; preview.lpszClassName = L"KuniPreview"; preview.hCursor = LoadCursorW(nullptr, IDC_ARROW); RegisterClassW(&preview);
@@ -90,7 +95,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command, int show) {
     SendMessageW(window,WM_SETICON,ICON_SMALL,reinterpret_cast<LPARAM>(LoadImageW(instance,MAKEINTRESOURCEW(IDI_APP_ICON),IMAGE_ICON,GetSystemMetrics(SM_CXSMICON),GetSystemMetrics(SM_CYSMICON),LR_SHARED)));
     SendMessageW(window,WM_SETICON,ICON_BIG,reinterpret_cast<LPARAM>(main.hIcon));
     if(shutdownTest){SendMessageW(window,WM_CLOSE,0,0);int result=app.closing&&app.activeWorkers==0?0:1;winrt::uninit_apartment();return result;}
-    if(uiTest){int result=myListUiTest?mylist::UiTest():cacheExchangeUiTest?CacheExchangeUiTest():browserLayoutTest?BrowserLayoutTest():sideRefreshTest?SideRefreshTest():sevenZipTest?SevenZipExportTest():exportTest?ImageExportTest():observationUiTest?ObservationUiTest():v063Test?V063Test():v062Test?V062Test():diskOptionsTest?DiskOptionsTest():backdropTest?BackdropTest():fontLayoutTest?FontLayoutTest():repaintTest?RepaintTest():sideTest?SideViewTest():previewTest?PreviewTest():peopleTest?PeopleTest():mdbApplyTest?MdbApplyTest():idNamesTest?IdNamesTest():mdbTest?MdbTest():bookmarkCacheTest?BookmarkCacheTest():tileTooltipTest?TileTooltipTest():licenseDialogTest?LicenseDialogTest():updateDialogTest?UpdateDialogTest():comfortTest?ComfortTest():UiTest();SendMessageW(window,WM_CLOSE,0,0);if(!app.closing||app.activeWorkers)result=1;winrt::uninit_apartment();return result;}
+    if(uiTest){int result=performanceUiTest?perf::UiTest():myListUiTest?(std::wstring(command)==L"--mylist-gallery-test"?mylist::GalleryUiTest():mylist::UiTest()):cacheExchangeUiTest?CacheExchangeUiTest():browserLayoutTest?BrowserLayoutTest():sideRefreshTest?SideRefreshTest():sevenZipTest?SevenZipExportTest():exportTest?ImageExportTest():observationUiTest?ObservationUiTest():v063Test?V063Test():v062Test?V062Test():diskOptionsTest?DiskOptionsTest():backdropTest?BackdropTest():fontLayoutTest?FontLayoutTest():repaintTest?RepaintTest():sideTest?SideViewTest():previewTest?PreviewTest():peopleTest?PeopleTest():mdbApplyTest?MdbApplyTest():idNamesTest?IdNamesTest():mdbTest?MdbTest():bookmarkCacheTest?BookmarkCacheTest():tileTooltipTest?TileTooltipTest():licenseDialogTest?LicenseDialogTest():updateDialogTest?UpdateDialogTest():comfortTest?ComfortTest():UiTest();SendMessageW(window,WM_CLOSE,0,0);if(!app.closing||app.activeWorkers)result=1;winrt::uninit_apartment();return result;}
     ShowWindow(window, show); UpdateWindow(window);ConfirmSelfUpdate();StartAutomaticUpdateCheck(window);
     MSG message{};
     while (GetMessageW(&message, nullptr, 0, 0) > 0) {

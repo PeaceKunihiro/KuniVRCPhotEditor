@@ -84,7 +84,7 @@ void ResetViewer() {
     CancelMdbApply(L"リセットにより中止しました。");CancelSearch();StopActivity();
     ++app.generation;app.currentGeneration=app.generation;
     {std::lock_guard<std::mutex> lock(app.mutex);app.jobs.erase(std::remove_if(app.jobs.begin(),app.jobs.end(),[](auto& j){return j.kind!=3&&j.kind!=-1;}),app.jobs.end());}
-    app.wake.notify_all();ResetCategoryView();app.mdb.QueueCached({});app.folderPending=false;app.folder.clear();app.last.clear();app.allFiles.clear();app.directories.clear();app.folderItems.clear();app.navigation.clear();app.navigationIndex=-1;UpdateNavigationControls();app.restoreSelection.clear();app.appliedQuery.clear();
+    app.wake.notify_all();ResetCategoryView();app.mdb.QueueCached({});app.folderPending=false;app.mylistView=false;app.folder.clear();app.last.clear();app.allFiles.clear();app.directories.clear();app.folderItems.clear();app.navigation.clear();app.navigationIndex=-1;UpdateNavigationControls();app.restoreSelection.clear();app.appliedQuery.clear();
     SetWindowTextW(app.path,L"");SetWindowTextW(app.searchEdit,L"");SendMessageW(app.history,CB_SETCURSEL,-1,0);
     CommitDisplay({},L"");app.selectionPending=false;app.cache.Clear();
     Layout();SaveSettings();Counts(L"フォルダーを選択してください。");

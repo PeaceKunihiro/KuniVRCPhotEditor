@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 #define NOMINMAX
 #include "MetadataModel.h"
 #include "UiFont.h"
@@ -61,14 +61,14 @@ constexpr UINT_PTR ThumbnailTimer = 2;
 constexpr UINT_PTR ActivityTimer = 3;
 constexpr UINT_PTR RecordTimer=4;
 constexpr int ThumbnailSlots = 512;
-enum { PathEdit = 101, OpenPath, Browse, History, Placement, Images, Details, MetadataTabs, Options, Bookmarks, EditMetadata, SaveMetadata, CancelMetadata, SearchEdit, SearchButton, Help, PersonSettings, RecordToggle, RecordIndicator, ResetView, SortMenu, HistoryBack, HistoryForward, ViewMenu, CategoryMenu, SearchMode };
+enum { PathEdit = 101, OpenPath, Browse, History, Placement, Images, Details, MetadataTabs, Options, Bookmarks, EditMetadata, SaveMetadata, CancelMetadata, SearchEdit, SearchButton, Help, PersonSettings, RecordToggle, RecordIndicator, ResetView, SortMenu, HistoryBack, HistoryForward, ViewMenu, CategoryMenu, SearchMode, MyListsMenu };
 struct Job { int kind = 0; unsigned generation = 0, selection = 0; int index = -1; std::wstring path, preserve; unsigned thumbnailGeneration = 0; int width = 128; MetadataEdit edit; std::wstring fingerprint, destination, sourceKey; bool previewImage=true; bool userLoad=true, overwrite=false, autoBackup=true, metadataSearch=false; int backupLimit=10; unsigned searchGeneration=0; std::vector<std::wstring> files; std::vector<BackupCandidate> backups; std::wstring query; std::vector<EditableMetadata> metadata; std::vector<std::wstring> destinations; bool hideFileNames=false; uint64_t updateAttemptUtc=0,updateSuccessUtc=0;
-    int categoryMode=0; int sortMode=0; int navigationIndex=-1; bool clearSearch=false,diskPrefetch=false,useMdb=false,manualCache=false,manualDisk=false,manualMdb=false; unsigned diskGeneration=0,applyGeneration=0,applyDelayMs=0;int backdropTheme=-1;unsigned backdropThemeRevision=0; };
+    int categoryMode=0; int sortMode=0; int navigationIndex=-1; bool clearSearch=false,diskPrefetch=false,useMdb=false,manualCache=false,manualDisk=false,manualMdb=false; unsigned diskGeneration=0,applyGeneration=0,applyDelayMs=0;int backdropTheme=-1;unsigned backdropThemeRevision=0; std::shared_ptr<std::atomic<bool>> cancelled; int imagePriority=1; };
 // Pending copies are removed even when a worker result is cancelled or discarded.
 struct BackdropCopy {fs::path path;bool retained=false;~BackdropCopy(){if(!retained&&!path.empty())DeleteFileW(path.c_str());}};
 struct Result { std::shared_ptr<BackdropCopy> backdropCopy; std::vector<std::wstring> directories; Job job; std::vector<std::wstring> files; Pixels pixels; std::wstring text, error; PhotoSummary summary; EditableMetadata editable; std::wstring editError; std::vector<BackupCandidate> backups; int failures=0; bool progress=false,cacheMemory=false,cacheDisk=false,cacheMdb=false; std::vector<EditableMetadata> metadata; std::vector<MdbRow> mdbRows;MdbRecord mdbRecord;std::vector<MdbRecord> personRecords; };
 struct State {
-    bool mdbEnabled=false,categoryCommitting=false;int mdbMode=0,mdbCapacityMB=100,categoryMode=0,displayCategoryMode=0;
+    bool mylistView=false;bool mdbEnabled=false,categoryCommitting=false;int mdbMode=0,mdbCapacityMB=100,categoryMode=0,displayCategoryMode=0;
     IdNameStore idNames;
     std::vector<MdbRecord> personRecords;
     std::vector<std::pair<std::wstring,std::wstring>> personChoices;
@@ -118,6 +118,7 @@ struct State {
     HIMAGELIST thumbs{};
     std::vector<std::wstring> files, recent;
     std::vector<std::wstring> bookmarks;
+    int performanceMode=0;
     int cacheMB = 100, slotLimit = ThumbnailSlots;
     size_t imageBytes = 0;
     bool residentMode=false,residentOcr=false;
@@ -162,6 +163,7 @@ struct State {
     std::deque<Result> results;
     std::thread worker;
     std::vector<std::thread> thumbnailWorkers;
+    std::vector<std::pair<int,std::weak_ptr<std::atomic<bool>>>> thumbnailSignals;
     ThumbnailCache cache;
     DiskThumbnailCache disk;
     std::atomic<unsigned> currentGeneration{0}, currentSelection{0};
@@ -218,7 +220,7 @@ bool IsPhotosId(const std::wstring& id);
 HRESULT FindPhotosAppId(std::wstring& id);
 HRESULT ActivatePhotos(const std::wstring& path, std::wstring& detail, HRESULT (*findApp)(std::wstring&) = FindPhotosAppId);
 bool CurrentJob(const Job& job);
-void Worker(bool thumbnails = false);
+void Worker(bool thumbnails = false,unsigned workerIndex=0);
 void Select(int index,bool reveal=true);
 void ScheduleSelectionUpdate();
 void FlushSelectionUpdate();
@@ -328,6 +330,8 @@ int UpdateDialogTest();
 int LicenseDialogTest();
 
 int ThumbnailHeight(int);
+HWND CreateImageGrid(HWND parent,int id,bool sharedImages=false);
+void SetImageGridSpacing(HWND,int width,bool hideNames,int extraLines=0);
 void CreateRecordingTooltip();
 void UpdateRecordingTooltip(bool recording,bool enabled);
 bool RecordingTooltipNotify(NMHDR*);

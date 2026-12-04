@@ -1,5 +1,6 @@
 #define NOMINMAX
 #include "WebPImage.h"
+#include "ImageDecode.h"
 #include <webp/decode.h>
 #include <webp/demux.h>
 #include <filesystem>
@@ -8,12 +9,15 @@
 #include <memory>
 #include <stdexcept>
 
-WebPImage ReadWebP(const std::wstring& path, UINT maxWidth, UINT maxHeight) {
+image::Result image::WebPBackend(const image::Request& request,const image::Info& header) {
+    const auto path=request.path.wstring();auto check=[&]{if(request.check)request.check();};check();
     const auto size = std::filesystem::file_size(path);
-    if (!size || size > 256ULL * 1024 * 1024) throw std::runtime_error("WebP input limit");
+    if(size!=header.encodedBytes)throw image::Error(image::Failure::Invalid,"WebP changed while opening");
+    if (!size || size > (request.legacyWebPLimits?256ULL*1024*1024:MAXUINT)) throw image::Error(image::Failure::Unsupported,"WebP input limit");
+    if(!request.informationOnly)image::Fit(header,request);
     std::vector<uint8_t> bytes(static_cast<size_t>(size));
     std::ifstream input(std::filesystem::path(path), std::ios::binary);
-    if (!input.read(reinterpret_cast<char*>(bytes.data()), bytes.size())) throw std::runtime_error("WebP read");
+    for(size_t at=0;at<bytes.size();){check();auto n=std::min<size_t>(65536,bytes.size()-at);if(!input.read(reinterpret_cast<char*>(bytes.data()+at),n))throw image::Error(image::Failure::Io,"WebP read");at+=n;}
     WebPData data{ bytes.data(), bytes.size() };
     std::unique_ptr<WebPDemuxer, decltype(&WebPDemuxDelete)> demux(WebPDemux(&data), WebPDemuxDelete);
     if (!demux) throw std::runtime_error("WebP container");
@@ -23,13 +27,13 @@ WebPImage ReadWebP(const std::wstring& path, UINT maxWidth, UINT maxHeight) {
     auto flags = WebPDemuxGetI(demux.get(), WEBP_FF_FORMAT_FLAGS);
     result.animated = (flags & ANIMATION_FLAG) != 0;
     result.exif = (flags & EXIF_FLAG) != 0; result.icc = (flags & ICCP_FLAG) != 0;
-    const uint64_t pixelLimit = (result.animated ? 16ULL : 64ULL) * 1024 * 1024;
-    if (!result.sourceWidth || !result.sourceHeight || uint64_t(result.sourceWidth) * result.sourceHeight > pixelLimit)
-        throw std::runtime_error("WebP pixel limit");
-    if (!maxWidth || !maxHeight) return result; // Container information only; no second image decode.
-    double scale = std::min({ 1.0, double(maxWidth) / result.sourceWidth, double(maxHeight) / result.sourceHeight });
-    result.width = std::max(1U, UINT(result.sourceWidth * scale)); result.height = std::max(1U, UINT(result.sourceHeight * scale));
-    result.pixels.resize(size_t(result.width) * result.height * 4);
+    const uint64_t pixelLimit = request.legacyWebPLimits?(result.animated?16ULL:64ULL)*1024*1024:request.pixelLimit;
+    if (!result.sourceWidth || !result.sourceHeight || (pixelLimit&&uint64_t(result.sourceWidth) * result.sourceHeight > pixelLimit))
+        throw image::Error(image::Failure::Unsupported,"WebP pixel limit");
+    auto info=header;info.width=result.sourceWidth;info.height=result.sourceHeight;info.animated=result.animated;info.exif=result.exif;info.icc=result.icc;
+    if(request.informationOnly)return {{},info};
+    auto plan=image::Fit(info,request);result.width=plan.width;result.height=plan.height;
+    result.pixels.resize(size_t(plan.output));check();
     if (result.animated) {
         // AnimDecoder returns the composited canvas, rather than an ANMF fragment.
         WebPAnimDecoderOptions options; if (!WebPAnimDecoderOptionsInit(&options)) throw std::runtime_error("WebP ABI");
@@ -52,5 +56,10 @@ WebPImage ReadWebP(const std::wstring& path, UINT maxWidth, UINT maxHeight) {
     }
     for (size_t i = 0; i < result.pixels.size(); i += 4) for (int c = 0; c < 3; ++c)
         result.pixels[i + c] = BYTE((unsigned(result.pixels[i + c]) * result.pixels[i + 3] + 127) / 255);
-    return result;
+    check();return {{result.width,result.height,std::move(result.pixels)},info};
+}
+
+WebPImage ReadWebP(const std::wstring& path,UINT width,UINT height){
+    image::Request request;request.path=path;request.width=width;request.height=height;request.informationOnly=!width||!height;
+    auto decoded=image::Load(request);WebPImage result;result.width=decoded.pixels.width;result.height=decoded.pixels.height;result.sourceWidth=decoded.source.width;result.sourceHeight=decoded.source.height;result.animated=decoded.source.animated;result.exif=decoded.source.exif;result.icc=decoded.source.icc;result.pixels=std::move(decoded.pixels.data);result.ram=std::move(decoded.pixels.ram);return result;
 }

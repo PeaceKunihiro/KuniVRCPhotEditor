@@ -1,4 +1,6 @@
-﻿#include "ViewerRuntime.h"
+#include "ImageDecode.h"
+#include "Performance.h"
+#include "ViewerRuntime.h"
 #include <richedit.h>
 #include <windowsx.h>
 #pragma comment(lib,"msimg32.lib")
@@ -60,6 +62,7 @@ LRESULT CALLBACK ChildProc(HWND h,UINT m,WPARAM wp,LPARAM lp,UINT_PTR id,DWORD_P
     return answer;
 }
 }
+void ReleaseBackdropMemory(){source={};foreground.Reset();foregroundKey=nullptr;plain.Reset();tinted.Reset();}
 bool HasBackdrop(){return !source.data.empty();}
 bool UsesBackdrop(HWND h){return HasBackdrop()&&h&&app.window&&(h==app.window||IsChild(app.window,h));}
 HBRUSH BackdropBrush(HWND h,HDC dc){if(!UsesBackdrop(h)||!EnsureCanvas())return ThemeBrush();POINT point{};MapWindowPoints(h,app.window,&point,1);POINT device{};LPtoDP(dc,&device,1);SetBrushOrgEx(dc,device.x-point.x,device.y-point.y,nullptr);return InSide(h)?tinted.brush:plain.brush;}
@@ -73,7 +76,7 @@ void DrawBackdropPixels(HDC target,const RECT& rect,const Pixels& pixels){
 }
 void InstallBackdropControls(){if(!app.window)return;EnumChildWindows(app.window,[](HWND h,LPARAM){DWORD_PTR existing=0;if(!GetWindowSubclass(h,ChildProc,600,&existing)){wchar_t type[64]{};GetClassNameW(h,type,64);ListStamp* stamp=_wcsicmp(type,WC_LISTVIEWW)==0?new ListStamp:nullptr;SetWindowSubclass(h,ChildProc,600,reinterpret_cast<DWORD_PTR>(stamp));}return TRUE;},0);}
 void SyncBackdrop(){if(!app.window)return;EnsureCanvas();InstallBackdropControls();EnumChildWindows(app.window,[](HWND h,LPARAM){DWORD_PTR stamp=0;if(GetWindowSubclass(h,ChildProc,600,&stamp)&&stamp)SyncList(h,*reinterpret_cast<ListStamp*>(stamp));return TRUE;},0);}
-Pixels ReadBackdrop(const std::wstring& path,unsigned maxWidth,unsigned maxHeight){auto ext=fs::path(path).extension().wstring();if(!Same(ext,L".png")&&!Same(ext,L".jpg")&&!Same(ext,L".jpeg")&&!Same(ext,L".webp"))throw std::runtime_error("Unsupported background format");if(Same(fs::path(path).extension().wstring(),L".webp")){auto image=ReadWebP(path,maxWidth,maxHeight);return {image.width,image.height,std::move(image.pixels)};}ComPtr<IWICImagingFactory> factory;winrt::check_hresult(CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&factory)));ComPtr<IWICBitmapDecoder> decoder;winrt::check_hresult(factory->CreateDecoderFromFilename(path.c_str(),nullptr,GENERIC_READ,WICDecodeMetadataCacheOnLoad,&decoder));ComPtr<IWICBitmapFrameDecode> frame;winrt::check_hresult(decoder->GetFrame(0,&frame));return Decode(factory.Get(),frame.Get(),maxWidth,maxHeight);}
+Pixels ReadBackdrop(const std::wstring& path,unsigned maxWidth,unsigned maxHeight){auto ext=fs::path(path).extension().wstring();if(!Same(ext,L".png")&&!Same(ext,L".jpg")&&!Same(ext,L".jpeg")&&!Same(ext,L".webp"))throw std::runtime_error("Unsupported background format");image::Request r;r.path=path;r.width=maxWidth;r.height=maxHeight;auto pixels=image::Load(r).pixels;if(!app.window||GetCurrentThreadId()==GetWindowThreadProcessId(app.window,nullptr))perf::Retain(pixels);return pixels;}
 void RequestBackdrop(const std::wstring& path,int theme){app.backgroundLoading=true;Job job;job.kind=-1;job.path=fs::absolute(path).lexically_normal().wstring();job.destination=AppDirectory().wstring();job.backdropTheme=theme;job.backdropThemeRevision=app.backdropThemeRevision;job.applyGeneration=++app.backgroundGeneration;Queue(std::move(job),true);Counts(L"背景画像を読込み中…");}
 namespace {
 bool ManagedBackground(const fs::path& file,const fs::path& folder){auto name=file.stem().wstring();std::wstring prefix=L"KuniVRCPhotEditor_Background_";GUID guid{};auto ext=file.extension().wstring();return file.is_absolute()&&file.parent_path()==folder&&name.size()==prefix.size()+38&&name.compare(0,prefix.size(),prefix)==0&&SUCCEEDED(CLSIDFromString(name.substr(prefix.size()).c_str(),&guid))&&(Same(ext,L".png")||Same(ext,L".jpg")||Same(ext,L".jpeg")||Same(ext,L".webp"));}
@@ -98,7 +101,7 @@ void RetainBackgrounds(const std::wstring& current,const std::wstring& fingerpri
     records=std::move(remain);for(auto i=app.backgroundThemes.begin();i!=app.backgroundThemes.end();)if(std::none_of(records.begin(),records.end(),[&](auto& r){return r.first==i->first;}))i=app.backgroundThemes.erase(i);else ++i;SaveSettings(false);
 }
 }
-void AcceptBackdrop(Result& result){if(result.job.applyGeneration!=app.backgroundGeneration)return;app.backgroundLoading=false;if(!result.error.empty()||result.pixels.data.empty()){Counts(L"背景画像を保存・読込みできません。以前の背景を保持します。");return;}source=std::move(result.pixels);app.backgroundPath=result.job.path;if(result.job.backdropTheme>=0&&result.job.backdropThemeRevision==app.backdropThemeRevision)app.darkTheme=result.job.backdropTheme!=0;app.backgroundThemes[app.backgroundPath]=app.darkTheme;if(result.backdropCopy)result.backdropCopy->retained=true;plain.Reset();tinted.Reset();++app.previewRevision;ApplyTheme();Layout();SyncBackdrop();SaveSettings();try{RetainBackgrounds(app.backgroundPath,result.job.fingerprint);}catch(...){Counts(L"背景画像を適用しました。古い背景画像の整理は保留しました。");return;}Counts(L"背景画像を適用しました。");}
+void AcceptBackdrop(Result& result){if(result.job.applyGeneration!=app.backgroundGeneration)return;app.backgroundLoading=false;if(!result.error.empty()||result.pixels.data.empty()){Counts(L"背景画像を保存・読込みできません。以前の背景を保持します。");return;}source=std::move(result.pixels);perf::Retain(source);app.backgroundPath=result.job.path;if(result.job.backdropTheme>=0&&result.job.backdropThemeRevision==app.backdropThemeRevision)app.darkTheme=result.job.backdropTheme!=0;app.backgroundThemes[app.backgroundPath]=app.darkTheme;if(result.backdropCopy)result.backdropCopy->retained=true;plain.Reset();tinted.Reset();++app.previewRevision;ApplyTheme();Layout();SyncBackdrop();SaveSettings();try{RetainBackgrounds(app.backgroundPath,result.job.fingerprint);}catch(...){Counts(L"背景画像を適用しました。古い背景画像の整理は保留しました。");return;}Counts(L"背景画像を適用しました。");}
 void RememberBackdropTheme(){++app.backdropThemeRevision;if(HasBackdrop()&&!app.backgroundPath.empty())app.backgroundThemes[app.backgroundPath]=app.darkTheme;}
 void ClearBackdrop(bool persist){app.backgroundLoading=false;++app.backgroundGeneration;source={};foreground.Reset();foregroundKey=nullptr;app.backgroundPath.clear();plain.Reset();tinted.Reset();++canvasSerial;++app.previewRevision;if(app.window){ApplyTheme();Layout();SyncBackdrop();if(persist)SaveSettings();Counts(L"背景画像を解除しました。");}}
 std::wstring PickBackdrop(HWND owner){wchar_t path[32768]{};OPENFILENAMEW picker{sizeof(picker)};picker.hwndOwner=owner;picker.lpstrFilter=L"背景画像（PNG / JPEG / WebP）\0*.png;*.jpg;*.jpeg;*.webp\0\0";picker.lpstrFile=path;picker.nMaxFile=32768;picker.lpstrTitle=L"背景画像を選択";picker.Flags=OFN_EXPLORER|OFN_FILEMUSTEXIST|OFN_PATHMUSTEXIST|OFN_NOCHANGEDIR;return GetOpenFileNameW(&picker)?std::wstring(path):L"";}
@@ -184,7 +187,7 @@ INT_PTR CALLBACK BackgroundDialog(HWND h,UINT m,WPARAM wp,LPARAM lp){
     if(m==WM_COMMAND){switch(LOWORD(wp)){
         case BackgroundPick:{auto path=state->choose?state->choose(h):PickBackdrop(h);if(path.empty())return TRUE;try{auto pixels=ReadBackdrop(path);state->preview=std::move(pixels);state->pending=path;state->pendingTheme=-1;state->clear=false;RefreshBackgroundDialog(h,*state);}catch(...){MessageBoxW(h,L"画像を読み込めません。選択内容を保持します。",L"背景画像",MB_OK|MB_ICONWARNING);}return TRUE;}
         case BackgroundClear:state->clear=true;state->pending.clear();state->pendingTheme=-1;state->preview={};RefreshBackgroundDialog(h,*state);return TRUE;
-        case IDOK:if(state->clear)ClearBackdrop();else if(!state->pending.empty())RequestBackdrop(state->pending,state->pendingTheme);EndDialog(h,IDOK);return TRUE;
+        case IDOK:state->preview={};state->history.clear();if(state->clear)ClearBackdrop();else if(!state->pending.empty())RequestBackdrop(state->pending,state->pendingTheme);EndDialog(h,IDOK);return TRUE;
         case IDCANCEL:EndDialog(h,IDCANCEL);return TRUE;
     }}
     if(m==WM_CLOSE){EndDialog(h,IDCANCEL);return TRUE;}return FALSE;

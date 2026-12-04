@@ -1,28 +1,27 @@
-﻿#include "MyListInternal.h"
-#include <webp/decode.h>
+#include "MyListInternal.h"
+#include "ImageDecode.h"
+#include "Performance.h"
 #include <webp/demux.h>
 namespace mylist {
-namespace {std::mutex ramMutex;uint64_t ramLimit=100000000,ramBase=0,ramUsed=0;bool reuse=true;
-void ApplyBudget(){auto free=ramLimit>ramBase+ramUsed?ramLimit-ramBase-ramUsed:0;app.cache.SetLimit(reuse?size_t(free):0);}}
-void UpdateRamBudget(uint64_t total,uint64_t base,bool enabled){std::lock_guard<std::mutex> l(ramMutex);ramLimit=total;ramBase=base;reuse=enabled;ApplyBudget();}
+namespace {std::mutex ramMutex;uint64_t ramLimit=100000000,ramBase=0,ramUsed=0,ramRetained=0;bool reuse=true;
+void ApplyBudget(){auto free=ramLimit>ramBase+ramUsed?ramLimit-ramBase-ramUsed:0;app.cache.ResizeLimit(reuse?size_t(free):0);}}
+void UpdateRamBudget(uint64_t total,uint64_t base,bool enabled){std::lock_guard<std::mutex> l(ramMutex);ramLimit=total;ramBase=base;reuse=enabled;ApplyBudget();app.cache.SetLimit(reuse?size_t(ramLimit>ramBase+ramUsed?ramLimit-ramBase-ramUsed:0):0);perf::Notify();}
 uint64_t AvailableRam(){std::lock_guard<std::mutex> l(ramMutex);MEMORYSTATUSEX memory{sizeof(memory)};GlobalMemoryStatusEx(&memory);auto room=ramLimit>ramBase+ramUsed?ramLimit-ramBase-ramUsed:0;return std::min<uint64_t>(room,memory.ullAvailPhys/2);}
+uint64_t RamRoom(){std::lock_guard<std::mutex> l(ramMutex);MEMORYSTATUSEX memory{sizeof(memory)};GlobalMemoryStatusEx(&memory);auto room=ramLimit>ramBase+ramRetained?ramLimit-ramBase-ramRetained:0;return std::min<uint64_t>(room,memory.ullAvailPhys/2);}
+void RetainReservation(const std::shared_ptr<Reservation>& r){if(!r)return;std::lock_guard<std::mutex> l(ramMutex);if(r->temporary){ramRetained+=r->bytes;r->temporary=false;}perf::Notify();}
 uint64_t ReservedRam(){std::lock_guard<std::mutex> l(ramMutex);return ramUsed;}
 std::shared_ptr<Reservation> ReserveRam(uint64_t n,bool essential){std::lock_guard<std::mutex> l(ramMutex);if(n>ramLimit||ramBase+ramUsed>ramLimit-n)return {};if(!essential&&n>(ramLimit-ramBase-ramUsed)/2)return {};auto value=std::make_shared<Reservation>();value->bytes=n;ramUsed+=n;ApplyBudget();return value;}
-Reservation::~Reservation(){std::lock_guard<std::mutex> l(ramMutex);ramUsed-=bytes;ApplyBudget();}
-void ShrinkReservation(const std::shared_ptr<Reservation>& r,uint64_t n){if(!r)return;std::lock_guard<std::mutex> l(ramMutex);Need(n<=r->bytes,"メモリ予約の拡大は再取得が必要です。");ramUsed-=r->bytes-n;r->bytes=n;ApplyBudget();}
+Reservation::~Reservation(){std::lock_guard<std::mutex> l(ramMutex);ramUsed-=bytes;if(!temporary)ramRetained-=bytes;ApplyBudget();perf::Notify();}
+void ShrinkReservation(const std::shared_ptr<Reservation>& r,uint64_t n,bool retained){if(!r)return;std::lock_guard<std::mutex> l(ramMutex);Need(n<=r->bytes,"メモリ予約の拡大は再取得が必要です。");ramUsed-=r->bytes-n;if(!r->temporary)ramRetained-=r->bytes-n;else if(retained){ramRetained+=n;r->temporary=false;}r->bytes=n;ApplyBudget();perf::Notify();}
+std::shared_ptr<Reservation> ReserveDecode(const fs::path& path,UINT width,UINT height,Progress& p,bool essential){
+ if(perf::Enabled()){image::Request r;r.path=path;r.width=width;r.height=height;r.pixelLimit=0;r.check=[&]{p.Check();};auto info=image::Inspect(path,r.check);return perf::Acquire(&info,r,false,true,essential)->ram;}
+ auto available=AvailableRam();if(!essential)available/=2;image::Request r;r.width=width;r.height=height;r.budget=available;r.pixelLimit=0;
+ auto plan=image::Fit(image::Inspect(path,[&]{p.Check();}),r);auto bytes=std::max(MiB,plan.total);
+ auto ram=bytes<=available?ReserveRam(bytes,essential):nullptr;if(!ram)throw image::Error(image::Failure::Budget,"共有RAMの予約を確保できません。",bytes,available);return ram;
+}
 Pixels DecodeImageLocal(const fs::path& path,UINT width,UINT height,uint64_t budget,Progress& p){
- p.Check();PlainAncestors(path);File file(CreateFileW(path.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_FLAG_SEQUENTIAL_SCAN,nullptr));winrt::check_bool(file.h!=INVALID_HANDLE_VALUE);auto size=file.Size();Need(size>=12,"画像が途中で切れています。");BYTE signature[12]{};file.Read(signature,12);
- bool webp=memcmp(signature,"RIFF",4)==0&&memcmp(signature+8,"WEBP",4)==0,jpeg=signature[0]==0xff&&signature[1]==0xd8,png=memcmp(signature,"\x89PNG\r\n\x1a\n",8)==0;
- Need(webp||jpeg||png,"PNG／JPEG／WebPの画像として読み込めません。");auto ext=path.extension().wstring();if(!Same(ext,L".bin")&&!Same(ext,L".tmp"))Need((webp&&Same(ext,L".webp"))||(png&&Same(ext,L".png"))||(jpeg&&(Same(ext,L".jpg")||Same(ext,L".jpeg"))),"画像形式と拡張子が一致しません。");
- width=std::max(1u,width);height=std::max(1u,height);
- if(webp){Need(size<=budget/3&&size<=MAXUINT,"WebPの読込み・デコード用メモリが不足しています。");std::vector<BYTE> bytes(static_cast<size_t>(size));file.Seek(0);file.Read(bytes.data(),DWORD(size));WebPBitstreamFeatures features{};Need(WebPGetFeatures(bytes.data(),bytes.size(),&features)==VP8_STATUS_OK&&features.width>0&&features.height>0,"WebPヘッダーが不正です。");auto w=UINT(features.width),h=UINT(features.height);uint64_t scratch=size+uint64_t(w)*h*12;Need(scratch<budget,"WebPデコーダーの作業メモリが不足しています。");double scale=std::min({1.0,double(width)/w,double(height)/h});UINT dw=std::max(1u,UINT(w*scale)),dh=std::max(1u,UINT(h*scale));while(uint64_t(dw)*dh*4>budget-scratch&&(dw>1||dh>1)){dw=std::max(1u,dw/2);dh=std::max(1u,dh/2);}Need(uint64_t(dw)*dh*4<=budget-scratch,"WebP表示用メモリが不足しています。");Pixels result{dw,dh,std::vector<BYTE>(size_t(dw)*dh*4)};p.Check();
- if(features.has_animation){WebPData data{bytes.data(),bytes.size()};WebPAnimDecoderOptions options;Need(WebPAnimDecoderOptionsInit(&options)!=0,"WebPデコーダーの版が一致しません。");options.color_mode=MODE_BGRA;std::unique_ptr<WebPAnimDecoder,decltype(&WebPAnimDecoderDelete)> decoder(WebPAnimDecoderNew(&data,&options),WebPAnimDecoderDelete);uint8_t* pixels=nullptr;int timestamp=0;Need(decoder&&WebPAnimDecoderGetNext(decoder.get(),&pixels,&timestamp),"WebPの先頭フレームを読めません。");for(UINT y=0;y<dh;++y)for(UINT x=0;x<dw;++x){auto source=pixels+(size_t(uint64_t(y)*h/dh)*w+uint64_t(x)*w/dw)*4;std::copy_n(source,4,result.data.data()+(size_t(y)*dw+x)*4);}}
- else{WebPDecoderConfig config;Need(WebPInitDecoderConfig(&config)!=0,"WebPデコーダーの版が一致しません。");config.options.use_scaling=1;config.options.scaled_width=dw;config.options.scaled_height=dh;config.output.colorspace=MODE_BGRA;config.output.is_external_memory=1;config.output.u.RGBA.rgba=result.data.data();config.output.u.RGBA.stride=dw*4;config.output.u.RGBA.size=result.data.size();auto status=WebPDecode(bytes.data(),bytes.size(),&config);WebPFreeDecBuffer(&config.output);Need(status==VP8_STATUS_OK,"WebP画像が破損しています。");}
- for(size_t i=0;i<result.data.size();i+=4)for(int c=0;c<3;++c)result.data[i+c]=BYTE((unsigned(result.data[i+c])*result.data[i+3]+127)/255);p.Check();return result;}
- ComPtr<IWICImagingFactory> factory;winrt::check_hresult(CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&factory)));ComPtr<IWICBitmapDecoder> decoder;winrt::check_hresult(factory->CreateDecoderFromFilename(path.c_str(),nullptr,GENERIC_READ,WICDecodeMetadataCacheOnDemand,&decoder));ComPtr<IWICBitmapFrameDecode> frame;winrt::check_hresult(decoder->GetFrame(0,&frame));UINT w=0,h=0;winrt::check_hresult(frame->GetSize(&w,&h));Need(w&&h&&uint64_t(w)*h<=UINT64_MAX/16,"画像寸法が不正です。");
- double scale=std::min({1.0,double(width)/w,double(height)/h});UINT dw=std::max(1u,UINT(w*scale)),dh=std::max(1u,UINT(h*scale));
- uint64_t scratch=jpeg?MiB+uint64_t(w)*64:uint64_t(w)*h*8;Need(scratch<budget,"デコーダーの作業メモリが不足しています。メモリ容量を増やしてください。");while(uint64_t(dw)*dh*8>budget-scratch&&(dw>1||dh>1)){dw=std::max(1u,dw/2);dh=std::max(1u,dh/2);}Need(uint64_t(dw)*dh*8<=budget-scratch,"画像の展開メモリが不足しています。");p.Check();
- ComPtr<IWICBitmapSource> input=frame;ComPtr<IWICBitmapScaler> scaler;if(dw!=w||dh!=h){winrt::check_hresult(factory->CreateBitmapScaler(&scaler));winrt::check_hresult(scaler->Initialize(frame.Get(),dw,dh,WICBitmapInterpolationModeFant));input=scaler;}
- ComPtr<IWICFormatConverter> convert;winrt::check_hresult(factory->CreateFormatConverter(&convert));winrt::check_hresult(convert->Initialize(input.Get(),GUID_WICPixelFormat32bppPBGRA,WICBitmapDitherTypeNone,nullptr,0,WICBitmapPaletteTypeCustom));Need(uint64_t(dw)*dh*4<=MAXUINT,"展開バッファがデコーダーの対応範囲外です。");Pixels pixels{dw,dh,std::vector<BYTE>(size_t(dw)*dh*4)};winrt::check_hresult(convert->CopyPixels(nullptr,dw*4,UINT(pixels.data.size()),pixels.data.data()));p.Check();return pixels;
+ p.Check();PlainAncestors(path);auto info=image::Inspect(path,[&]{p.Check();});auto ext=path.extension().wstring();
+ if(!Same(ext,L".bin")&&!Same(ext,L".tmp"))Need((info.format==image::Format::Png&&Same(ext,L".png"))||(info.format==image::Format::Jpeg&&(Same(ext,L".jpg")||Same(ext,L".jpeg")))||(info.format==image::Format::WebP&&Same(ext,L".webp")),"画像形式と拡張子が一致しません。");
+ image::Request r;r.path=path;r.width=width;r.height=height;r.budget=budget;r.pixelLimit=0;r.legacyWebPLimits=false;r.alwaysScale=false;r.check=[&]{if(p.cancel)throw image::Error(image::Failure::Cancelled,"画像の読込みを中止しました。");};return image::Load(r).pixels;
 }
 }

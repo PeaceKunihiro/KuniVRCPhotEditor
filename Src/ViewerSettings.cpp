@@ -1,4 +1,4 @@
-﻿#define NOMINMAX
+#define NOMINMAX
 #include "ViewerSettings.h"
 #include <winrt/Windows.Data.Json.h>
 #include <winrt/Windows.Foundation.Collections.h>
@@ -77,6 +77,7 @@ ViewerSettings ParseViewerSettings(const std::string& json) {
     if(settings.diskCacheMiB!=128&&settings.diskCacheMiB!=256&&settings.diskCacheMiB!=512&&settings.diskCacheMiB!=1024&&settings.diskCacheMiB!=2048)throw std::runtime_error("disk capacity");
     settings.diskCacheMinutes=number(L"diskCacheMinutes",settings.diskCacheMinutes,1,1440,1);
     settings.diskCacheVisits=number(L"diskCacheVisits",settings.diskCacheVisits,2,100,1);
+    settings.performanceMode=number(L"performanceMode",0,0,2,1);
     settings.cacheMB = number(L"thumbnailCacheMB", 100, 16, 2048, 1);
     settings.autoBackup=object.GetNamedBoolean(L"autoBackup",true);
     settings.darkTheme=object.GetNamedBoolean(L"darkTheme",false);
@@ -149,6 +150,7 @@ std::string SerializeViewerSettings(const ViewerSettings& settings) {
     object.Insert(L"diskCacheMiB",JsonValue::CreateNumberValue(settings.diskCacheMiB));
     object.Insert(L"diskCacheMinutes",JsonValue::CreateNumberValue(settings.diskCacheMinutes));
     object.Insert(L"diskCacheVisits",JsonValue::CreateNumberValue(settings.diskCacheVisits));
+    object.Insert(L"performanceMode",JsonValue::CreateNumberValue(settings.performanceMode));
     object.Insert(L"thumbnailCacheMB", JsonValue::CreateNumberValue(settings.cacheMB));
     object.Insert(L"autoBackup",JsonValue::CreateBooleanValue(settings.autoBackup));
     object.Insert(L"darkTheme",JsonValue::CreateBooleanValue(settings.darkTheme));

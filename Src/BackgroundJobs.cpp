@@ -1,12 +1,15 @@
-﻿#include "ViewerRuntime.h"
+#include "ImageDecode.h"
+#include "Performance.h"
+#include "ViewerRuntime.h"
 bool CurrentJob(const Job& job) {
+    if(job.cancelled&&job.cancelled->load())return false;
     if(job.kind==-1)return job.applyGeneration==app.backgroundGeneration;
     if (job.kind == 3 || job.kind == 4) return true; // A click requests this exact file even if selection changes.
     return (!job.diskPrefetch||(job.diskGeneration==app.diskGeneration&&(job.manualCache||app.disk.PriorityFolder(fs::path(job.path).parent_path().wstring())))) && job.generation == app.currentGeneration &&
         (job.kind != 1 || job.thumbnailGeneration == app.currentThumbnailGeneration) &&
         ((job.kind != 2 && job.kind != 5) || job.selection == app.currentSelection);
 }
-void Worker(bool thumbnails) {
+void Worker(bool thumbnails,unsigned workerIndex) {
     WorkerLifetime lifetime;
     auto init = RoInitialize(RO_INIT_MULTITHREADED);
     ComPtr<IWICImagingFactory> factory;
@@ -16,9 +19,10 @@ void Worker(bool thumbnails) {
         { std::unique_lock<std::mutex> lock(app.mutex);
           auto next = [&] { auto i=std::find_if(app.jobs.begin(),app.jobs.end(),[&](const Job& j){return j.kind<6&&(j.kind==1)==thumbnails&&!j.diskPrefetch;});
               return i!=app.jobs.end()?i:std::find_if(app.jobs.begin(),app.jobs.end(),[&](const Job& j){return j.kind<6&&(j.kind==1)==thumbnails;}); };
-          app.wake.wait(lock, [&] { return app.stopping || next() != app.jobs.end(); });
+          app.wake.wait(lock, [&] { return app.stopping || ((!thumbnails||workerIndex<perf::Snapshot().limit)&&next()!=app.jobs.end()); });
           if (app.stopping) break; auto i = next(); job = std::move(*i); app.jobs.erase(i); }
         if (!CurrentJob(job)) continue;
+        perf::Context context(job.kind==1?(job.diskPrefetch?perf::Priority::Prefetch:perf::Priority(job.imagePriority)):perf::Priority::Foreground,[&]{if(app.stopping||!CurrentJob(job))throw image::Error(image::Failure::Cancelled,"表示要求は更新されました。");});
         Result result; result.job = job;
         try {
             struct Busy {bool thumbnail;Busy(bool active):thumbnail(active){if(thumbnail){auto n=++app.thumbnailActive;auto peak=app.thumbnailPeak.load();while(peak<n&&!app.thumbnailPeak.compare_exchange_weak(peak,n)){}}}~Busy(){if(thumbnail)--app.thumbnailActive;}} busy(thumbnails);
@@ -31,16 +35,7 @@ void Worker(bool thumbnails) {
                 result.summary = ReadPhotoSummary(job.destination);
             } else if (job.kind == 5) {
                 // Original-resolution preview only; metadata/edit state is left untouched.
-                if(Same(fs::path(job.path).extension().wstring(),L".webp")) {
-                    auto image=ReadWebP(job.path,job.width==1024?1024:UINT_MAX,job.width==1024?1024:UINT_MAX);
-                    result.pixels={image.width,image.height,std::move(image.pixels)};
-                } else {
-                    winrt::check_hresult(factoryHr);
-                    ComPtr<IWICBitmapDecoder> decoder;
-                    winrt::check_hresult(factory->CreateDecoderFromFilename(job.path.c_str(),nullptr,GENERIC_READ,WICDecodeMetadataCacheOnDemand,&decoder));
-                    ComPtr<IWICBitmapFrameDecode> frame;winrt::check_hresult(decoder->GetFrame(0,&frame));
-                    result.pixels=Decode(factory.Get(),frame.Get(),job.width==1024?1024:UINT_MAX,job.width==1024?1024:UINT_MAX);
-                }
+                image::Request r;r.path=job.path;r.width=r.height=job.width==1024?1024:UINT_MAX;r.factory=factory.Get();r.check=[&]{if(app.stopping||!CurrentJob(job))throw image::Error(image::Failure::Cancelled,"表示要求は更新されました。");};result.pixels=image::Load(r).pixels;
                 if(result.job.sourceKey!=ThumbnailCache::Key(job.path))throw std::runtime_error("Source changed; reload before viewing");
             } else if (job.kind == 3) {
                 std::wstring detail;
@@ -72,6 +67,7 @@ void Worker(bool thumbnails) {
                 SourceDigest sourceDigest{};
                 std::unique_ptr<ThumbnailSource> source;
                 if(job.kind==1){
+                    image::Info cachedInfo;cachedInfo.width=cachedInfo.height=256;image::Request cachedRequest;auto cachedAdmission=perf::Acquire(&cachedInfo,cachedRequest);
                     cacheKey=ThumbnailCache::Key(job.path);
                     bool reuse=app.reuseThumbnailNames.load();
                     cached=app.cache.Get(cacheKey,result.pixels,&known,&sourceDigest);
@@ -89,31 +85,14 @@ void Worker(bool thumbnails) {
                         else cached=diskHit=app.disk.GetSource(source->name,source->size,sourceDigest,result.pixels);
                         }catch(...){source.reset();hasDigest=false;cached=false;diskHit=false;}
                     }
+                    if(cached&&cachedAdmission->ram){result.pixels.ram=cachedAdmission->ram;mylist::ShrinkReservation(cachedAdmission->ram,result.pixels.data.size(),false);}
                 }
                 if(app.stopping||!CurrentJob(job))continue;
-                if (!cached && Same(fs::path(job.path).extension().wstring(), L".webp")) {
-                    auto image = ReadWebP(job.path, job.kind==1?256:job.previewImage?1024:1, job.kind==1?256:job.previewImage?1024:1);
-                    result.pixels = { image.width, image.height, std::move(image.pixels) };
-                    if (job.kind == 2) {
-                        result.summary.values[2] = std::to_wstring(image.sourceWidth) + L" × " + std::to_wstring(image.sourceHeight) + L" px";
-                        result.text = L"ファイル名: " + fs::path(job.path).filename().wstring() + L"\r\nフルパス: " + job.path + L"\r\n形式: WebP\r\n画像: " + result.summary.values[2];
-                        if (image.animated) result.text += L"\r\nアニメーション: 合成済み先頭フレームの静止表示";
-                        if (image.exif) result.text += L"\r\nEXIFあり（タグ展開・回転補正は未対応）";
-                        if (image.icc) result.text += L"\r\nICCあり（色プロファイル適用は未対応）";
-                        result.text += L"\r\n" + result.summary.notes + result.summary.xmpDetail;
-                    }
-                } else if (!cached) {
-                winrt::check_hresult(factoryHr);
-                ComPtr<IWICBitmapDecoder> decoder;
-                winrt::check_hresult(factory->CreateDecoderFromFilename(job.path.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &decoder));
-                ComPtr<IWICBitmapFrameDecode> frame; winrt::check_hresult(decoder->GetFrame(0, &frame));
-                if (job.kind == 1) result.pixels = Decode(factory.Get(), frame.Get(), 256, 256);
-                if (job.kind == 2) {
-                    if(job.previewImage)result.pixels=Decode(factory.Get(),frame.Get(),1024,1024);
-                    UINT width = 0, height = 0; winrt::check_hresult(frame->GetSize(&width, &height));
-                    result.summary.values[2] = std::to_wstring(width) + L" × " + std::to_wstring(height) + L" px";
-                    result.text = Info(decoder.Get(), frame.Get(), job.path) + L"\r\n" + result.summary.notes + result.summary.xmpDetail;
-                }
+                if(!cached){
+                    image::Request r;r.path=job.path;r.width=r.height=job.kind==1?256:job.previewImage?1024:1;r.informationOnly=job.kind==2&&!job.previewImage;r.factory=factory.Get();r.check=[&]{if(app.stopping||!CurrentJob(job))throw image::Error(image::Failure::Cancelled,"表示要求は更新されました。");};
+                    if(job.kind==2)r.wicMetadata=[&](IWICBitmapDecoder* decoder,IWICBitmapFrameDecode* frame){UINT width=0,height=0;winrt::check_hresult(frame->GetSize(&width,&height));result.summary.values[2]=std::to_wstring(width)+L" × "+std::to_wstring(height)+L" px";result.text=Info(decoder,frame,job.path)+L"\r\n"+result.summary.notes+result.summary.xmpDetail;};
+                    auto decoded=image::Load(r);result.pixels=std::move(decoded.pixels);
+                    if(job.kind==2&&decoded.source.format==image::Format::WebP){auto& source=decoded.source;result.summary.values[2]=std::to_wstring(source.width)+L" × "+std::to_wstring(source.height)+L" px";result.text=L"ファイル名: "+fs::path(job.path).filename().wstring()+L"\r\nフルパス: "+job.path+L"\r\n形式: WebP\r\n画像: "+result.summary.values[2];if(source.animated)result.text+=L"\r\nアニメーション: 合成済み先頭フレームの静止表示";if(source.exif)result.text+=L"\r\nEXIFあり（タグ展開・回転補正は未対応）";if(source.icc)result.text+=L"\r\nICCあり（色プロファイル適用は未対応）";result.text+=L"\r\n"+result.summary.notes+result.summary.xmpDetail;}
                 }
                 if (job.kind == 1 && CurrentJob(job) && cacheKey == ThumbnailCache::Key(job.path)) {if(job.manualCache){
                     result.cacheMemory=app.cache.PutAvailable(cacheKey,result.pixels,cacheTicket);
@@ -140,6 +119,7 @@ void Worker(bool thumbnails) {
 
 Job ThumbnailJob(int index) {
     Job job{ 1, app.generation, 0, index, app.files[index], L"", app.thumbnailGeneration, app.activeThumbnailWidth };
+    job.cancelled=std::make_shared<std::atomic<bool>>(false);app.thumbnailSignals.push_back({index,job.cancelled});RECT item{},client{};GetClientRect(app.list,&client);ListView_GetItemRect(app.list,index,&item,LVIR_BOUNDS);job.imagePriority=index==app.selected?0:item.bottom>=0&&item.top<=client.bottom?1:2;
     try{job.sourceKey=ThumbnailCache::Key(job.path);}catch(...){}
     return job;
 }

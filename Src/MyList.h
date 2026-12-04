@@ -1,6 +1,7 @@
 ﻿#pragma once
 #include "ThumbnailCache.h"
 #include "SevenZip.h"
+#include <commctrl.h>
 #include <functional>
 #include <memory>
 #include <atomic>
@@ -48,10 +49,11 @@ public:
     void ForgetOperation(const std::wstring&);void ReadyOperation(const std::wstring&);std::vector<std::wstring> PendingOperations();void RetryRecovery(Progress* =nullptr);
     void TestPoint(const std::function<void(const char*)>& f){fault=f;}std::function<void(const char*)> fault;
 };
-struct Reservation {uint64_t bytes=0;~Reservation();};
+struct Reservation {uint64_t bytes=0;bool temporary=true;~Reservation();};
+uint64_t RamRoom();void RetainReservation(const std::shared_ptr<Reservation>&);
 std::shared_ptr<Reservation> ReserveRam(uint64_t,bool essential=true);
 uint64_t AvailableRam();uint64_t ReservedRam();
-void ShrinkReservation(const std::shared_ptr<Reservation>&,uint64_t);
+void ShrinkReservation(const std::shared_ptr<Reservation>&,uint64_t,bool retained=true);
 void UpdateRamBudget(uint64_t,uint64_t,bool);
 Pixels DecodeImage(const std::filesystem::path&,UINT,UINT,uint64_t,Progress&);
 Pixels DecodeImageLocal(const std::filesystem::path&,UINT,UINT,uint64_t,Progress&);
@@ -60,8 +62,14 @@ std::wstring ImageDate(const std::filesystem::path&);
 void ExportZip(Store&,Id,const std::filesystem::path&,const SevenZipOptions&,const std::wstring&,Progress&);
 Id ImportZip(Store&,const std::filesystem::path&,const std::filesystem::path&,const SevenZipOptions&,const std::wstring&,Progress&);
 bool ZipNeedsPassword(const std::filesystem::path&);
-void Show(HWND,const std::vector<std::wstring>& add={},const std::function<void(HWND)>& inspect={});
+void Show(HWND,const std::vector<std::wstring>& add={},const std::function<void(HWND)>& inspect={},bool createSelected=false,bool embeddedTest=false);
+std::vector<List> RegistrationLists();
+void RegisterSelected(HWND,Id,const std::vector<std::wstring>&,const std::function<void(HWND)>& inspect={});
+void ToolbarMenu(HWND);void LayoutEmbedded();
+bool EnsureMemory(HWND,uint64_t,const std::function<bool()>& decision={});
 bool Close();void ShowCacheConfiguration(HWND);std::wstring CacheUsage();
+std::wstring ManagementStatus();int GalleryUiTest();
+bool DrawManagementGrid(NMHDR*,LRESULT&);
 bool EditBulk(HWND,const std::shared_ptr<Store>&,const std::vector<Item>&,const std::function<void(HWND)>& inspect={});
 void RunTests(const std::filesystem::path&,std::ostream&);int UiTest();
 }

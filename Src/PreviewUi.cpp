@@ -1,4 +1,5 @@
 ﻿#include "ViewerRuntime.h"
+void DrawPreviewBitmap(HDC dc,const RECT& rect,const Pixels& pixels,const BYTE* data){if(!pixels.width||!pixels.height||!data)return;double scale=std::min(double(rect.right-rect.left)/pixels.width,double(rect.bottom-rect.top)/pixels.height);int width=int(pixels.width*scale),height=int(pixels.height*scale);BITMAPINFO info{};info.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);info.bmiHeader.biWidth=pixels.width;info.bmiHeader.biHeight=-LONG(pixels.height);info.bmiHeader.biPlanes=1;info.bmiHeader.biBitCount=32;SetStretchBltMode(dc,HALFTONE);StretchDIBits(dc,rect.left+(rect.right-rect.left-width)/2,rect.top+(rect.bottom-rect.top-height)/2,width,height,0,0,pixels.width,pixels.height,data,&info,DIB_RGB_COLORS,SRCCOPY);}
 namespace {
 struct CompositeCache {std::shared_ptr<const Pixels> frame;uint64_t revision=UINT64_MAX;COLORREF background=0;bool live=false;std::vector<BYTE> bytes;};
 CompositeCache composite;
@@ -71,7 +72,7 @@ LRESULT CALLBACK PreviewProc(HWND window, UINT message, WPARAM wparam, LPARAM lp
             }
             BITMAPINFO info{}; info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER); info.bmiHeader.biWidth = p.width; info.bmiHeader.biHeight = -static_cast<LONG>(p.height);
             info.bmiHeader.biPlanes = 1; info.bmiHeader.biBitCount = 32; info.bmiHeader.biCompression = BI_RGB;
-            SetStretchBltMode(dc, HALFTONE); StretchDIBits(dc, (r.right - width) / 2, (r.bottom - height) / 2, width, height, 0, 0, p.width, p.height, pixels->data(), &info, DIB_RGB_COLORS, SRCCOPY);
+            DrawPreviewBitmap(dc,r,p,pixels->data());
             }
         } else { SetTextColor(dc,ThemeForeground());SetBkMode(dc, TRANSPARENT); DrawTextW(dc, OcrTestSource()?OcrTestStatus().c_str():stage3::RecordingOcr()?person_ocr::Status().c_str():app.selected<0?L"画像プレビュー":app.previewFailed?L"画像読込みエラー":L"サムネイル読込み中…", -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE); }
         BitBlt(screen,clip.left,clip.top,cw,ch,dc,clip.left,clip.top,SRCCOPY);SelectObject(dc,old);DeleteObject(buffer);DeleteDC(dc);
