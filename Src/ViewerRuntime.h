@@ -68,6 +68,10 @@ struct Job { int kind = 0; unsigned generation = 0, selection = 0; int index = -
 struct BackdropCopy {fs::path path;bool retained=false;~BackdropCopy(){if(!retained&&!path.empty())DeleteFileW(path.c_str());}};
 struct Result { std::shared_ptr<BackdropCopy> backdropCopy; std::vector<std::wstring> directories; Job job; std::vector<std::wstring> files; Pixels pixels; std::wstring text, error; PhotoSummary summary; EditableMetadata editable; std::wstring editError; std::vector<BackupCandidate> backups; int failures=0; bool progress=false,cacheMemory=false,cacheDisk=false,cacheMdb=false; std::vector<EditableMetadata> metadata; std::vector<MdbRow> mdbRows;MdbRecord mdbRecord;std::vector<MdbRecord> personRecords; };
 struct State {
+    HWND shellPane{},shellToggle{};
+    int shellCategory=0,settingsSections=63,windowWidth=1280,windowHeight=720;
+    bool shellCollapsed=false;
+    std::wstring shellEdge=L"right";
     bool mylistView=false;bool mdbEnabled=false,categoryCommitting=false;int mdbMode=0,mdbCapacityMB=100,categoryMode=0,displayCategoryMode=0;
     IdNameStore idNames;
     std::vector<MdbRecord> personRecords;
@@ -380,3 +384,14 @@ LRESULT CALLBACK AddressEditProc(HWND,UINT,WPARAM,LPARAM,UINT_PTR,DWORD_PTR);
 void RunOptionAction(UINT);
 void ShowViewMenu();
 void ShowCategoryMenu();
+void GuiShellCreate();
+void GuiShellLayout();
+bool GuiShellCommand(WPARAM,LPARAM);
+RECT GuiShellContent();
+RECT GuiShellPanel();
+int GuiShellScroll();
+void GuiShellWheel(int);
+bool GuiShellManaging();
+void GuiShellSelect(int);
+int GuiShellTest();
+bool GuiShellInput(const MSG&);

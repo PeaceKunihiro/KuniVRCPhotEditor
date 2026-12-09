@@ -42,6 +42,13 @@ ViewerSettings ParseViewerSettings(const std::string& json) {
         if (!std::isfinite(n) || n < minimum || n > maximum || std::fmod(n - minimum, step) != 0) throw std::runtime_error("setting number");
         return static_cast<int>(n);
     };
+    settings.shellCategory=number(L"shellCategory",0,0,4,1);
+    settings.settingsSections=number(L"settingsSections",63,0,63,1);
+    settings.shellCollapsed=object.GetNamedBoolean(L"shellCollapsed",false);
+    settings.shellEdge=object.GetNamedString(L"shellEdge",L"right");
+    if(settings.shellEdge!=L"right"&&settings.shellEdge!=L"left"&&settings.shellEdge!=L"bottom")settings.shellEdge=L"right";
+    settings.windowWidth=number(L"windowWidth",1280,960,32000,1);
+    settings.windowHeight=number(L"windowHeight",720,540,32000,1);
     settings.backgroundPath=object.GetNamedString(L"backgroundPath",L"");if(settings.backgroundPath.size()>32767||std::any_of(settings.backgroundPath.begin(),settings.backgroundPath.end(),[](wchar_t c){return c<32;}))throw std::runtime_error("background path");
     if(object.HasKey(L"backgroundCopies")){auto list=object.GetNamedArray(L"backgroundCopies");if(list.Size()>1024)throw std::runtime_error("background history limit");for(auto entry:list){auto item=entry.GetObject();auto path=std::wstring(item.GetNamedString(L"path")),hash=std::wstring(item.GetNamedString(L"fingerprint"));if(path.size()>32767||hash.size()!=32)throw std::runtime_error("background history entry");settings.backgroundCopies.push_back({path,hash});if(item.HasKey(L"darkTheme"))settings.backgroundThemes[path]=item.GetNamedBoolean(L"darkTheme");}}
     settings.fontName=object.GetNamedString(L"fontName",L"");if(settings.fontName.size()>=32||std::any_of(settings.fontName.begin(),settings.fontName.end(),[](wchar_t c){return c<32;}))throw std::runtime_error("font name");settings.fontPt=number(L"fontPt",12,10,24,2);
@@ -128,6 +135,12 @@ std::string SerializeViewerSettings(const ViewerSettings& settings) {
     JsonArray navigation;if(settings.saveHistory)for(auto& path:settings.navigation)navigation.Append(JsonValue::CreateStringValue(path));object.Insert(L"navigation",navigation);object.Insert(L"navigationIndex",JsonValue::CreateNumberValue(settings.saveHistory?settings.navigationIndex:-1));
     object.Insert(L"lastFolder", JsonValue::CreateStringValue(settings.saveHistory ? settings.last : L""));
     object.Insert(L"sideView", JsonValue::CreateStringValue(settings.layout));
+    object.Insert(L"shellCategory",JsonValue::CreateNumberValue(settings.shellCategory));
+    object.Insert(L"shellCollapsed",JsonValue::CreateBooleanValue(settings.shellCollapsed));
+    object.Insert(L"shellEdge",JsonValue::CreateStringValue(settings.shellEdge));
+    object.Insert(L"settingsSections",JsonValue::CreateNumberValue(settings.settingsSections));
+    object.Insert(L"windowWidth",JsonValue::CreateNumberValue(settings.windowWidth));
+    object.Insert(L"windowHeight",JsonValue::CreateNumberValue(settings.windowHeight));
     object.Insert(L"thumbnailWidth", JsonValue::CreateNumberValue(settings.thumbnailWidth));
     object.Insert(L"fontName",JsonValue::CreateStringValue(settings.fontName));object.Insert(L"fontPt",JsonValue::CreateNumberValue(settings.fontPt));
     object.Insert(L"autoThumbnails",JsonValue::CreateBooleanValue(settings.autoThumbnails));

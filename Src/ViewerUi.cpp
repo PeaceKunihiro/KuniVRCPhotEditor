@@ -1,4 +1,4 @@
-﻿#include "ViewerRuntime.h"
+#include "ViewerRuntime.h"
 #include "SelfUpdate.h"
 #include "CacheExchange.h"
 #include "MyList.h"
@@ -82,7 +82,7 @@ std::wstring Text(HWND control) {
     value.resize(wcslen(value.c_str())); return value;
 }
 void Status(const std::wstring& message) {
-    auto management=mylist::ManagementStatus();if(!management.empty()){SetWindowTextW(app.status,management.c_str());return;}
+    auto management=mylist::ManagementStatus();if(!management.empty()){SetWindowTextW(app.status,(management+L" | "+stage3::MonitorStatus()).c_str());return;}
     auto text=app.activityText.empty()?message:std::wstring(1,L"◐◓◑◒"[app.activityFrame%4])+L" "+app.activityText;
     auto monitor=stage3::MonitorStatus();if(!monitor.empty())text+=L" | Stage3: "+monitor;SetWindowTextW(app.status,text.c_str());
 }
@@ -128,7 +128,7 @@ void LoadSettings() {
             std::ifstream input(app.settings,std::ios::binary);if(!input)throw std::runtime_error("read");
             json=std::string((std::istreambuf_iterator<char>(input)),{});
         }
-        auto settings=InitialViewerSettings(json,DetectWindowsDarkTheme);app.fontName=settings.fontName;app.fontPt=settings.fontPt;app.backgroundPath=settings.backgroundPath;app.backgroundCopies=settings.backgroundCopies;app.backgroundThemes=settings.backgroundThemes;
+        auto settings=InitialViewerSettings(json,DetectWindowsDarkTheme);app.shellCategory=settings.shellCategory;app.shellCollapsed=settings.shellCollapsed;app.shellEdge=settings.shellEdge;app.settingsSections=settings.settingsSections;app.windowWidth=settings.windowWidth;app.windowHeight=settings.windowHeight;app.fontName=settings.fontName;app.fontPt=settings.fontPt;app.backgroundPath=settings.backgroundPath;app.backgroundCopies=settings.backgroundCopies;app.backgroundThemes=settings.backgroundThemes;
         app.hideFileNames=settings.hideFileNames;app.updateAttemptUtc=settings.updateAttemptUtc;app.updateSuccessUtc=settings.updateSuccessUtc;app.showBackupImages=settings.showBackupImages;app.navigation=std::move(settings.navigation);app.navigationIndex=settings.navigationIndex;app.idLinks=settings.idLinks;app.sortMode=settings.sortMode;app.mdbEnabled=settings.mdbEnabled;app.mdbMode=settings.mdbMode;app.mdbCapacityMB=settings.mdbCapacityMB;app.categoryMode=settings.categoryMode;app.last = settings.last; app.layout = settings.layout; app.recent = std::move(settings.history);
         app.thumbnailWidth = app.activeThumbnailWidth = settings.thumbnailWidth;
         app.autoBackup=settings.autoBackup;app.backupLimit=settings.backupLimit;app.darkTheme=settings.darkTheme;app.metadataSearch=settings.metadataSearch;
@@ -144,7 +144,7 @@ void LoadSettings() {
 bool SaveSettings(bool notify) {
     if (app.settingsProtected) return false;
     try {
-        ViewerSettings settings;settings.fontName=app.fontName;settings.fontPt=app.fontPt;settings.backgroundPath=app.backgroundPath;settings.backgroundCopies=app.backgroundCopies;settings.backgroundThemes=app.backgroundThemes;settings.hideFileNames=app.hideFileNames;settings.updateAttemptUtc=app.updateAttemptUtc;settings.updateSuccessUtc=app.updateSuccessUtc;settings.showBackupImages=app.showBackupImages;settings.navigation=app.navigation;settings.navigationIndex=app.navigationIndex;settings.idLinks=app.idLinks;settings.sortMode=app.sortMode;settings.mdbEnabled=app.mdbEnabled;settings.mdbMode=app.mdbMode;settings.mdbCapacityMB=app.mdbCapacityMB;settings.categoryMode=app.categoryMode;
+        ViewerSettings settings;settings.shellCategory=app.shellCategory;settings.shellCollapsed=app.shellCollapsed;settings.shellEdge=app.shellEdge;settings.settingsSections=app.settingsSections;settings.windowWidth=app.windowWidth;settings.windowHeight=app.windowHeight;settings.fontName=app.fontName;settings.fontPt=app.fontPt;settings.backgroundPath=app.backgroundPath;settings.backgroundCopies=app.backgroundCopies;settings.backgroundThemes=app.backgroundThemes;settings.hideFileNames=app.hideFileNames;settings.updateAttemptUtc=app.updateAttemptUtc;settings.updateSuccessUtc=app.updateSuccessUtc;settings.showBackupImages=app.showBackupImages;settings.navigation=app.navigation;settings.navigationIndex=app.navigationIndex;settings.idLinks=app.idLinks;settings.sortMode=app.sortMode;settings.mdbEnabled=app.mdbEnabled;settings.mdbMode=app.mdbMode;settings.mdbCapacityMB=app.mdbCapacityMB;settings.categoryMode=app.categoryMode;
         settings.autoThumbnails=app.autoThumbnails;settings.sideWidth=app.sideWidth;settings.sideHeight=app.sideHeight;
         settings.performanceMode=app.performanceMode;
         settings.thumbnailWidth = std::clamp((( (app.autoThumbnails?app.manualThumbnailWidth:app.thumbnailWidth)+16)/32)*32,ThumbnailMin,ThumbnailMax); settings.observationAuto=app.observationAuto;settings.observationAutoFrequency=app.observationAutoFrequency;settings.observationColors=app.observationColors;settings.observationWrap=app.observationWrap;settings.observationMB=app.observationMB;settings.memoryCache=app.memoryCache; settings.cacheMB = app.cacheMB; settings.saveHistory = app.saveHistory;
@@ -421,9 +421,9 @@ void Results() {
             if(!SidePreviewEnabled()||!CurrentJob(job)||job.index!=app.selected||job.sourceKey!=app.previewSourceKey)continue;
             try{if(job.sourceKey!=ThumbnailCache::Key(job.path))result.error=L"ファイルが変更されました。ロードで再読込みしてください。";}catch(...){result.error=L"ファイルを確認できません。ロードで再読込みしてください。";}
             if(result.error.empty()&&!result.pixels.data.empty()){
-                app.previewPixels=std::move(result.pixels);perf::Retain(app.previewPixels);app.previewOriginal=true;app.previewDedicated=true;
+                app.previewPixels=std::move(result.pixels);perf::Retain(app.previewPixels);app.previewOriginal=job.width!=1024;app.previewOriginalRequested=job.width!=1024;app.previewDedicated=true;
                 ++app.previewRevision;InvalidateRect(app.preview,nullptr,FALSE);
-                Counts(L"元画像の読込み完了");
+                ScheduleOriginalPreview();Counts(job.width==1024?L"プレビュー読込み完了":L"元画像の読込み完了");
             }else Counts(L"元画像を読み込めません。プレビュー表示を継続します: "+result.error);
             continue;
         }
@@ -565,92 +565,7 @@ bool DrawRecording(DRAWITEMSTRUCT* draw){if(draw->CtlID!=RecordToggle&&draw->Ctl
     RestoreDC(draw->hDC,saved);return true;
 }
 }
-void Layout() {
-    UiRepaintBatch paintBatch(app.window);
-
-    RECT r{}; GetClientRect(app.window, &r); int width = r.right, height = r.bottom;
-    // Move the toolbar as one batch and discard copied pixels from old positions.
-    // Sequential MoveWindow(..., TRUE) can repaint while siblings still overlap.
-    struct ToolbarPosition { HWND window; int x, y, width, height; };
-    const int gap=8,margin=8,buttonH=UiControlHeight(),row=buttonH+gap;
-    bool icons=app.fontPt>=18;
-    auto buttonWidth=[&](int id,int minimum){return icons&&(id==Browse||id==Bookmarks||id==Options||id==Help||id==SortMenu)?buttonH:std::max(minimum,UiTextWidth(Text(AppControl(id)))+20);};
-    std::vector<ToolbarPosition> toolbar;
-    auto put=[&](HWND h,int x,int y,int w,int height){toolbar.push_back({h,x,y,std::max(1,w),height});};
-    int arrow=std::max(28,buttonH),folderW=buttonWidth(Browse,80),reloadW=arrow;
-    int x=margin,y=margin;
-    put(AppControl(HistoryBack),x,y,arrow,buttonH);x+=arrow+gap;
-    put(AppControl(HistoryForward),x,y,arrow,buttonH);x+=arrow+gap;
-    int pathW=std::max(40,width-margin-x-folderW-reloadW-2*gap);
-    put(app.path,x,y,pathW,buttonH);x+=pathW+gap;
-    put(AppControl(OpenPath),x,y,reloadW,buttonH);x+=reloadW+gap;
-    put(AppControl(Browse),x,y,folderW,buttonH);
-    ShowWindow(app.history,SW_HIDE);ShowWindow(AppControl(ResetView),SW_HIDE);
-    ShowWindow(app.placement,SW_HIDE);
-    y+=row;
-    int searchW=std::max(64,UiTextWidth(Text(app.searchButton))+20);
-    int modeW=std::max(110,UiTextWidth(L"メタデータ検索")+20);
-    int recordW=std::max(112,UiTextWidth(L"停止処理中…")+20);
-    int indicatorW=std::max(72,UiTextWidth(L"記録停止中")+12);
-    int searchWidth=width-2*margin-searchW-modeW-recordW-indicatorW-4*gap;
-    bool stacked=searchWidth<UiScale(120);
-    if(stacked)searchWidth=width-2*margin-searchW-modeW-2*gap;
-    x=margin;put(app.searchEdit,x,y,searchWidth,buttonH);x+=searchWidth+gap;
-    SetWindowTextW(AppControl(SearchMode),app.metadataSearch?L"メタデータ検索":L"ファイル名検索");
-    put(AppControl(SearchMode),x,y,modeW,buttonH);x+=modeW+gap;
-    put(app.searchButton,x,y,searchW,buttonH);x+=searchW+gap;
-    if(stacked){y+=row;x=margin;}
-    put(AppControl(RecordToggle),x,y,recordW,buttonH);x+=recordW+gap;
-    put(AppControl(RecordIndicator),x,y,indicatorW,buttonH);
-    y+=row;x=margin;
-    const wchar_t* categories[]{L"分類：なし",L"タグ別",L"人物別",L"",L"ワールド別",L"グループ別",L"撮影者別"};
-    SetWindowTextW(AppControl(CategoryMenu),categories[std::clamp(app.displayCategoryMode,0,6)]);
-    const wchar_t* orders[]{L"名前 昇順 ▼",L"名前 降順 ▼",L"作成日 昇順 ▼",L"作成日 降順 ▼"};
-    SetWindowTextW(AppControl(SortMenu),app.displayCategoryMode?L"通常の順序 ▼":orders[std::clamp(app.sortMode,0,3)]);
-    bool compact=width<UiScale(1000);
-    ShowWindow(AppControl(ViewMenu),compact?SW_HIDE:SW_SHOW);
-    ShowWindow(AppControl(Options),compact?SW_HIDE:SW_SHOW);
-    for(int id:{Bookmarks,CategoryMenu,ViewMenu,Options,SortMenu,MyListsMenu,Help}){
-        if(compact&&(id==ViewMenu||id==Options))continue;
-        auto h=AppControl(id);
-        SendMessageW(h,BM_SETSTYLE,BS_PUSHBUTTON,FALSE);
-        int w=std::max(80,UiTextWidth(Text(h))+24);
-        if(x+w>width-margin&&x>margin){x=margin;y+=row;}
-        put(h,x,y,w,buttonH);x+=w+gap;
-    }
-    SendMessageW(AppControl(Browse),BM_SETSTYLE,icons?BS_OWNERDRAW:BS_PUSHBUTTON,FALSE);
-    int listTop=y+row, statusH=std::max(24,UiLineHeight()+4);
-    auto positions = BeginDeferWindowPos(int(toolbar.size()));
-    for (const auto& control : toolbar) {
-        if (!positions) break;
-        positions = DeferWindowPos(positions, control.window, nullptr, control.x, control.y, control.width, control.height,
-            SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS);
-    }
-    if (!positions || !EndDeferWindowPos(positions)) {
-        for (const auto& control : toolbar) SetWindowPos(control.window, nullptr, control.x, control.y, control.width, control.height,
-            SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS);
-    }
-    RECT list{ 8, listTop, width - 8, height - statusH - 12 }, side = list;
-    bool noSide=app.layout==L"none";
-    ShowWindow(app.side,noSide?SW_HIDE:SW_SHOW);
-    if (noSide) {}
-    else if (app.layout == L"bottom") { int split = std::max(listTop+(app.categoryMode==2?164:app.categoryMode?112:80),height-statusH-12-std::clamp(app.sideHeight,120,std::max(120,height-listTop-116))); list.bottom = split - 4; side.top = split + 4; }
-    else {
-        int sideWidth = std::clamp(app.sideWidth,280,std::max(280,width-176));
-        if (app.layout == L"left") { side.right = 8 + sideWidth; list.left = side.right + 8; }
-        else { side.left = width - 8 - sideWidth; list.right = side.left - 8; }
-    }
-    app.splitter=noSide?RECT{}:app.layout==L"bottom"?RECT{8,list.bottom,width-8,side.top}:app.layout==L"left"?RECT{side.right,listTop,list.left,height-statusH-12}:RECT{list.right,listTop,side.left,height-statusH-12};
-    LayoutCategoryBar(list);
-    MoveWindow(app.list, list.left, list.top, std::max(1L, list.right - list.left), std::max(1L, list.bottom - list.top), TRUE);
-    MoveWindow(app.side,side.left,side.top,std::max(1L,side.right-side.left),std::max(1L,side.bottom-side.top),FALSE);
-    ShowWindow(app.side,noSide?SW_HIDE:SW_SHOW);LayoutSideView();
-    MoveWindow(app.status, 8, height - statusH - 4, width - 16, statusH, TRUE);
-    if(app.autoThumbnails){int available=std::max(64L,list.right-list.left-GetSystemMetrics(SM_CXVSCROLL)-4);int gap=app.hideFileNames?2:8;int span=256+gap;int columns=std::max(1,(available+span-1)/span);int desired=std::clamp(available/columns-gap,64,256);if(desired!=app.thumbnailWidth){app.thumbnailWidth=desired;SetTimer(app.window,ZoomTimer,150,nullptr);}}
-    ArrangeImages();
-    SyncBackdrop();mylist::LayoutEmbedded();
-    // UiRepaintBatch submits one final repaint after every child is in place.
-}
+void Layout() { GuiShellLayout(); }
 void LayoutSimple() {
     if (!app.simple) return;
     if(app.side&&!app.sideLayout){LayoutSideView();return;}
@@ -699,7 +614,7 @@ LRESULT CALLBACK SimpleProc(HWND window, UINT message, WPARAM wparam, LPARAM lpa
             app.simpleWheel += GET_WHEEL_DELTA_WPARAM(wparam);
             while (abs(app.simpleWheel) >= WHEEL_DELTA) { int direction = app.simpleWheel > 0 ? -1 : 1; position += direction * 60; app.simpleWheel += direction * WHEEL_DELTA; }
         } else {
-            switch (LOWORD(wparam)) {
+             switch (LOWORD(wparam)) {
             case SB_LINEUP: position -= 24; break; case SB_LINEDOWN: position += 24; break;
             case SB_PAGEUP: position -= area.bottom; break; case SB_PAGEDOWN: position += area.bottom; break;
             case SB_TOP: position = 0; break; case SB_BOTTOM: position = app.simpleContentHeight; break;
@@ -856,7 +771,7 @@ HMENU BuildBookmarkMenu() {
 }
 void BookmarkMenu() {
     auto menu = BuildBookmarkMenu();
-    RECT rect{}; GetWindowRect(AppControl( Bookmarks), &rect);
+    RECT rect{}; GetWindowRect(app.shellPane?GetDlgItem(app.shellPane,7032):AppControl(Bookmarks), &rect);
     auto action = TrackUiMenu(menu, TPM_RETURNCMD | TPM_LEFTALIGN, rect.left, rect.bottom, app.window, nullptr); DestroyMenu(menu);
     if (action == 1) AddBookmark(Text(app.path));
     else if(action==2)SetBookmarkCache(!app.bookmarkCache);
@@ -926,7 +841,7 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lpa
         app.editStatus=Control(L"STATIC",L"PNG/JPEG/WebPの上書き・別名コピー保存に対応。",SS_LEFT,0);
         app.editorUi.Create(app.side);CreateOcrUi();app.sideBuilding=false;UpdateEditorControls();
         app.status = Control(L"STATIC", L"フォルダーを選択してください。", SS_LEFT, 0);
-        InstallBackdropControls();SetAppFont(app.fontName,app.fontPt,false);RefreshHistory(); ApplyTheme(); Layout(); perf::Configure(app.performanceMode);perf::SetUiPump([]{MSG m{};while(PeekMessageW(&m,app.window,WM_RESULTS,WM_RESULTS,PM_REMOVE))DispatchMessageW(&m);});app.activeWorkers=2;app.searchWorker=std::thread(SearchWorker);app.worker=std::thread(Worker,false,0u);perf::EnsureWorkers();
+        GuiShellCreate();InstallBackdropControls();SetAppFont(app.fontName,app.fontPt,false);RefreshHistory(); ApplyTheme(); Layout(); perf::Configure(app.performanceMode);perf::SetUiPump([]{MSG m{};while(PeekMessageW(&m,app.window,WM_RESULTS,WM_RESULTS,PM_REMOVE))DispatchMessageW(&m);});app.activeWorkers=2;app.searchWorker=std::thread(SearchWorker);app.worker=std::thread(Worker,false,0u);perf::EnsureWorkers();
         if(!app.backgroundPath.empty())RequestBackdrop(app.backgroundPath);
         if (!app.settingsError.empty()) MessageBoxW(window, app.settingsError.c_str(), L"設定読込みエラー", MB_OK | MB_ICONWARNING);
         if (!app.last.empty()) { SetWindowTextW(app.path, app.last.c_str()); OpenFolder(app.last,false,L"",false); }
@@ -945,8 +860,8 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lpa
     case WM_MOUSEMOVE: if(app.draggingSplitter){RECT r{};GetClientRect(window,&r);if(app.layout==L"bottom")app.sideHeight=std::clamp(int(r.bottom-std::max(24,UiLineHeight()+4)-12-GET_Y_LPARAM(lparam)),120,10000);else app.sideWidth=std::clamp(app.layout==L"left"?GET_X_LPARAM(lparam)-8:int(r.right-8-GET_X_LPARAM(lparam)),280,std::max(280,int(r.right)-176));Layout();return 0;}break;
     case WM_LBUTTONUP: if(app.draggingSplitter){app.draggingSplitter=false;ReleaseCapture();SaveSettings();return 0;}break;
     case WM_CAPTURECHANGED: if(app.draggingSplitter){app.draggingSplitter=false;SaveSettings();}break;
-    case WM_GETMINMAXINFO: reinterpret_cast<MINMAXINFO*>(lparam)->ptMinTrackSize={760,std::max(520,4*(UiControlHeight()+8)+180)};return 0;
-    case WM_SIZE: if (wparam != SIZE_MINIMIZED) Layout(); return 0;
+    case WM_GETMINMAXINFO: reinterpret_cast<MINMAXINFO*>(lparam)->ptMinTrackSize={960,540};return 0;
+    case WM_SIZE: if (wparam != SIZE_MINIMIZED) {if(wparam!=SIZE_MAXIMIZED){RECT wr{};GetWindowRect(window,&wr);app.windowWidth=std::max(960L,wr.right-wr.left);app.windowHeight=std::max(540L,wr.bottom-wr.top);}Layout();} return 0;
     case WM_TIMER:
         if(wparam==RecordTimer){PollImageExport();ObservationTick();RefreshMdbApplyUi();MdbTick();ScheduleBookmarkPrefetch();PollUpdateChecker();stage3::AutoTick();UpdateRecordingControls(true);RefreshOcrUi();RefreshPreview();if(!app.previewOriginalRequested)ScheduleOriginalPreview();return 0;}
         if(wparam==ActivityTimer){++app.activityFrame;Status(L"");return 0;}
@@ -957,7 +872,7 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lpa
         if(OcrCommand(LOWORD(wparam),HIWORD(wparam)))return 0;
         if(app.closing)return 0;
         FlushSelectionUpdate();
-        switch (LOWORD(wparam)) {
+        if(GuiShellCommand(wparam,lparam))return 0; switch (LOWORD(wparam)) {
         case 1200:
             {auto edit=app.editing?app.editorUi.Read():MetadataEdit{};auto error=edit.Validate();
             if(app.editing&&!app.saving&&error.empty())SetWindowTextW(app.editStatus,edit.Changed()?L"変更あり（保存まで画像は変更されません）。":L"編集中（変更なし）。");
@@ -977,7 +892,7 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lpa
         case ViewMenu: ShowViewMenu();break;
         case CategoryMenu: ShowCategoryMenu();break;
         case MyListsMenu: mylist::ToolbarMenu(window);break;
-        case SortMenu: {auto menu=CreatePopupMenu();const wchar_t* labels[]{L"ファイル名 昇順",L"ファイル名 降順",L"作成日 昇順",L"作成日 降順"};for(int i=0;i<4;++i)AppendMenuW(menu,MF_STRING|(!app.categoryMode&&i==app.sortMode?MF_CHECKED:0),i+1,labels[i]);if(app.categoryMode)AppendMenuW(menu,MF_STRING|MF_GRAYED,0,L"選択すると通常一覧へ切替");RECT r{};GetWindowRect(AppControl(SortMenu),&r);auto action=TrackUiMenu(menu,TPM_RETURNCMD,r.left,r.bottom,window,nullptr);DestroyMenu(menu);if(action>=1&&action<=4)RequestSort(action-1);Layout();break;}
+        case SortMenu: {auto menu=CreatePopupMenu();const wchar_t* labels[]{L"ファイル名 昇順",L"ファイル名 降順",L"作成日 昇順",L"作成日 降順"};for(int i=0;i<4;++i)AppendMenuW(menu,MF_STRING|(!app.categoryMode&&i==app.sortMode?MF_CHECKED:0),i+1,labels[i]);if(app.categoryMode)AppendMenuW(menu,MF_STRING|MF_GRAYED,0,L"選択すると通常一覧へ切替");RECT r{};GetWindowRect(app.shellPane?GetDlgItem(app.shellPane,7103):AppControl(SortMenu),&r);auto action=TrackUiMenu(menu,TPM_RETURNCMD,r.left,r.bottom,window,nullptr);DestroyMenu(menu);if(action>=1&&action<=4)RequestSort(action-1);Layout();break;}
         case Help: {
             auto menu=CreatePopupMenu();
             bool compact=!IsWindowVisible(AppControl(Options));
@@ -1102,3 +1017,5 @@ INT_PTR CALLBACK QuickHelpDialog(HWND h,UINT m,WPARAM wp,LPARAM lp){
 }
 }
 void ShowQuickHelp(const std::function<void(HWND)>& inspect){struct Template{DLGTEMPLATE dialog;WORD menu,cls,title;} t{{WS_POPUP|WS_CAPTION|WS_SYSMENU|WS_THICKFRAME|DS_MODALFRAME|DS_CENTER,0,0,0,0,360,300},0,0,0};DialogBoxIndirectParamW(GetModuleHandleW(nullptr),&t.dialog,app.window,QuickHelpDialog,inspect?reinterpret_cast<LPARAM>(&inspect):0);}
+
+#include "GuiShell.inl"

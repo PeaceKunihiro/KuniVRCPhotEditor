@@ -34,7 +34,7 @@ int ImageHeight(int width){
     return p.width&&p.height?int(std::clamp(double(width)*p.height/p.width,1.0,double(INT_MAX/4))):std::max(60,width*9/16);
 }
 }
-HWND AppControl(int id){auto h=GetDlgItem(app.window,id);return h?h:GetDlgItem(app.side,id);}
+HWND AppControl(int id){auto h=GetDlgItem(app.window,id);if(!h)h=GetDlgItem(app.shellPane,id);return h?h:GetDlgItem(app.side,id);}
 HWND SideHit(POINT point){MapWindowPoints(app.window,app.side,&point,1);return ChildWindowFromPointEx(app.side,point,CWP_SKIPINVISIBLE);}
 void CreateSideView(){
     WNDCLASSW wc{};wc.hInstance=GetModuleHandleW(nullptr);wc.lpszClassName=L"KuniSideView";wc.lpfnWndProc=SideProc;wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);RegisterClassW(&wc);
@@ -54,7 +54,7 @@ void EnsureSideVisible(HWND h){
     if(!h||!app.side||Observing()||!IsChild(app.side,h))return;RECT child{},view{};GetWindowRect(h,&child);GetWindowRect(app.side,&view);
     int delta=child.top<view.top?child.top-view.top:child.bottom>view.bottom?std::min(child.top-view.top,child.bottom-view.bottom):0;if(delta)ScrollSide(app.sideScroll+delta);
 }
-bool SidePreviewEnabled(){return app.layout!=L"none"&&app.metadataTabs&&TabCtrl_GetCurSel(app.metadataTabs)<2;}
+bool SidePreviewEnabled(){return app.layout!=L"none"&&!app.shellCollapsed&&app.shellCategory==4&&app.metadataTabs&&TabCtrl_GetCurSel(app.metadataTabs)<2;}
 void LayoutSideView(){
     if(!app.side||!app.preview||!app.metadataTabs||!app.simple||!app.details||app.sideLayout)return;
     UiRepaintBatch paintBatch(app.side);app.sideLayout=true;

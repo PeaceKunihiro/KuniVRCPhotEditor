@@ -66,6 +66,8 @@ void Show(HWND,const std::vector<std::wstring>& add={},const std::function<void(
 std::vector<List> RegistrationLists();
 void RegisterSelected(HWND,Id,const std::vector<std::wstring>&,const std::function<void(HWND)>& inspect={});
 void ToolbarMenu(HWND);void LayoutEmbedded();
+void ViewList(Id);
+void EndEditing();
 bool EnsureMemory(HWND,uint64_t,const std::function<bool()>& decision={});
 bool Close();void ShowCacheConfiguration(HWND);std::wstring CacheUsage();
 std::wstring ManagementStatus();int GalleryUiTest();

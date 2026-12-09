@@ -39,6 +39,9 @@ struct ViewerSettings {
     std::vector<std::pair<std::wstring,std::wstring>> backgroundCopies;
     std::map<std::wstring,bool> backgroundThemes;
     int performanceMode=0;
+    int shellCategory=0,settingsSections=63,windowWidth=1280,windowHeight=720;
+    bool shellCollapsed=false;
+    std::wstring shellEdge=L"right";
 };
 std::wstring NormalizeFolderAddress(const std::wstring& path);
 bool SameFolderAddress(const std::wstring& a, const std::wstring& b);
