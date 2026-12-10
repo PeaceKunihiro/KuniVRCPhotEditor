@@ -1,4 +1,4 @@
-﻿#include "ViewerRuntime.h"
+#include "ViewerRuntime.h"
 #include "MdbStore.h"
 #include "V048Features.h"
 #include <winsqlite/winsqlite3.h>
@@ -48,7 +48,27 @@ struct MetadataDb::Impl {
     struct Task{std::wstring path;bool cachedOnly=false;uint64_t epoch=0;std::shared_ptr<const std::vector<std::wstring>> present;uint64_t scan=0,retryAt=0;};
     std::mutex control,io;std::condition_variable wake,idle;std::vector<std::thread> workers;
     std::deque<Task> tasks;std::set<std::wstring> queued;std::vector<fs::path> eraseRoots;
-    MdbConfig cfg;fs::path root,openedRoot;uint64_t epoch=0;std::atomic<bool> stopping{false};bool pending=false,displayBusy=false;size_t active=0;uint64_t cachedScan=0;
+    struct Build{MdbBuildResult result;std::vector<std::wstring> files;uint64_t epoch=0;};
+    std::deque<std::shared_ptr<Build>> builds;std::vector<MdbBuildResult> completedBuilds;std::thread builder;bool buildActive=false;
+    std::array<std::timed_mutex,64> readGates;
+    void CancelBuilds(){for(auto& b:builds){b->result.cancelled=true;completedBuilds.push_back(b->result);}builds.clear();}
+    void BuildWork(MetadataDb* api){
+        auto init=RoInitialize(RO_INIT_MULTITHREADED);SetThreadPriority(GetCurrentThread(),THREAD_PRIORITY_BELOW_NORMAL);
+        for(;;){std::shared_ptr<Build> b;std::wstring path;{
+            std::unique_lock<std::mutex> l(control);wake.wait(l,[&]{return stopping||(!builds.empty()&&cfg.enabled&&!displayBusy&&!foregroundReaders);});if(stopping)break;
+            b=builds.front();if(b->result.done==b->result.total){completedBuilds.push_back(b->result);builds.pop_front();idle.notify_all();continue;}
+            path=b->files[b->result.done];buildActive=true;
+        }
+        bool saved=false,failed=false,paused=false;
+        try{if(!BackupName(path)){auto row=api->ReadInternal(path,-1,false,b->epoch,UINT64_MAX,true,&saved,[&]{return !stopping&&!displayBusy&&!foregroundReaders;});failed=row.failed;}}
+        catch(const MdbReadCancelled&){paused=true;}catch(...){failed=true;}
+        {std::lock_guard<std::mutex> l(control);buildActive=false;
+            if(!builds.empty()&&builds.front()==b&&b->epoch==epoch){if(!paused){++b->result.done;if(failed)++b->result.failed;else if(saved)++b->result.saved;else ++b->result.skipped;}
+                if(b->result.done==b->result.total){completedBuilds.push_back(b->result);builds.pop_front();}}
+            wake.notify_all();idle.notify_all();}
+        }if(SUCCEEDED(init))RoUninitialize();
+    }
+    MdbConfig cfg;fs::path root,openedRoot;uint64_t epoch=0;std::atomic<bool> stopping{false};bool pending=false;std::atomic<bool> displayBusy{false};std::atomic<unsigned> foregroundReaders{0};size_t active=0;uint64_t cachedScan=0;
     std::function<MdbRecord(const std::wstring&)> reader;std::function<int(const std::wstring&)> priority;
     std::map<std::wstring,std::pair<int64_t,int>> touches;
     MdbStatus status;sqlite3* db=nullptr;HANDLE owner=INVALID_HANDLE_VALUE;int64_t tick=0;uint64_t applied=UINT64_MAX;
@@ -90,7 +110,7 @@ struct MetadataDb::Impl {
         std::lock_guard<std::mutex> l(control);status.entries=entries;status.bytes=bytes;}
     void FlushTouches(){if(!db||touches.empty())return;Sql(db,"BEGIN IMMEDIATE");try{Statement s(db,"UPDATE photos SET used=?,priority=CASE WHEN ?<0 THEN priority ELSE ? END WHERE path=?");for(auto& item:touches){sqlite3_reset(s.p);sqlite3_clear_bindings(s.p);s.Number(1,item.second.first);s.Number(2,item.second.second);s.Number(3,item.second.second);s.Text(4,item.first);s.Step();}Sql(db,"COMMIT");touches.clear();}catch(...){sqlite3_exec(db,"ROLLBACK",nullptr,nullptr,nullptr);throw;}}
     bool Trim(const MdbConfig& c,uint64_t extra,bool incomingPriority){
-        FlushTouches();
+        if(sqlite3_get_autocommit(db))FlushTouches();
         if(!c.Limit())return true;uint64_t available=c.Limit()/4;
         while(uint64_t(Scalar(db,"SELECT COALESCE(SUM(bytes),0) FROM photos"))+extra>available){Statement old(db,"SELECT path,priority FROM photos ORDER BY priority,used,path LIMIT 1");if(old.Step()!=SQLITE_ROW||(!incomingPriority&&old.Number(1)>0))return false;auto path=old.Text(0);Statement remove(db,"DELETE FROM photos WHERE path=?");remove.Text(1,path);remove.Step();}
         return true;
@@ -99,7 +119,7 @@ struct MetadataDb::Impl {
     void Work(MetadataDb* api){
         auto init=RoInitialize(RO_INIT_MULTITHREADED);
         for(;;){Task task;bool config=false,retry=false;{std::unique_lock<std::mutex> l(control);
-            wake.wait(l,[&]{return stopping||pending||(!displayBusy&&!tasks.empty());});if(stopping)break;
+            wake.wait(l,[&]{return stopping||pending||(!displayBusy&&!foregroundReaders&&!tasks.empty());});if(stopping)break;
             config=pending;pending=false;
             if(!config){auto now=GetTickCount64();auto next=std::find_if(tasks.begin(),tasks.end(),[&](auto& t){return t.retryAt<=now;});
                 if(next==tasks.end()){wake.wait_for(l,std::chrono::milliseconds(50),[&]{return stopping||pending||displayBusy;});continue;}
@@ -114,13 +134,13 @@ struct MetadataDb::Impl {
                         int cached=(automatic&&test)?test(task.path):0;
                         if(cached==-1)retry=true;
                         else if(cached< -1)throw std::runtime_error("Disk cache priority unavailable");
-                        else if(!task.cachedOnly||cached>0)api->ReadInternal(task.path,cached>0?1:0,false,task.epoch,task.cachedOnly?task.scan:UINT64_MAX);
+                        else if(!task.cachedOnly||cached>0)api->ReadInternal(task.path,cached>0?1:0,false,task.epoch,task.cachedOnly?task.scan:UINT64_MAX,false,nullptr,[&]{return !stopping&&!displayBusy&&!foregroundReaders;});
                         else {std::lock_guard<std::mutex> l(io);MdbConfig c;uint64_t t;if(Sync(c,t)&&t==task.epoch){
                             bool current;{std::lock_guard<std::mutex> g(control);current=task.scan==cachedScan;}
                             if(current){Statement s(db,"UPDATE photos SET priority=0 WHERE path=? AND priority<>0");s.Text(1,PathKey(task.path));s.Step();auto touched=touches.find(PathKey(task.path));if(touched!=touches.end())touched->second.second=0;}
                         }}}
 }}}
-            catch(...){std::lock_guard<std::mutex> l(control);if(!status.deletionFailed)status.error=L"MDBの読込み・収集・保存に失敗しました。元画像の閲覧と直接検索は継続できます。";}
+            catch(const MdbReadCancelled&){retry=true;}catch(...){std::lock_guard<std::mutex> l(control);if(!status.deletionFailed)status.error=L"MDBの読込み・収集・保存に失敗しました。元画像の閲覧と直接検索は継続できます。";}
             {std::lock_guard<std::mutex> l(control);bool current=task.epoch==epoch&&cfg.enabled&&(!task.cachedOnly||task.scan==cachedScan);
                 if(retry&&current&&!stopping){task.retryAt=GetTickCount64()+50;tasks.push_back(std::move(task));wake.notify_all();}
                 else if(!config&&!task.present)queued.erase(QueueKey(task));--active;idle.notify_all();}
@@ -131,47 +151,62 @@ MetadataDb::MetadataDb():impl(std::make_unique<Impl>()){}MetadataDb::~MetadataDb
 void MetadataDb::Configure(const fs::path& path,MdbConfig cfg,std::function<MdbRecord(const std::wstring&)> reader,std::function<int(const std::wstring&)> priority,bool purge){
     if(cfg.mode<0||cfg.mode>2||cfg.capacityMB<100||cfg.capacityMB>4000)throw std::runtime_error("Invalid MDB configuration");
     std::lock_guard<std::mutex> l(impl->control);if(purge&&impl->cfg.enabled&&!cfg.enabled&&std::find(impl->eraseRoots.begin(),impl->eraseRoots.end(),impl->root)==impl->eraseRoots.end())impl->eraseRoots.push_back(impl->root);
-    impl->cfg=cfg;impl->root=path;impl->reader=std::move(reader);impl->priority=std::move(priority);++impl->epoch;impl->tasks.clear();impl->queued.clear();impl->pending=true;impl->status.error.clear();
-    if(impl->workers.empty()&&(cfg.enabled||!impl->eraseRoots.empty())){impl->stopping=false;for(int n=0;n<2;++n)impl->workers.emplace_back([this]{impl->Work(this);});}if(impl->workers.empty())impl->pending=false;impl->wake.notify_all();
+    impl->CancelBuilds();impl->cfg=cfg;impl->root=path;impl->reader=std::move(reader);impl->priority=std::move(priority);++impl->epoch;impl->tasks.clear();impl->queued.clear();impl->pending=true;impl->status.error.clear();
+    if(impl->workers.empty()&&(cfg.enabled||!impl->eraseRoots.empty())){impl->stopping=false;for(int n=0;n<2;++n)impl->workers.emplace_back([this]{impl->Work(this);});}if(impl->workers.empty())impl->pending=false;if(cfg.enabled&&!impl->builder.joinable())impl->builder=std::thread([this]{impl->BuildWork(this);});impl->wake.notify_all();
 }
-MdbRecord MetadataDb::Read(const std::wstring& path,int priority,bool includeText,bool requirePeople){return ReadInternal(path,priority,includeText,UINT64_MAX,UINT64_MAX,requirePeople);}
-MdbRecord MetadataDb::ReadInternal(const std::wstring& path,int priority,bool includeText,uint64_t expectedEpoch,uint64_t expectedScan,bool requirePeople,bool* stored){
+MdbRecord MetadataDb::Read(const std::wstring& path,int priority,bool includeText,bool requirePeople,const std::function<bool()>& active){
+    struct Lease{Impl* p;Lease(Impl* p):p(p){++p->foregroundReaders;p->wake.notify_all();}~Lease(){--p->foregroundReaders;p->wake.notify_all();}} lease(impl.get());
+    return ReadInternal(path,priority,includeText,UINT64_MAX,UINT64_MAX,requirePeople,nullptr,active);
+}
+MdbRecord MetadataDb::ReadInternal(const std::wstring& path,int priority,bool includeText,uint64_t expectedEpoch,uint64_t expectedScan,bool requirePeople,bool* stored,const std::function<bool()>& active){
     if(stored)*stored=false;
+    auto check=[&]{if(impl->stopping||(active&&!active()))throw MdbReadCancelled();};check();
+    auto keyGate=std::hash<std::wstring>{}(PathKey(path))%impl->readGates.size();std::unique_lock<std::timed_mutex> gate(impl->readGates[keyGate],std::defer_lock);
+    while(!gate.try_lock_for(std::chrono::milliseconds(10)))check();check();
     MdbConfig cfg;uint64_t epoch=0;std::function<MdbRecord(const std::wstring&)> reader;std::function<int(const std::wstring&)> test;{std::lock_guard<std::mutex> l(impl->control);if((expectedEpoch!=UINT64_MAX&&expectedEpoch!=impl->epoch)||(expectedScan!=UINT64_MAX&&expectedScan!=impl->cachedScan))return {};
         cfg=impl->cfg;epoch=impl->epoch;reader=impl->reader;test=impl->priority;}
     auto revision=MdbRevision(path),key=PathKey(path);bool available=false,stale=false;int existingPriority=-1;
     if(cfg.enabled&&!BackupName(path)){try{std::lock_guard<std::mutex> l(impl->io);MdbConfig current;uint64_t ticket;available=impl->Sync(current,ticket)&&epoch==ticket;
         if(available){Statement find(impl->db,includeText?"SELECT revision,body,terms,priority FROM photos WHERE path=?":"SELECT revision,'',terms,priority FROM photos WHERE path=?");find.Text(1,key);bool found=find.Step()==SQLITE_ROW;if(found)existingPriority=int(find.Number(3));stale=found&&find.Text(0)!=revision;if(found&&!stale){MdbRecord row;row.path=path;row.revision=revision;row.text=find.Text(1);Decode(find.Text(2),row);if(!requirePeople||row.peopleReady){if(revision!=MdbRevision(path))throw std::runtime_error("MDB source changed");std::lock_guard<std::mutex> c(impl->control);if(epoch!=impl->epoch||(expectedScan!=UINT64_MAX&&expectedScan!=impl->cachedScan))return row;auto stamp=++impl->tick;auto it=impl->touches.find(key);int prior=it!=impl->touches.end()?it->second.second:-1;impl->touches[key]={stamp,priority<0?prior:priority};++impl->status.hits;if(stored)*stored=true;if(impl->touches.size()>=128){impl->pending=true;impl->wake.notify_one();}return row;}}}}
-        catch(...){if(!Status().deletionFailed)impl->Error(L"MDBを利用できません。直接メタデータを読み込みます。");}}
-    if(stale)Invalidate(path);
-    auto row=reader?reader(path):ReadMdbSource(path);row.path=path;row.revision=revision;row.backup=row.backup||BackupName(path);
+        catch(const MdbReadCancelled&){throw;}catch(...){if(!Status().deletionFailed)impl->Error(L"MDBを利用できません。直接メタデータを読み込みます。");}}
+    check(); // Keep the previous committed record until its replacement commits.
+    auto row=reader?reader(path):ReadMdbSource(path);check();row.path=path;row.revision=revision;row.backup=row.backup||BackupName(path);
     {std::lock_guard<std::mutex> l(impl->control);++impl->status.parsed;}
     if(revision!=MdbRevision(path))throw std::runtime_error("MDB source changed");
-    if(!cfg.enabled||row.backup||row.failed){if(row.backup||row.failed)Invalidate(path);if(!includeText)std::wstring().swap(row.text);return row;}
+    if(!cfg.enabled||row.backup||row.failed){if(row.backup)Invalidate(path);if(!includeText)std::wstring().swap(row.text);return row;}
     if(priority<0){auto hint=cfg.mode==1&&test?test(path):0;
         if(stored&&hint<0)hint=existingPriority<0?0:existingPriority;
         if(hint<0){if(hint==-1&&!stored)Queue(path);
             // Upgrade legacy people data even while the cache index is busy; keep its known priority.
             if(!requirePeople||existingPriority<0){if(!includeText)std::wstring().swap(row.text);return row;}priority=existingPriority;
         }else priority=hint>0?1:0;}
-    try{auto json=Encode(row);uint64_t bytes=uint64_t((row.text.size()+json.size()+revision.size()+key.size())*2)+512;for(auto& t:row.terms)bytes+=(t.value.size()+t.label.size()+key.size())*2+128;
+    check();try{auto json=Encode(row);uint64_t bytes=uint64_t((row.text.size()+json.size()+revision.size()+key.size())*2)+512;for(auto& t:row.terms)bytes+=(t.value.size()+t.label.size()+key.size())*2+128;
         std::lock_guard<std::mutex> l(impl->io);MdbConfig current;uint64_t ticket;if(!impl->Sync(current,ticket)||ticket!=epoch)return row;
         if(cfg.Limit()&&bytes>cfg.Limit()/4){impl->Error(L"MDB容量上限のため登録できない画像があります。直接検索で補完します。");return row;}
         if(stored&&cfg.Limit()&&uint64_t(Scalar(impl->db,"SELECT COALESCE(SUM(bytes),0) FROM photos"))+bytes>cfg.Limit()/4)return row;
-        if(!stored&&!impl->Trim(cfg,bytes,priority!=0)){impl->Error(L"MDB容量上限のため一部未保持です。直接検索で補完します。");return row;}
+        impl->FlushTouches();check();
         Sql(impl->db,"BEGIN IMMEDIATE");try{
+            if(!stored&&!impl->Trim(cfg,bytes,priority!=0)){Sql(impl->db,"ROLLBACK");impl->Error(L"MDB容量上限のため一部未保持です。直接検索で補完します。");return row;}
             {Statement d(impl->db,"DELETE FROM photos WHERE path=?");d.Text(1,key);d.Step();}
             {Statement s(impl->db,"INSERT INTO photos VALUES(?,?,?,?,?,?,?)");s.Text(1,key);s.Text(2,revision);s.Text(3,row.text);s.Text(4,json);s.Number(5,++impl->tick);s.Number(6,priority);s.Number(7,bytes);s.Step();}
-            for(auto& t:row.terms){Statement s(impl->db,"INSERT OR REPLACE INTO items VALUES(?,?,?,?,?)");s.Text(1,key);s.Number(2,t.axis);s.Text(3,t.value);s.Text(4,t.label);s.Number(5,t.roles);s.Step();}
-            {std::lock_guard<std::mutex> c(impl->control);if(epoch!=impl->epoch||!impl->cfg.enabled||(expectedScan!=UINT64_MAX&&expectedScan!=impl->cachedScan))throw std::runtime_error("MDB generation changed");Sql(impl->db,"COMMIT");}
+            for(auto& t:row.terms){check();Statement s(impl->db,"INSERT OR REPLACE INTO items VALUES(?,?,?,?,?)");s.Text(1,key);s.Number(2,t.axis);s.Text(3,t.value);s.Text(4,t.label);s.Number(5,t.roles);s.Step();}
+            check();{std::lock_guard<std::mutex> c(impl->control);if(epoch!=impl->epoch||!impl->cfg.enabled||(expectedScan!=UINT64_MAX&&expectedScan!=impl->cachedScan))throw std::runtime_error("MDB generation changed");Sql(impl->db,"COMMIT");}
         }catch(...){sqlite3_exec(impl->db,"ROLLBACK",nullptr,nullptr,nullptr);throw;}if(stored)*stored=true;impl->Publish();
-    }catch(...){bool current;{std::lock_guard<std::mutex> l(impl->control);current=epoch==impl->epoch&&(expectedScan==UINT64_MAX||expectedScan==impl->cachedScan);}
+    }catch(const MdbReadCancelled&){throw;}catch(...){bool current;{std::lock_guard<std::mutex> l(impl->control);current=epoch==impl->epoch&&(expectedScan==UINT64_MAX||expectedScan==impl->cachedScan);}
         if(current&&!Status().deletionFailed)impl->Error(L"MDBへ保存できませんでした。直接検索の結果は利用できます。");}if(!includeText)std::wstring().swap(row.text);return row;
 }
 bool MetadataDb::AddAvailable(const std::wstring& path){
     if(BackupName(path))return false;
     bool stored=false;ReadInternal(path,-1,false,UINT64_MAX,UINT64_MAX,false,&stored);return stored;
 }
+bool MetadataDb::QueueBuild(const std::wstring& folder,const std::vector<std::wstring>& files,bool notify){
+    auto b=std::make_shared<Impl::Build>();b->result.folder=folder;b->result.notify=notify;std::set<std::wstring> seen;
+    for(auto& path:files)if(seen.insert(PathKey(path)).second)b->files.push_back(path);b->result.total=b->files.size();
+    std::lock_guard<std::mutex> l(impl->control);if(!impl->cfg.enabled||impl->stopping)return false;
+    for(auto& queued:impl->builds)if(SameFolderAddress(queued->result.folder,folder)&&queued->files==b->files){queued->result.notify|=notify;return true;}
+    b->epoch=impl->epoch;++impl->status.buildsRequested;impl->builds.push_back(std::move(b));impl->wake.notify_all();return true;
+}
+std::vector<MdbBuildResult> MetadataDb::TakeBuildResults(){std::lock_guard<std::mutex> l(impl->control);std::vector<MdbBuildResult> out;out.swap(impl->completedBuilds);return out;}
 void MetadataDb::SetDisplayBusy(bool busy){std::lock_guard<std::mutex> l(impl->control);if(impl->displayBusy==busy)return;impl->displayBusy=busy;impl->wake.notify_all();}
 void MetadataDb::Queue(const std::wstring& path){std::lock_guard<std::mutex> l(impl->control);if(!impl->cfg.enabled||impl->stopping||BackupName(path))return;Impl::Task task{path,false,impl->epoch};auto key=Impl::QueueKey(task);if(impl->queued.count(key))return;
     auto cached=std::find_if(impl->tasks.begin(),impl->tasks.end(),[&](auto& t){return t.cachedOnly&&t.scan==impl->cachedScan&&t.path==path;});
@@ -185,9 +220,9 @@ void MetadataDb::Reconcile(const std::wstring& folder,const std::vector<std::wst
 void MetadataDb::Invalidate(const std::wstring& path){try{std::lock_guard<std::mutex> l(impl->io);MdbConfig c;uint64_t t;if(impl->Sync(c,t)){Statement s(impl->db,"DELETE FROM photos WHERE path=?");s.Text(1,PathKey(path));s.Step();impl->touches.erase(PathKey(path));impl->Publish();}}catch(...){}}
 std::vector<std::wstring> MetadataDb::Labels(int axis,const std::wstring& value){std::vector<std::wstring> labels;try{std::lock_guard<std::mutex> l(impl->io);MdbConfig c;uint64_t t;if(impl->Sync(c,t)){Statement s(impl->db,"SELECT DISTINCT label FROM items WHERE axis=? AND value=? LIMIT 2");s.Number(1,axis);s.Text(2,value);while(s.Step()==SQLITE_ROW)labels.push_back(s.Text(0));}}catch(...){}return labels;}
 std::vector<std::wstring> MetadataDb::Values(int axis){std::vector<std::wstring> values;std::lock_guard<std::mutex> l(impl->io);MdbConfig c;uint64_t t;if(impl->Sync(c,t)){Statement s(impl->db,"SELECT DISTINCT value FROM items WHERE axis=? ORDER BY value");s.Number(1,axis);while(s.Step()==SQLITE_ROW)values.push_back(s.Text(0));}return values;}
-MdbStatus MetadataDb::Status(){std::lock_guard<std::mutex> l(impl->control);auto s=impl->status;s.pending=impl->tasks.size();s.working=impl->active||impl->pending;return s;}
-void MetadataDb::WaitIdle(){std::unique_lock<std::mutex> l(impl->control);impl->idle.wait(l,[&]{return !impl->pending&&impl->active==0&&impl->tasks.empty();});}
-void MetadataDb::Stop(){if(!impl)return;{std::lock_guard<std::mutex> l(impl->control);impl->stopping=true;++impl->epoch;impl->tasks.clear();impl->wake.notify_all();}for(auto& w:impl->workers)if(w.joinable())w.join();impl->workers.clear();{std::lock_guard<std::mutex> l(impl->io);std::vector<fs::path> roots;{std::lock_guard<std::mutex> c(impl->control);roots=impl->eraseRoots;}for(auto& p:roots)try{impl->Delete(p);}catch(...){impl->Error(L"MDB削除が未完了です。残存ファイルを確認してください。",true);}impl->Close();}{std::lock_guard<std::mutex> l(impl->control);impl->pending=false;impl->active=0;impl->idle.notify_all();}}
+MdbStatus MetadataDb::Status(){std::lock_guard<std::mutex> l(impl->control);auto s=impl->status;s.pending=impl->tasks.size();s.working=impl->active||impl->pending||impl->buildActive;if(!impl->builds.empty()){auto& b=impl->builds.front()->result;s.buildDone=b.done;s.buildTotal=b.total;s.buildPaused=impl->displayBusy||impl->foregroundReaders;}return s;}
+void MetadataDb::WaitIdle(){std::unique_lock<std::mutex> l(impl->control);impl->idle.wait(l,[&]{return !impl->pending&&impl->active==0&&impl->tasks.empty()&&!impl->buildActive&&impl->builds.empty();});}
+void MetadataDb::Stop(){if(!impl)return;{std::lock_guard<std::mutex> l(impl->control);impl->stopping=true;++impl->epoch;impl->CancelBuilds();impl->tasks.clear();impl->wake.notify_all();}for(auto& w:impl->workers)if(w.joinable())w.join();impl->workers.clear();if(impl->builder.joinable())impl->builder.join();{std::lock_guard<std::mutex> l(impl->io);std::vector<fs::path> roots;{std::lock_guard<std::mutex> c(impl->control);roots=impl->eraseRoots;}for(auto& p:roots)try{impl->Delete(p);}catch(...){impl->Error(L"MDB削除が未完了です。残存ファイルを確認してください。",true);}impl->Close();}{std::lock_guard<std::mutex> l(impl->control);impl->pending=false;impl->active=0;impl->idle.notify_all();}}
 
 uint64_t MetadataDb::Ticket(){std::lock_guard<std::mutex> lock(impl->control);return impl->epoch;}
 void MetadataDb::ExportStored(const fs::path& snapshot,const std::function<void(const MdbRecord&,const SourceDigest*)>& emit,const std::function<bool()>& active){

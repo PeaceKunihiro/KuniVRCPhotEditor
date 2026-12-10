@@ -11,6 +11,23 @@ RECT shellContent{},shellPanel{};
 int shellExtent=0,shellViewport=1;
 bool shellLaying=false;
 const wchar_t* shellNames[]{L"ファイル",L"表示",L"マイリスト",L"設定",L"画像情報"};
+std::function<void(HMENU,HWND)> bookmarkMenuProbe;
+bool ShellBookmarkReady(){return !app.folder.empty()&&!app.folderPending&&!app.mylistView&&!GuiShellManaging()&&!app.closing;}
+bool ShellBookmarkRegistered(){return !app.folder.empty()&&!app.mylistView&&!GuiShellManaging()&&std::any_of(app.bookmarks.begin(),app.bookmarks.end(),[](auto& path){return SameFolderAddress(path,app.folder);});}
+void ShellToggleBookmark(){
+    if(!ShellBookmarkReady())return;
+    auto found=std::find_if(app.bookmarks.begin(),app.bookmarks.end(),[](auto& path){return SameFolderAddress(path,app.folder);});
+    if(found!=app.bookmarks.end())RemoveBookmark(size_t(found-app.bookmarks.begin()));
+    else AddBookmark(app.folder);
+}
+bool ShellDrawBookmark(DRAWITEMSTRUCT* draw){
+    if(draw->CtlID!=7037)return false;
+    bool registered=ShellBookmarkRegistered(),ready=ShellBookmarkReady();auto r=draw->rcItem;int saved=SaveDC(draw->hDC);
+    if(registered){auto brush=CreateSolidBrush(RGB(255,152,0));FillRect(draw->hDC,&r,brush);DeleteObject(brush);}else PaintBackdrop(draw->hwndItem,draw->hDC,r);
+    FrameRect(draw->hDC,&r,GetSysColorBrush(COLOR_GRAYTEXT));SetBkMode(draw->hDC,TRANSPARENT);SelectObject(draw->hDC,UiFont());
+    SetTextColor(draw->hDC,!ready?GetSysColor(COLOR_GRAYTEXT):registered?RGB(0,0,0):ThemeForeground());DrawTextW(draw->hDC,L"☆",1,&r,DT_CENTER|DT_VCENTER|DT_SINGLELINE);
+    if(draw->itemState&(ODS_FOCUS|ODS_SELECTED)){InflateRect(&r,-3,-3);DrawFocusRect(draw->hDC,&r);}RestoreDC(draw->hDC,saved);return true;
+}
 HWND ShellAdd(int cat,int id,const wchar_t* text,int group=-1,DWORD style=BS_PUSHBUTTON){
     auto h=CreateWindowExW(0,L"BUTTON",text,WS_CHILD|WS_TABSTOP|style,0,0,1,1,app.shellPane,reinterpret_cast<HMENU>(INT_PTR(id)),GetModuleHandleW(nullptr),nullptr);
     SendMessageW(h,WM_SETFONT,reinterpret_cast<WPARAM>(UiFont()),FALSE);shellRows.push_back({cat,id,group,h});return h;
@@ -21,12 +38,19 @@ void ShellMove(HWND h,int x,int y,int w,int height,bool show=true){
 void ShellBookmark(int action){
     // Use the same safety checks and canonical-address comparison as the menu.
     if(action==0)AddBookmark(Text(app.path));
-    else if(action==1){auto at=std::find_if(app.bookmarks.begin(),app.bookmarks.end(),[](auto& p){return SameFolderAddress(p,app.folder);});if(at!=app.bookmarks.end()){app.bookmarks.erase(at);ConfigureDiskCache();SaveSettings();}}
+    else if(action==1){auto at=std::find_if(app.bookmarks.begin(),app.bookmarks.end(),[](auto& p){return SameFolderAddress(p,app.folder);});if(at!=app.bookmarks.end())RemoveBookmark(size_t(at-app.bookmarks.begin()));}
     else if(action==2)SetBookmarkCache(!app.bookmarkCache,true);
     else StartManualCache();
 }
 void ShellPopup(HMENU menu,HWND anchor,const std::function<void(UINT)>& run){RECT r{};GetWindowRect(anchor,&r);auto id=TrackUiMenu(menu,TPM_RETURNCMD,r.left,r.bottom,app.window,nullptr);DestroyMenu(menu);if(id)run(id);}
+void ShellBookmarkMenu(HWND anchor){auto menu=BuildBookmarkMenu();if(bookmarkMenuProbe){bookmarkMenuProbe(menu,anchor);DestroyMenu(menu);}else ShellPopup(menu,anchor,RunBookmarkMenuAction);}
+LRESULT CALLBACK BookmarkIconProc(HWND h,UINT m,WPARAM w,LPARAM l,UINT_PTR id,DWORD_PTR){
+    if(m==WM_CONTEXTMENU||m==WM_RBUTTONUP){ShellBookmarkMenu(h);return 0;}
+    if(m==WM_NCDESTROY)RemoveWindowSubclass(h,BookmarkIconProc,id);
+    return DefSubclassProc(h,m,w,l);
+}
 LRESULT CALLBACK ShellPaneProc(HWND h,UINT m,WPARAM w,LPARAM l){
+    if(m==WM_DRAWITEM&&ShellDrawBookmark(reinterpret_cast<DRAWITEMSTRUCT*>(l)))return TRUE;
     if(m==WM_VSCROLL){SCROLLINFO si{sizeof(si),SIF_ALL};GetScrollInfo(h,SB_VERT,&si);auto& pos=shellScroll[app.shellCategory];switch(LOWORD(w)){case SB_THUMBTRACK:pos=si.nTrackPos;break;case SB_LINEUP:pos-=UiControlHeight();break;case SB_LINEDOWN:pos+=UiControlHeight();break;case SB_PAGEUP:pos-=si.nPage;break;case SB_PAGEDOWN:pos+=si.nPage;break;case SB_TOP:pos=0;break;case SB_BOTTOM:pos=si.nMax;break;}Layout();return 0;}
     if(m==WM_MOUSEWHEEL){GuiShellWheel(GET_WHEEL_DELTA_WPARAM(w));return 0;}
     if(m==WM_COMMAND||m==WM_NOTIFY||m==WM_DRAWITEM||m==WM_MEASUREITEM)return SendMessageW(app.window,m,w,l);
@@ -61,6 +85,8 @@ void GuiShellCreate(){
     for(int id:{HistoryBack,HistoryForward,OpenPath,Browse,PathEdit,RecordToggle,RecordIndicator,SearchEdit,SearchMode,SearchButton,Placement})SetParent(AppControl(id),app.shellPane);
     SetParent(app.side,app.shellPane);
     ShellAdd(0,7037,L"☆");ShellAdd(0,7038,L"戻る");ShellAdd(0,7039,L"進む");ShellAdd(0,7040,L"再読み込み");ShellAdd(0,7030,L"フォルダー履歴");ShellAdd(0,7031,L"バックアップを開く");ShellAdd(0,7032,L"ブックマーク一覧");ShellAdd(0,7033,L"＋ ブックマークに追加");ShellAdd(0,7034,L"－ ブックマークを解除");ShellAdd(0,7035,L"ブックマーク優先",-1,BS_AUTOCHECKBOX);ShellAdd(0,7036,L"キャッシュする");
+    auto star=GetDlgItem(app.shellPane,7037);SendMessageW(star,BM_SETSTYLE,BS_OWNERDRAW,TRUE);SetWindowSubclass(star,BookmarkIconProc,737,0);
+    TOOLINFOW starTip{sizeof(starTip)};starTip.uFlags=TTF_IDISHWND|TTF_SUBCLASS;starTip.hwnd=app.window;starTip.uId=reinterpret_cast<UINT_PTR>(star);starTip.lpszText=const_cast<wchar_t*>(L"左クリック：表示フォルダーの登録／解除　右クリック：ブックマーク一覧");SendMessageW(tips,TTM_ADDTOOLW,0,reinterpret_cast<LPARAM>(&starTip));
     ShellAdd(1,7100,L"表示切替：A/B");ShellAdd(1,7101,L"サムネイルサイズ自動化",-1,BS_AUTOCHECKBOX);ShellAdd(1,7102,L"AB_を含む画像を表示",-1,BS_AUTOCHECKBOX);ShellAdd(1,7103,L"並べ替え ▼");
     const wchar_t* modes[]{L"分類なし",L"タグ別",L"人物別",L"ワールド別",L"グループ別",L"撮影者別"};for(int i=0;i<6;++i)ShellAdd(1,7110+i,modes[i],-1,BS_RADIOBUTTON|BS_PUSHLIKE);ShellAdd(1,7120,L"閲覧状態をリセット");
     ShellAdd(2,ShellManage,L"編集モード：OFF");ShellAdd(2,7021,L"マイリスト一覧 ▼");ShellAdd(2,7022,L"新しいリストを作成…");
@@ -80,7 +106,7 @@ bool GuiShellCommand(WPARAM w,LPARAM){
     if(id==7030){auto menu=CreatePopupMenu();for(size_t i=0;i<app.recent.size();++i)AppendMenuW(menu,MF_STRING,1000+i,app.recent[i].c_str());ShellPopup(menu,GetDlgItem(app.shellPane,id),[](UINT n){if(n>=1000&&n-1000<app.recent.size())LoadAddress(app.recent[n-1000]);});return true;}
     if(id==7031){auto folder=BackupStorageFolder(AppDataFile(AppDirectory(),L"backups.json"));if(!fs::is_directory(folder))MessageBoxW(app.window,L"バックアップフォルダーはまだ作成されていません。",L"バックアップ",MB_OK);else ShellExecuteW(app.window,L"open",folder.c_str(),nullptr,nullptr,SW_SHOWNORMAL);return true;}
     if(id==7032){BookmarkMenu();return true;}
-    if(id==7037){ShellBookmark(0);Layout();return true;}
+    if(id==7037){ShellToggleBookmark();Layout();return true;}
     if(id>=7038&&id<=7040){SendMessageW(app.window,WM_COMMAND,id==7038?HistoryBack:id==7039?HistoryForward:OpenPath,0);return true;}
     if(id>=7033&&id<=7036){ShellBookmark(id-7033);Layout();return true;}
     if(id>=7100&&id<=7102){RunViewAction(id==7100?16:id==7101?9:100);return true;}
@@ -107,12 +133,16 @@ void GuiShellLayout(){
     for(int i=0;i<5;++i){auto h=shellTabs[i];SendMessageW(h,BM_SETCHECK,i==app.shellCategory?BST_CHECKED:BST_UNCHECKED,0);if(edge==L"bottom")ShellMove(h,8+i*(width-16)/5,railStart,(width-16)/5,rail,!collapsed);else ShellMove(h,area.right,8+i*tabH,rail,tabH,!collapsed);}
     int tx=edge==L"left"?0:width-toggle,ty=(height-status-toggle)/2;
     if(edge==L"bottom"){tx=(width-toggle)/2;ty=height-status-toggle;}
-    SetWindowTextW(app.shellToggle,edge==L"bottom"?L"∨":edge==L"left"?L"＜":L"＞");ShellMove(app.shellToggle,tx,ty,toggle,toggle);
     app.splitter=collapsed?RECT{}:edge==L"bottom"?RECT{8,shellContent.bottom,width-8,shellContent.bottom+8}:edge==L"left"?RECT{shellContent.left-8,8,shellContent.left,height-status-8}:RECT{shellContent.right,8,shellContent.right+8,height-status-8};
+    // Expanded: follow the shared boundary. Collapsed: keep the recovery control at the window edge.
+    if(!collapsed){tx=(app.splitter.left+app.splitter.right-toggle)/2;ty=(app.splitter.top+app.splitter.bottom-toggle)/2;}
+    SetWindowTextW(app.shellToggle,edge==L"bottom"?L"∨":edge==L"left"?L"＜":L"＞");ShellMove(app.shellToggle,tx,ty,toggle,toggle);
     for(int id:{Bookmarks,Options,Help,ViewMenu,CategoryMenu,SortMenu,MyListsMenu,ResetView})ShowWindow(AppControl(id),SW_HIDE);
     for(auto& row:shellRows)ShowWindow(row.h,SW_HIDE);
     for(int id:{HistoryBack,HistoryForward,OpenPath,Browse,PathEdit,RecordToggle,RecordIndicator,SearchEdit,SearchMode,SearchButton,Placement})ShowWindow(AppControl(id),SW_HIDE);
     ShowWindow(app.history,SW_HIDE);
+    auto star=GetDlgItem(app.shellPane,7037);auto starName=!ShellBookmarkReady()?L"ブックマーク（左操作不可・右クリックで一覧）":ShellBookmarkRegistered()?L"ブックマークを解除（右クリックで一覧）":L"ブックマークに追加（右クリックで一覧）";
+    if(Text(star)!=starName)SetWindowTextW(star,starName);InvalidateRect(star,nullptr,FALSE);
     int cat=app.shellCategory;RECT pane{};GetClientRect(app.shellPane,&pane);
     // Reserve the scroll gutter even when its visibility changes this frame.
     int pw=std::max(40L,area.right-area.left-GetSystemMetrics(SM_CXVSCROLL)-16),ph=std::max(1L,pane.bottom);
@@ -158,7 +188,9 @@ bool GuiShellInput(const MSG& message){
 
 // Bounded smoke check for the changed UI only; no benchmarks or full regression.
 int GuiShellTest(){
-    auto root=AppDirectory();fs::create_directories(root);std::ofstream report(root/L"shell-ui-result.txt");
+    bool informationThemeOnly=std::wstring(GetCommandLineW()).find(L"--information-theme-test")!=std::wstring::npos;
+    bool bookmarkOnly=std::wstring(GetCommandLineW()).find(L"--bookmark-icon-test")!=std::wstring::npos;
+    auto root=AppDirectory();fs::create_directories(root);std::ofstream report(root/(bookmarkOnly?L"bookmark-icon-result.txt":informationThemeOnly?L"information-theme-result.txt":L"shell-ui-result.txt"));
     auto check=[&](bool good,const char* label){report<<(good?"PASS: ":"FAIL: ")<<label<<std::endl;if(!good)throw std::runtime_error(label);};
     try{
         ShowWindow(app.window,SW_SHOWNOACTIVATE);app.darkTheme=false;ApplyTheme();
@@ -167,6 +199,42 @@ int GuiShellTest(){
         auto photos=root/L"shell-photos";fs::create_directories(photos);auto photo=photos/L"fixture.png";
         auto res=FindResourceW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(2001),RT_RCDATA);check(res!=nullptr,"embedded image fixture available");{std::ofstream out(photo,std::ios::binary);out.write(static_cast<const char*>(LockResource(LoadResource(GetModuleHandleW(nullptr),res))),SizeofResource(GetModuleHandleW(nullptr),res));}
         OpenFolder(photos.wstring());wait([&]{return !app.folderPending&&app.files.size()==1;});ListView_SetItemState(app.list,0,LVIS_SELECTED|LVIS_FOCUSED,LVIS_SELECTED|LVIS_FOCUSED);FlushSelectionUpdate();wait([&]{return app.metadataReady;});
+        if(bookmarkOnly){
+            struct ResetProbe{~ResetProbe(){bookmarkMenuProbe={};}} resetProbe;
+            app.layout=L"right";app.sideWidth=400;SetWindowPos(app.window,nullptr,0,0,960,720,SWP_NOMOVE|SWP_NOZORDER);GuiShellSelect(0);
+            auto star=GetDlgItem(app.shellPane,7037);auto folder=app.folder;auto other=root/L"bookmark-other";fs::create_directories(other);
+            SetWindowTextW(app.path,other.c_str());SendMessageW(star,BM_CLICK,0,0);
+            check(app.bookmarks.size()==1&&SameFolderAddress(app.bookmarks.front(),folder),"left click bookmarks displayed folder, not pending address text");
+            auto drawPixel=[&](){auto dc=CreateCompatibleDC(nullptr);auto screen=GetDC(nullptr);auto image=CreateCompatibleBitmap(screen,16,16);ReleaseDC(nullptr,screen);auto old=SelectObject(dc,image);DRAWITEMSTRUCT draw{};draw.CtlID=7037;draw.CtlType=ODT_BUTTON;draw.hwndItem=star;draw.hDC=dc;GetClientRect(star,&draw.rcItem);SendMessageW(app.shellPane,WM_DRAWITEM,7037,reinterpret_cast<LPARAM>(&draw));auto color=GetPixel(dc,4,4);SelectObject(dc,old);DeleteObject(image);DeleteDC(dc);return color;};
+            for(bool night:{false,true}){app.darkTheme=night;ApplyTheme();Layout();check(drawPixel()==RGB(255,152,0),"registered bookmark has orange background in both themes");CaptureV0412Ui(root/(night?L"bookmark-icon-night.png":L"bookmark-icon-light.png"),app.window);}
+            bool contextOpened=false;
+            bookmarkMenuProbe=[&](HMENU menu,HWND anchor){contextOpened=anchor==star&&GetMenuState(menu,1000,MF_BYCOMMAND)!=UINT(-1);};
+            SendMessageW(star,WM_RBUTTONUP,0,0);check(contextOpened&&app.bookmarks.size()==1,"right click opens existing bookmark list without toggling");
+            OpenFolder(other.wstring());wait([&]{return !app.folderPending&&SameFolderAddress(app.folder,other.wstring());});check(drawPixel()==ThemeBackground(),"navigation to unregistered folder clears orange background");
+            OpenFolder(folder);wait([&]{return !app.folderPending&&SameFolderAddress(app.folder,folder);});check(drawPixel()==RGB(255,152,0),"returning to bookmarked folder restores orange background");
+            for(int state=0;state<3;++state){app.folder=state==0?L"":folder;app.folderPending=state==1;app.mylistView=state==2;SendMessageW(star,BM_CLICK,0,0);check(app.bookmarks.size()==1,"unloaded, loading and mylist views cannot toggle bookmarks");contextOpened=false;SendMessageW(star,WM_CONTEXTMENU,reinterpret_cast<WPARAM>(star),-1);check(contextOpened&&app.bookmarks.size()==1,"bookmark list remains available while left operation is unavailable");}
+            app.folder=folder;app.folderPending=false;app.mylistView=false;app.bookmarks.front()=folder+L"\\";SendMessageW(star,BM_CLICK,0,0);
+            check(app.bookmarks.empty()&&drawPixel()==ThemeBackground(),"left click removes matching normalized bookmark and resets background");
+            {std::ifstream in(app.settings,std::ios::binary);std::string bytes((std::istreambuf_iterator<char>(in)),{});check(ParseViewerSettings(bytes).bookmarks.empty(),"bookmark removal persists in existing settings");}
+            report<<"ALL PASSED"<<std::endl;return 0;
+        }
+        if(informationThemeOnly){
+            app.layout=L"right";app.sideWidth=280;SetAppFont(L"",18,false);SetWindowPos(app.window,nullptr,0,0,960,720,SWP_NOMOVE|SWP_NOZORDER);
+            for(bool night:{false,true}){
+                app.darkTheme=night;ApplyTheme();GuiShellSelect(4);TabCtrl_SetCurSel(app.metadataTabs,0);Layout();pump();
+                HDC dc=CreateCompatibleDC(nullptr);auto screen=GetDC(nullptr);auto bitmap=CreateCompatibleBitmap(screen,16,16);ReleaseDC(nullptr,screen);auto old=SelectObject(dc,bitmap);RECT rect{0,0,16,16};FillRect(dc,&rect,GetSysColorBrush(COLOR_BTNFACE));
+                SendMessageW(app.simple,WM_ERASEBKGND,reinterpret_cast<WPARAM>(dc),0);auto background=GetPixel(dc,8,8);SelectObject(dc,old);DeleteObject(bitmap);DeleteDC(dc);
+                check(background==ThemeBackground(),"simple panel gaps use current theme background");
+                check((GetWindowLongPtrW(app.sideSelector,GWL_STYLE)&CBS_OWNERDRAWFIXED)!=0,"information selector uses theme drawing");
+                CaptureV0412Ui(root/(night?L"information-simple-night.png":L"information-simple-light.png"),app.window);
+                TabCtrl_SetCurSel(app.metadataTabs,app.mdbEnabled?4:3);Layout();pump();auto log=GetDlgItem(app.side,2702);
+                check(COLORREF(SendMessageW(log,EM_SETBKGNDCOLOR,0,ThemeBackground()))==ThemeBackground(),"observation document background follows theme");
+                auto colorDc=CreateCompatibleDC(nullptr);ThemeControlColor(colorDc,log);check(GetBkColor(colorDc)==ThemeBackground(),"observation control painting uses same background");DeleteDC(colorDc);
+                check((GetWindowLongPtrW(GetDlgItem(app.side,2701),GWL_STYLE)&CBS_OWNERDRAWFIXED)!=0,"observation selector uses theme drawing");
+                CaptureV0412Ui(root/(night?L"information-observation-night.png":L"information-observation-light.png"),app.window);
+            }
+            report<<"ALL PASSED"<<std::endl;return 0;
+        }
         SetWindowPos(app.window,nullptr,0,0,1280,720,SWP_NOMOVE|SWP_NOZORDER);GuiShellSelect(0);
         SetWindowTextW(app.path,L"入力保持テスト");SetWindowTextW(app.searchEdit,L"未実行検索");GuiShellSelect(3);GuiShellSelect(0);
         check(Text(app.path)==L"入力保持テスト"&&Text(app.searchEdit)==L"未実行検索","switching categories preserves pending input");

@@ -277,7 +277,7 @@ void ResetThumbnailTracking() {
     for(int i=0;i<int(app.files.size());++i)if(IsFolderItem(i))app.thumbnailDone[i]=true;
 }
 void UpdateMdbDisplayPriority(){
-    bool busy=app.folderPending;
+    bool busy=app.folderPending||app.searching||app.sorting;
     if(app.categoryMode&&ListView_IsGroupViewEnabled(app.list)){for(int i:app.wantedItems)if(i<int(app.thumbnailRequested.size())&&app.thumbnailRequested[i])busy=true;}
     else for(int i=std::max(0,app.wantedFirst);!busy&&i<=app.wantedLast&&i<int(app.thumbnailRequested.size());++i)busy=app.thumbnailRequested[i];
     app.mdb.SetDisplayBusy(busy);
@@ -606,6 +606,7 @@ void LayoutSimple() {
     if(!UiRepaintActive())RedrawWindow(app.simple, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
 }
 LRESULT CALLBACK SimpleProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
+    if(message==WM_ERASEBKGND){RECT r{};GetClientRect(window,&r);PaintBackdrop(window,reinterpret_cast<HDC>(wparam),r);return 1;}
     if(message==WM_COMMAND&&HIWORD(wparam)==BN_CLICKED){OpenPageButton(reinterpret_cast<HWND>(lparam));return 0;}
     if (message == WM_VSCROLL || message == WM_MOUSEWHEEL) {
         if(app.side)return SendMessageW(app.side,message,wparam,lparam);
@@ -655,12 +656,12 @@ bool AddBookmark(const std::wstring& address) {
         if (!fs::is_directory(path)) throw std::runtime_error("folder");
         if (std::any_of(app.bookmarks.begin(), app.bookmarks.end(), [&](auto& p) { return SameFolderAddress(p, path); })) { Counts(L"既にブックマークに登録されています。"); return false; }
         if (app.bookmarks.size() >= 1000) { Counts(L"ブックマークの登録上限は1000件です。"); return false; }
-        app.bookmarks.push_back(path); ConfigureDiskCache(); SaveSettings(); Counts(L"ブックマークに追加しました。"); return true;
+        app.bookmarks.push_back(path); ConfigureDiskCache(); SaveSettings(); if(auto star=AppControl(7037))InvalidateRect(star,nullptr,FALSE); Counts(L"ブックマークに追加しました。"); return true;
     } catch (...) { Counts(L"ブックマークに追加できません。フォルダーを確認してください。"); return false; }
 }
 void RemoveBookmark(size_t index) {
     if (index >= app.bookmarks.size()) return;
-    app.bookmarks.erase(app.bookmarks.begin() + index); ConfigureDiskCache(); SaveSettings(); Counts(L"ブックマークを削除しました。");
+    app.bookmarks.erase(app.bookmarks.begin() + index); ConfigureDiskCache(); SaveSettings(); if(auto star=AppControl(7037))InvalidateRect(star,nullptr,FALSE); Counts(L"ブックマークを削除しました。");
 }
 INT_PTR CALLBACK CacheDialog(HWND dialog, UINT message, WPARAM wparam, LPARAM lparam) {
     if (message == WM_INITDIALOG) {ApplyUiFont(dialog);
@@ -769,15 +770,18 @@ HMENU BuildBookmarkMenu() {
     else { AppendMenuW(menu, MF_SEPARATOR, 0, nullptr); AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(remove), L"ブックマークを削除"); }
     return menu;
 }
-void BookmarkMenu() {
-    auto menu = BuildBookmarkMenu();
-    RECT rect{}; GetWindowRect(app.shellPane?GetDlgItem(app.shellPane,7032):AppControl(Bookmarks), &rect);
-    auto action = TrackUiMenu(menu, TPM_RETURNCMD | TPM_LEFTALIGN, rect.left, rect.bottom, app.window, nullptr); DestroyMenu(menu);
+void RunBookmarkMenuAction(UINT action) {
     if (action == 1) AddBookmark(Text(app.path));
     else if(action==2)SetBookmarkCache(!app.bookmarkCache);
     else if(action==3)StartManualCache();
     else if (action >= 1000 && action < 1000 + app.bookmarks.size()) LoadAddress(app.bookmarks[action - 1000]);
     else if (action >= 3000 && action < 3000 + app.bookmarks.size()) RemoveBookmark(action - 3000);
+}
+void BookmarkMenu() {
+    auto menu = BuildBookmarkMenu();
+    RECT rect{}; GetWindowRect(app.shellPane?GetDlgItem(app.shellPane,7032):AppControl(Bookmarks), &rect);
+    auto action = TrackUiMenu(menu, TPM_RETURNCMD | TPM_LEFTALIGN, rect.left, rect.bottom, app.window, nullptr); DestroyMenu(menu);
+    RunBookmarkMenuAction(action);
 }
 HWND Control(LPCWSTR type, LPCWSTR text, DWORD style, int id) {
     HWND control = CreateWindowExW(_wcsicmp(type,MSFTEDIT_CLASS)==0?WS_EX_TRANSPARENT:0, type, text, WS_CHILD | WS_VISIBLE | style, 0, 0, 1, 1, app.sideBuilding?app.side:app.window, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), GetModuleHandleW(nullptr), nullptr);
@@ -863,7 +867,7 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lpa
     case WM_GETMINMAXINFO: reinterpret_cast<MINMAXINFO*>(lparam)->ptMinTrackSize={960,540};return 0;
     case WM_SIZE: if (wparam != SIZE_MINIMIZED) {if(wparam!=SIZE_MAXIMIZED){RECT wr{};GetWindowRect(window,&wr);app.windowWidth=std::max(960L,wr.right-wr.left);app.windowHeight=std::max(540L,wr.bottom-wr.top);}Layout();} return 0;
     case WM_TIMER:
-        if(wparam==RecordTimer){PollImageExport();ObservationTick();RefreshMdbApplyUi();MdbTick();ScheduleBookmarkPrefetch();PollUpdateChecker();stage3::AutoTick();UpdateRecordingControls(true);RefreshOcrUi();RefreshPreview();if(!app.previewOriginalRequested)ScheduleOriginalPreview();return 0;}
+        if(wparam==RecordTimer){PollImageExport();ObservationTick();RefreshMdbApplyUi();MdbTick();ScheduleBookmarkPrefetch();PollUpdateChecker();PollManualMdbBuild();stage3::AutoTick();UpdateRecordingControls(true);RefreshOcrUi();RefreshPreview();if(!app.previewOriginalRequested)ScheduleOriginalPreview();return 0;}
         if(wparam==ActivityTimer){++app.activityFrame;Status(L"");return 0;}
         if (wparam == ZoomTimer) { ApplyThumbnailSize(); return 0; }
         if (wparam == ThumbnailTimer) { KillTimer(window, ThumbnailTimer); ScheduleThumbnails(); return 0; } break;
@@ -992,6 +996,7 @@ void UpdateEditorControls(const MetadataEdit* snapshot,const std::wstring* valid
     EnableWindow(app.saveButton,app.editing && !ImageExportBusy() && !app.saving && !app.backupBusy && !app.sorting && edit.Changed() && error.empty());
     EnableWindow(app.cancelButton,app.editing && (!app.saving||!app.batchFiles.empty()) && !app.backupBusy && !app.sorting);SetWindowTextW(app.cancelButton,app.saving&&!app.batchFiles.empty()?L"一括保存中止":L"キャンセル");
     for(int id:{OpenPath,Browse,ResetView,History,Bookmarks,SearchButton,SearchMode,ViewMenu,CategoryMenu,Options,SortMenu,MyListsMenu})EnableWindow(AppControl(id),!app.saving&&!app.backupBusy&&!app.sorting);
+    EnableWindow(app.searchButton,!app.saving&&!app.backupBusy);EnableWindow(AppControl(SortMenu),!app.saving&&!app.backupBusy);EnableWindow(AppControl(CategoryMenu),!app.saving&&!app.backupBusy);
     if(ImageExportBusy())EnableWindow(AppControl(Options),FALSE);
     UpdateNavigationControls();
     SetWindowPos(app.cancelButton,HWND_TOP,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
@@ -1019,3 +1024,5 @@ INT_PTR CALLBACK QuickHelpDialog(HWND h,UINT m,WPARAM wp,LPARAM lp){
 void ShowQuickHelp(const std::function<void(HWND)>& inspect){struct Template{DLGTEMPLATE dialog;WORD menu,cls,title;} t{{WS_POPUP|WS_CAPTION|WS_SYSMENU|WS_THICKFRAME|DS_MODALFRAME|DS_CENTER,0,0,0,0,360,300},0,0,0};DialogBoxIndirectParamW(GetModuleHandleW(nullptr),&t.dialog,app.window,QuickHelpDialog,inspect?reinterpret_cast<LPARAM>(&inspect):0);}
 
 #include "GuiShell.inl"
+
+#include "MdbSchedulingTests.inl"

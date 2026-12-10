@@ -1,4 +1,4 @@
-﻿#include "ImageDecode.h"
+#include "ImageDecode.h"
 #include "ViewerRuntime.h"
 HMENU BuildViewMenu();
 void RunViewAction(UINT);
@@ -32,7 +32,7 @@ void CommitNavigation(const std::wstring& path,int position){
         app.navigation.resize(size_t(app.navigationIndex+1));app.navigation.push_back(path);if(app.navigation.size()>HistoryLimit)app.navigation.erase(app.navigation.begin());app.navigationIndex=int(app.navigation.size())-1;
     }UpdateNavigationControls();
 }
-void UpdateNavigationControls(){bool ready=!app.folder.empty()&&!app.folderPending&&!app.saving&&!app.backupBusy&&!app.sorting&&!app.batchLoading;EnableWindow(AppControl(HistoryBack),ready&&app.navigationIndex>0);EnableWindow(AppControl(HistoryForward),ready&&app.navigationIndex>=0&&app.navigationIndex+1<int(app.navigation.size()));}
+void UpdateNavigationControls(){if(auto star=AppControl(7037))InvalidateRect(star,nullptr,FALSE);bool ready=!app.folder.empty()&&!app.folderPending&&!app.saving&&!app.backupBusy&&!app.sorting&&!app.batchLoading;EnableWindow(AppControl(HistoryBack),ready&&app.navigationIndex>0);EnableWindow(AppControl(HistoryForward),ready&&app.navigationIndex>=0&&app.navigationIndex+1<int(app.navigation.size()));}
 void NavigateHistory(int direction){if(!IsWindowEnabled(app.window))return;UpdateNavigationControls();auto button=AppControl(direction<0?HistoryBack:HistoryForward);if(!IsWindowEnabled(button))return;int position=app.navigationIndex+(direction<0?-1:1);OpenFolder(app.navigation[position],false,L"",true,position);}
 void OpenBrowserItem(int index){if(app.folderPending)return;if(index<0||index>=int(app.files.size()))return;if(IsFolderItem(index))OpenFolder(app.files[index]);else RequestPhotos(index);}
 void ToggleBackupImages(){if(app.folderPending||app.saving||app.backupBusy||app.sorting||app.batchLoading)return;FlushSelectionUpdate();if(!GuardTransition([]{ToggleBackupImages();}))return;auto preserve=app.selected>=0?app.files[app.selected]:L"";app.restoreSelection=SelectedFiles();auto query=app.searching?app.searchQuery:app.appliedQuery;CancelSearch();app.showBackupImages=!app.showBackupImages;SaveSettings();if(query.empty()){app.appliedQuery.clear();CommitDisplay(app.allFiles,preserve);}else StartSearch(query,preserve);}

@@ -253,7 +253,7 @@ void UpdateObservationWrap(){
 void CreateObservation(){
     TCITEMW tab{};tab.mask=TCIF_TEXT;tab.pszText=const_cast<wchar_t*>(L"観測");
     TabCtrl_InsertItem(app.metadataTabs,TabCtrl_GetItemCount(app.metadataTabs),&tab);
-    observationMode=CreateWindowExW(0,L"COMBOBOX",L"",WS_CHILD|WS_VISIBLE|WS_TABSTOP|CBS_DROPDOWNLIST,0,0,140,180,app.side,reinterpret_cast<HMENU>(INT_PTR(ObservationMode)),GetModuleHandleW(nullptr),nullptr);
+    observationMode=CreateWindowExW(0,L"COMBOBOX",L"",WS_CHILD|WS_VISIBLE|WS_TABSTOP|CBS_DROPDOWNLIST|CBS_OWNERDRAWFIXED|CBS_HASSTRINGS,0,0,140,180,app.side,reinterpret_cast<HMENU>(INT_PTR(ObservationMode)),GetModuleHandleW(nullptr),nullptr);
     for(auto label:{L"オフ",L"標準（10秒）",L"高（2秒）"})SendMessageW(observationMode,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(label));
     SendMessageW(observationMode,CB_SETCURSEL,0,0);
     observationText=CreateWindowExW(WS_EX_CLIENTEDGE,MSFTEDIT_CLASS,L"",WS_CHILD|WS_VISIBLE|ES_MULTILINE|ES_READONLY|WS_VSCROLL|WS_HSCROLL|WS_TABSTOP,0,0,1,1,app.side,reinterpret_cast<HMENU>(INT_PTR(2702)),GetModuleHandleW(nullptr),nullptr);
@@ -261,7 +261,7 @@ void CreateObservation(){
     observationWrapButton=CreateWindowExW(0,L"BUTTON",L"",WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_AUTOCHECKBOX|BS_PUSHLIKE,0,0,1,1,app.side,reinterpret_cast<HMENU>(INT_PTR(2703)),GetModuleHandleW(nullptr),nullptr);
     observationAutoButton=CreateWindowExW(0,L"BUTTON",L"VRChat起動時に観測",WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_AUTOCHECKBOX,0,0,1,1,app.side,reinterpret_cast<HMENU>(INT_PTR(2704)),GetModuleHandleW(nullptr),nullptr);
     SendMessageW(observationText,EM_EXLIMITTEXT,0,600000);
-    SendMessageW(observationText,EM_SETBKGNDCOLOR,0,RGB(255,255,255));
+    SendMessageW(observationText,EM_SETBKGNDCOLOR,0,ThemeBackground());
     UpdateObservationWrap();
     SendMessageW(observationAutoButton,BM_SETCHECK,app.observationAuto?BST_CHECKED:BST_UNCHECKED,0);
     for(auto h:{observationMode,observationAutoButton,observationWrapButton,observationText,observationStatus})SendMessageW(h,WM_SETFONT,reinterpret_cast<WPARAM>(UiFont()),TRUE);
@@ -290,7 +290,7 @@ bool ObservationCommand(WPARAM command){
 }
 void RefreshObservationAppearance(){
     if(!observationText)return;
-    SendMessageW(observationText,EM_SETBKGNDCOLOR,0,app.darkTheme?RGB(0,0,0):RGB(255,255,255));
+    SendMessageW(observationText,EM_SETBKGNDCOLOR,0,ThemeBackground());
     RenderObservation(observationDisplay,false);
 }
 void ObservationTick(){

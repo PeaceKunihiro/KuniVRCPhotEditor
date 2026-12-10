@@ -11,23 +11,23 @@ const wchar_t* categories[]{L"通常",L"タグ別",L"人物別",L"人物別",L"�
 void ConfigureMdb(){if(app.manualCacheActive)++app.diskGeneration;CancelMdbApply(L"MDB設定の変更により中止しました。");app.idNames.Load(AppDataFile(AppDirectory(),L"IdDisplayNames.json"));app.mdb.Configure(RuntimeDataDirectory(AppDirectory(),L"MetadataDB"),{app.mdbEnabled,app.mdbMode,app.mdbCapacityMB},ReadMdbSource,[](const std::wstring& path){try{return static_cast<int>(app.disk.Probe(ThumbnailCache::Key(path)+L"|256x256|v2"));}catch(...){return -2;}});if(app.mdbEnabled)app.mdb.QueueCached(app.allFiles);RefreshMdbApplyUi();if(app.metadataTabs)Layout();}
 void ShowMdbDialog(const std::function<void(HWND)>& inspect){ShowCacheSettings(2,inspect);}
 void MdbTick(){static std::wstring reportedNames;auto nameError=app.idNames.Error();if(app.mdbEnabled&&!nameError.empty()&&nameError!=reportedNames&&IsWindowEnabled(app.window)&&!IsIconic(app.window)&&!app.saving){reportedNames=nameError;MessageBoxW(app.window,nameError.c_str(),L"対応表の読込み",MB_OK|MB_ICONWARNING);}if(nameError.empty())reportedNames.clear();static std::wstring reported;auto status=app.mdb.Status();if(status.deletionFailed&&!status.error.empty()&&status.error!=reported&&IsWindowEnabled(app.window)&&!IsIconic(app.window)&&!app.saving){reported=status.error;MessageBoxW(app.window,status.error.c_str(),L"MDB削除未完了",MB_OK|MB_ICONWARNING);}if(!status.deletionFailed)reported.clear();}
-void RequestCategory(int category){if(!app.mdbEnabled||category<1||category>6||app.folderPending||app.saving||app.backupBusy||app.batchLoading||app.sorting||app.searching)return;FlushSelectionUpdate();if(!GuardTransition([category]{RequestCategory(category);}))return;ResetCategoryView();app.restoreSelection=SelectedFiles();app.categoryMode=category==3?2:category;SaveSettings();StartSearch(app.appliedQuery);}
-void StartCategory(const std::vector<std::wstring>& files,const std::wstring& preserve){CancelSearch();Job job{13,app.generation};job.searchGeneration=app.searchGeneration;job.categoryMode=app.categoryMode;job.sortMode=app.sortMode;job.files=files;job.preserve=preserve;app.sorting=true;EnableWindow(app.list,FALSE);UpdateEditorControls();SetWindowTextW(app.searchButton,L"中止");SetActivity(L"MDBでカテゴリを準備しています…");Queue(std::move(job));}
+void RequestCategory(int category){if(!app.mdbEnabled||category<1||category>6||app.folderPending||app.saving||app.backupBusy||app.batchLoading)return;FlushSelectionUpdate();if(!GuardTransition([category]{RequestCategory(category);},true))return;CancelSearch();ResetCategoryView();app.restoreSelection=SelectedFiles();app.categoryMode=category==3?2:category;SaveSettings();StartSearch(app.appliedQuery);}
+void StartCategory(const std::vector<std::wstring>& files,const std::wstring& preserve){auto category=app.categoryMode;CancelSearch();app.categoryMode=category;Job job{13,app.generation};job.searchGeneration=app.searchGeneration;job.categoryMode=app.categoryMode;job.sortMode=app.sortMode;job.files=files;job.preserve=preserve;app.sorting=true;app.mdb.SetDisplayBusy(true);EnableWindow(app.list,FALSE);UpdateEditorControls();SetWindowTextW(app.searchButton,L"中止");SetActivity(L"MDBでカテゴリを準備しています…");Queue(std::move(job));}
 void RunCategory(const Job& job,Result& result){
     auto active=[&]{return !app.stopping&&job.generation==app.currentGeneration&&job.searchGeneration==app.currentSearchGeneration;};
     auto files=job.files;SortFiles(files,job.sortMode,active);std::vector<MdbRecord> records(files.size());std::vector<char> failed(files.size());std::atomic<size_t> next{0},done{0};std::vector<std::future<void>> workers;
-    for(int w=0;w<2;++w)workers.push_back(std::async(std::launch::async,[&]{auto init=RoInitialize(RO_INIT_MULTITHREADED);for(;;){auto n=next++;if(n>=files.size()||!active())break;try{records[n]=app.mdb.Read(files[n],-1,false,job.categoryMode==2||job.categoryMode==3);failed[n]=records[n].failed;std::wstring().swap(records[n].text);}catch(...){failed[n]=true;records[n].failed=true;records[n].path=files[n];}auto count=++done;if(count%25==0){Result p;p.job.kind=13;p.job.generation=job.generation;p.job.searchGeneration=job.searchGeneration;p.progress=true;p.text=L"カテゴリ準備中: "+std::to_wstring(count)+L" / "+std::to_wstring(files.size());QueueProgress(std::move(p));}}if(SUCCEEDED(init))RoUninitialize();}));for(auto& w:workers)w.get();if(!active())return;
-    if(job.categoryMode==2||job.categoryMode==3){BuildPersonView(records,app.idNames.Snapshot(),L"",result);result.personRecords=std::move(records);return;}
+    for(int w=0;w<2;++w)workers.push_back(std::async(std::launch::async,[&]{auto init=RoInitialize(RO_INIT_MULTITHREADED);for(;;){auto n=next++;if(n>=files.size()||!active())break;try{records[n]=app.mdb.Read(files[n],-1,false,job.categoryMode==2||job.categoryMode==3,active);failed[n]=records[n].failed;std::wstring().swap(records[n].text);}catch(const MdbReadCancelled&){break;}catch(...){failed[n]=true;records[n].failed=true;records[n].path=files[n];}auto count=++done;if(count%25==0){Result p;p.job.kind=13;p.job.generation=job.generation;p.job.searchGeneration=job.searchGeneration;p.progress=true;p.text=L"カテゴリ準備中: "+std::to_wstring(count)+L" / "+std::to_wstring(files.size());QueueProgress(std::move(p));}}if(SUCCEEDED(init))RoUninitialize();}));for(auto& w:workers)w.get();if(!active())return;
+    if(job.categoryMode==2||job.categoryMode==3){BuildPersonView(records,app.idNames.Snapshot(),L"",result,active);result.personRecords=std::move(records);return;}
     struct Group {std::wstring label;std::vector<std::pair<std::wstring,bool>> files;};std::map<std::wstring,Group> groups;int axis=job.categoryMode-1;bool idAxis=axis==1||axis==3||axis==4;auto aliases=app.idNames.Snapshot();
     std::set<std::wstring> seen;
-    for(size_t n=0;n<records.size();++n){auto& row=records[n];auto path=files[n];if(!seen.insert(PathKeyForMdb(path)).second)continue;
+    for(size_t n=0;n<records.size();++n){if(!active())return;auto& row=records[n];auto path=files[n];if(!seen.insert(PathKeyForMdb(path)).second)continue;
         std::set<std::wstring> values;if(!row.backup&&!failed[n])for(auto& t:row.terms)if(t.axis==axis){auto key=idAxis?CanonicalDisplayId(t.value):t.value;if(idAxis){auto type=DisplayIdType(key);if((axis==1&&type!=L"person")||(axis==3&&type!=L"world")||(axis==4&&type!=L"group"))key.clear();}if(!key.empty())values.insert(key);}
         if(values.empty()){auto key=row.backup?L"\uffff3":failed[n]?L"\uffff2":L"\uffff1";auto& g=groups[key];g.label=row.backup?L"バックアップ（MDB対象外）":failed[n]?L"読取り失敗":L"情報なし";g.files.push_back({path,false});continue;}
         for(auto& value:values){auto& g=groups[value];auto found=aliases.find(value);g.label=idAxis&&found!=aliases.end()?found->second:value;g.files.push_back({path,values.size()>1});}
     }
     // Labels are presentation only; identity remains the category's exact value/ID.
-    std::vector<std::wstring> order;for(auto& g:groups)order.push_back(g.first);std::stable_sort(order.begin(),order.end(),[&](auto& a,auto& b){bool am=a[0]==L'\uffff',bm=b[0]==L'\uffff';if(am!=bm)return !am;if(am&&bm)return a<b;int c=CompareStringOrdinal(groups[a].label.c_str(),-1,groups[b].label.c_str(),-1,TRUE);return c==CSTR_LESS_THAN||(c==CSTR_EQUAL&&a<b);});
-    for(auto& key:order)for(auto& file:groups[key].files){result.files.push_back(file.first);result.mdbRows.push_back({key,groups[key].label,file.second});}
+    std::vector<std::wstring> order;for(auto& g:groups)order.push_back(g.first);std::stable_sort(order.begin(),order.end(),[&](auto& a,auto& b){if(!active())throw MdbReadCancelled();bool am=a[0]==L'\uffff',bm=b[0]==L'\uffff';if(am!=bm)return !am;if(am&&bm)return a<b;int c=CompareStringOrdinal(groups[a].label.c_str(),-1,groups[b].label.c_str(),-1,TRUE);return c==CSTR_LESS_THAN||(c==CSTR_EQUAL&&a<b);});
+    for(auto& key:order)for(auto& file:groups[key].files){if(!active())return;result.files.push_back(file.first);result.mdbRows.push_back({key,groups[key].label,file.second});}
 }
 namespace {
 struct CategorySpan{int id,first,last;std::wstring key;};
@@ -50,19 +50,19 @@ std::vector<std::wstring> PersonOrder(const std::map<std::wstring,std::wstring>&
 }
 bool GroupExpanded(int id){return !(ListView_GetGroupState(app.list,id,LVGS_COLLAPSED)&LVGS_COLLAPSED);}
 }
-void BuildPersonView(const std::vector<MdbRecord>& records,const IdNameTable& aliases,const std::wstring& priority,Result& result){
-    auto labels=PersonLabels(records,aliases);auto order=PersonOrder(labels);
+void BuildPersonView(const std::vector<MdbRecord>& records,const IdNameTable& aliases,const std::wstring& priority,Result& result,const std::function<bool()>& active){
+    if(active&&!active())return;auto labels=PersonLabels(records,aliases);if(active&&!active())return;auto order=PersonOrder(labels);
     auto selected=std::find(order.begin(),order.end(),priority);if(selected!=order.end())std::rotate(order.begin(),selected,selected+1);
     std::map<std::wstring,size_t> rank;for(size_t i=0;i<order.size();++i)rank[order[i]]=i;
     std::map<std::wstring,std::vector<const MdbRecord*>> assigned;std::set<std::wstring> seen;
-    for(auto& record:records){if(!seen.insert(PathKeyForMdb(record.path)).second)continue;std::wstring key;
+    for(auto& record:records){if(active&&!active())return;if(!seen.insert(PathKeyForMdb(record.path)).second)continue;std::wstring key;
         if(record.backup)key=L"\uffff3";else if(record.failed)key=L"\uffff2";
         else {size_t best=order.size();for(auto& term:record.terms)if(term.axis==6){auto found=rank.find(term.value);if(found!=rank.end()&&found->second<best){best=found->second;key=term.value;}}if(key.empty())key=L"\uffff1";}
         assigned[key].push_back(&record);
     }
     labels[L"\uffff1"]=L"モデル候補なし";labels[L"\uffff2"]=L"読取り失敗";labels[L"\uffff3"]=L"バックアップ（MDB対象外）";
     order.insert(order.end(),{L"\uffff1",L"\uffff2",L"\uffff3"});result.files.clear();result.mdbRows.clear();
-    for(auto& key:order)for(auto record:assigned[key]){result.files.push_back(record->path);result.mdbRows.push_back({key,labels[key],false});}
+    for(auto& key:order)for(auto record:assigned[key]){if(active&&!active())return;result.files.push_back(record->path);result.mdbRows.push_back({key,labels[key],false});}
 }
 void CaptureCategoryState(){if(app.collapseReset||app.categoryCommitting||!app.list)return;for(auto& span:spans)expanded[span.key]=GroupExpanded(span.id);}
 void ResetCategoryView(){app.priorityPerson.clear();app.personRecords.clear();app.personChoices.clear();expanded.clear();savedExpanded.clear();app.collapseReset=true;personScroll=0;}

@@ -1,12 +1,17 @@
-﻿#include "ViewerRuntime.h"
+#include "ViewerRuntime.h"
 #include <unordered_set>
 namespace {
 bool Active(const Job& j){return !app.stopping&&j.generation==app.currentGeneration&&((j.kind!=6&&j.kind!=12&&j.kind!=13)||j.searchGeneration==app.currentSearchGeneration)&&(j.kind!=10||j.selection==app.currentSelection)&&(j.kind!=14||MdbApplyCurrent(j));}
-void Deliver(Result result){if(!Active(result.job))return;std::unique_lock<std::mutex> lock(app.mutex);app.wake.wait(lock,[&]{return app.stopping||app.results.size()<32;});if(app.stopping)return;bool notify=app.results.empty();app.results.push_back(std::move(result));if(notify)PostMessageW(app.window,WM_RESULTS,0,0);}
+void Deliver(Result result){if(!Active(result.job))return;std::unique_lock<std::mutex> lock(app.mutex);app.wake.wait(lock,[&]{return app.stopping||app.results.size()<32;});if(!Active(result.job))return;bool notify=app.results.empty();app.results.push_back(std::move(result));if(notify)PostMessageW(app.window,WM_RESULTS,0,0);}
 }
 bool SearchContains(const std::wstring& text,const std::wstring& query){if(query.empty())return true;return FindNLSStringEx(LOCALE_NAME_INVARIANT,FIND_FROMSTART|NORM_IGNORECASE,text.c_str(),static_cast<int>(text.size()),query.c_str(),static_cast<int>(query.size()),nullptr,nullptr,nullptr,0)>=0;}
-void CancelSearch(){if(app.sorting){app.sorting=false;app.categoryMode=app.mdbEnabled?app.displayCategoryMode:0;SaveSettings(false);StopActivity();EnableWindow(app.list,TRUE);UpdateEditorControls();}++app.searchGeneration;app.currentSearchGeneration=app.searchGeneration;app.searching=false;{std::lock_guard<std::mutex> lock(app.mutex);app.jobs.erase(std::remove_if(app.jobs.begin(),app.jobs.end(),[](auto& j){return j.kind==6||j.kind==12||j.kind==13;}),app.jobs.end());}SetWindowTextW(app.searchButton,L"検索");app.wake.notify_all();}
-void StartSearch(const std::wstring& query,const std::wstring& preserve){FlushSelectionUpdate();if(app.folder.empty()||app.folderPending||app.saving||app.backupBusy)return;if(!GuardTransition([query,preserve]{StartSearch(query,preserve);}))return;CancelSearch();Job job{6,app.generation};job.query=query;job.metadataSearch=app.metadataSearch;job.useMdb=app.mdbEnabled;for(auto& file:app.allFiles)if(ShowImage(file))job.files.push_back(file);job.searchGeneration=app.searchGeneration;job.preserve=!preserve.empty()?preserve:app.selected>=0?app.files[app.selected]:L"";app.searchQuery=query;app.searching=true;UpdateEditorControls();SetWindowTextW(app.searchButton,L"中止");Queue(std::move(job));Counts(L"検索中…");}
+void CancelSearch(){
+    bool busy=app.sorting||app.searching;++app.searchGeneration;app.currentSearchGeneration=app.searchGeneration;
+    app.sorting=app.searching=false;if(busy)app.categoryMode=app.mdbEnabled?app.displayCategoryMode:0;
+    {std::lock_guard<std::mutex> lock(app.mutex);app.jobs.erase(std::remove_if(app.jobs.begin(),app.jobs.end(),[](auto& j){return j.kind==6||j.kind==12||j.kind==13;}),app.jobs.end());}
+    SetWindowTextW(app.searchButton,L"検索");EnableWindow(app.list,TRUE);if(busy){SaveSettings(false);StopActivity();}UpdateEditorControls();UpdateMdbDisplayPriority();app.wake.notify_all();
+}
+void StartSearch(const std::wstring& query,const std::wstring& preserve){FlushSelectionUpdate();if(app.folder.empty()||app.folderPending||app.saving||app.backupBusy)return;if(!GuardTransition([query,preserve]{StartSearch(query,preserve);}))return;auto category=app.categoryMode;CancelSearch();app.categoryMode=category;Job job{6,app.generation};job.query=query;job.metadataSearch=app.metadataSearch;job.useMdb=app.mdbEnabled;for(auto& file:app.allFiles)if(ShowImage(file))job.files.push_back(file);job.searchGeneration=app.searchGeneration;job.preserve=!preserve.empty()?preserve:app.selected>=0?app.files[app.selected]:L"";app.searchQuery=query;app.searching=true;app.mdb.SetDisplayBusy(true);UpdateEditorControls();SetWindowTextW(app.searchButton,L"中止");Queue(std::move(job));Counts(L"検索中…");}
 void CommitDisplay(std::vector<std::wstring> files,const std::wstring& preserve){
     CaptureCategoryState();
     if(app.categoryMode&&app.mdbEnabled&&!app.categoryCommitting&&!files.empty()){app.categoryCommitting=true;app.mdbRows.clear();CommitDisplay(files,preserve);app.categoryCommitting=false;app.restoreSelection=SelectedFiles();StartCategory(files,preserve);return;}
@@ -28,10 +33,10 @@ void SearchWorker(){WorkerLifetime lifetime;auto initialized=RoInitialize(RO_INI
         else if(job.kind==14){ReadMdbApply(job,result);}
         else if(job.kind==13){RunCategory(job,result);}
         else if(job.kind==12){result.files=job.files;SortFiles(result.files,job.sortMode,[&]{return Active(job);});}
-        else if(job.kind==6){int examined=0;for(auto& file:job.files){if(!Active(job))break;bool hit=SearchContains(fs::path(file).filename().wstring(),job.query);if(!hit&&job.metadataSearch){try{if(job.useMdb){hit=SearchContains(app.mdb.Read(file).text,job.query);}else{auto revision=ThumbnailCache::Key(file);auto summary=ReadPhotoSummary(file);std::wstring metadata=summary.xmpDetail;for(size_t i=3;i<summary.values.size();++i)metadata+=L"\n"+summary.values[i];
+        else if(job.kind==6){int examined=0;for(auto& file:job.files){if(!Active(job))break;bool hit=SearchContains(fs::path(file).filename().wstring(),job.query);if(!hit&&job.metadataSearch){try{if(job.useMdb){hit=SearchContains(app.mdb.Read(file,-1,true,false,[&]{return Active(job);}).text,job.query);}else{auto revision=ThumbnailCache::Key(file);auto summary=ReadPhotoSummary(file);std::wstring metadata=summary.xmpDetail;for(size_t i=3;i<summary.values.size();++i)metadata+=L"\n"+summary.values[i];
                     if(factory&&!Same(fs::path(file).extension().wstring(),L".webp")){ComPtr<IWICBitmapDecoder> decoder;if(SUCCEEDED(factory->CreateDecoderFromFilename(file.c_str(),nullptr,GENERIC_READ,WICDecodeMetadataCacheOnDemand,&decoder))){ComPtr<IWICBitmapFrameDecode> frame;if(SUCCEEDED(decoder->GetFrame(0,&frame))){ComPtr<IWICMetadataQueryReader> reader;if(SUCCEEDED(frame->GetMetadataQueryReader(&reader))){int count=0;bool unsupported=false,failed=false;Metadata(reader.Get(),L"",metadata,0,count,unsupported,failed);}}}}
                     if(revision!=ThumbnailCache::Key(file))throw std::runtime_error("Search input changed");hit=SearchContains(metadata,job.query);}}catch(...){++result.failures;}}
-                if(job.useMdb)app.mdb.Queue(file);if(hit)result.files.push_back(file);if(++examined%25==0){Result progress;progress.job.kind=job.kind;progress.job.generation=job.generation;progress.job.selection=job.selection;progress.job.searchGeneration=job.searchGeneration;progress.progress=true;progress.text=L"検索中: "+std::to_wstring(examined)+L" / "+std::to_wstring(job.files.size());if(Active(job))QueueProgress(std::move(progress));}}
+                if(!Active(job))break;if(job.useMdb)app.mdb.Queue(file);if(hit)result.files.push_back(file);if(++examined%25==0){Result progress;progress.job.kind=job.kind;progress.job.generation=job.generation;progress.job.selection=job.selection;progress.job.searchGeneration=job.searchGeneration;progress.progress=true;progress.text=L"検索中: "+std::to_wstring(examined)+L" / "+std::to_wstring(job.files.size());if(Active(job))QueueProgress(std::move(progress));}}
                 SortFiles(result.files,job.sortMode,[&]{return Active(job);});
             }else if(job.kind==7)result.backups=FindBackups(job.path,job.destination);
             else if(job.kind==8){std::lock_guard<std::recursive_mutex> budgetLock(BackupStorageMutex());auto records=ReadBackupLedger(job.destination);for(auto& path:job.files){if(app.stopping)break;auto candidate=std::find_if(job.backups.begin(),job.backups.end(),[&](auto& c){return c.path==path;});bool unchanged=false;try{unchanged=candidate!=job.backups.end()&&candidate->sourceKey==ThumbnailCache::Key(path)&&(SameFolderAddress(fs::path(path).parent_path().wstring(),job.path)||fs::path(path).parent_path()==BackupStorageFolder(job.destination));}catch(...){}
@@ -47,15 +52,15 @@ void SortFiles(std::vector<std::wstring>& files,int mode,const std::function<boo
     struct Entry{std::wstring path,name;ULONGLONG created=0;bool valid=false;};std::vector<Entry> entries;entries.reserve(files.size());
     for(auto& file:files){if(active&&!active())return;Entry e;e.path=file;e.name=fs::path(file).filename().wstring();if(mode>=2){WIN32_FILE_ATTRIBUTE_DATA data{};e.valid=GetFileAttributesExW(file.c_str(),GetFileExInfoStandard,&data)!=FALSE;if(e.valid)e.created=(ULONGLONG(data.ftCreationTime.dwHighDateTime)<<32)|data.ftCreationTime.dwLowDateTime;}entries.push_back(std::move(e));}
     auto name=[](const Entry& a,const Entry& b){int n=_wcsicmp(a.name.c_str(),b.name.c_str());if(!n)n=wcscmp(a.name.c_str(),b.name.c_str());if(!n)n=wcscmp(a.path.c_str(),b.path.c_str());return n;};
-    std::stable_sort(entries.begin(),entries.end(),[&](auto& a,auto& b){if(mode<2)return mode==0?name(a,b)<0:name(a,b)>0;if(a.valid!=b.valid)return a.valid;if(a.valid&&a.created!=b.created)return mode==2?a.created<b.created:a.created>b.created;return name(a,b)<0;});
+    size_t comparisons=0;std::stable_sort(entries.begin(),entries.end(),[&](auto& a,auto& b){if(active&&!(++comparisons%256)&&!active())throw MdbReadCancelled();if(mode<2)return mode==0?name(a,b)<0:name(a,b)>0;if(a.valid!=b.valid)return a.valid;if(a.valid&&a.created!=b.created)return mode==2?a.created<b.created:a.created>b.created;return name(a,b)<0;});
     if(active&&!active())return;for(size_t i=0;i<entries.size();++i)files[i]=std::move(entries[i].path);
 }
 void RequestSort(int mode){
-    if(mode<0||mode>3||app.saving||app.backupBusy||app.sorting||app.folderPending||app.batchLoading)return;
-    if(app.searching){Counts(L"検索完了後に並べ替えてください。");return;}
-    FlushSelectionUpdate();if(!GuardTransition([mode]{RequestSort(mode);}))return;
-    app.editing=false;UpdateEditorControls();Layout();
+    if(mode<0||mode>3||app.saving||app.backupBusy||app.folderPending||app.batchLoading)return;
+
+    FlushSelectionUpdate();if(!GuardTransition([mode]{RequestSort(mode);},true))return;
+    CancelSearch();app.editing=false;UpdateEditorControls();Layout();
     if(app.allFiles.empty()){app.categoryMode=0;app.sortMode=mode;SaveSettings();return;}
-    CancelSearch();Job job{12,app.generation};job.sortMode=mode;job.searchGeneration=app.searchGeneration;job.files=app.allFiles;job.destinations=app.files;
-    app.sorting=true;EnableWindow(app.list,FALSE);UpdateEditorControls();SetActivity(L"並べ替え中…");Queue(std::move(job));
+    Job job{12,app.generation};job.sortMode=mode;job.searchGeneration=app.searchGeneration;job.files=app.allFiles;job.destinations=app.files;
+    app.sorting=true;app.mdb.SetDisplayBusy(true);EnableWindow(app.list,FALSE);UpdateEditorControls();SetActivity(L"並べ替え中…");Queue(std::move(job));
 }

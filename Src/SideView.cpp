@@ -9,10 +9,10 @@ bool Observing(){return app.metadataTabs&&TabCtrl_GetCurSel(app.metadataTabs)==(
 void ScrollSide(int next){app.sideScroll=std::clamp(next,0,std::max(0,app.sideContent));LayoutSideView();}
 void PaintVerticalTab(DRAWITEMSTRUCT* draw){
     int selected=TabCtrl_GetCurSel(app.metadataTabs),index=int(draw->CtlID)-TabBase;
-    auto r=draw->rcItem;auto brush=CreateSolidBrush(index==selected?GetSysColor(COLOR_BTNFACE):ThemeBackground());
-    if(UsesBackdrop(draw->hwndItem))PaintBackdrop(draw->hwndItem,draw->hDC,r);else FillRect(draw->hDC,&r,brush);DeleteObject(brush);auto border=CreateSolidBrush(ThemeForeground());FrameRect(draw->hDC,&r,border);if(UsesBackdrop(draw->hwndItem)&&index==selected){auto inner=r;InflateRect(&inner,-2,-2);FrameRect(draw->hDC,&inner,border);}DeleteObject(border);
+    auto r=draw->rcItem;auto brush=CreateSolidBrush(ThemeBackground());
+    if(UsesBackdrop(draw->hwndItem))PaintBackdrop(draw->hwndItem,draw->hDC,r);else FillRect(draw->hDC,&r,brush);DeleteObject(brush);auto border=CreateSolidBrush(ThemeForeground());FrameRect(draw->hDC,&r,border);if(index==selected){auto inner=r;InflateRect(&inner,-2,-2);FrameRect(draw->hDC,&inner,border);}DeleteObject(border);
     int saved=SaveDC(draw->hDC);SelectObject(draw->hDC,UiFont());SetBkMode(draw->hDC,TRANSPARENT);SetTextColor(draw->hDC,UsesBackdrop(draw->hwndItem)?ThemeForeground():index==selected?GetSysColor(COLOR_BTNTEXT):ThemeForeground());
-    auto text=Text(draw->hwndItem);DrawTextW(draw->hDC,text.c_str(),-1,&r,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS);if(draw->itemState&ODS_FOCUS){InflateRect(&r,-3,-3);DrawFocusRect(draw->hDC,&r);}RestoreDC(draw->hDC,saved);
+    SetTextColor(draw->hDC,ThemeForeground());auto text=Text(draw->hwndItem);DrawTextW(draw->hDC,text.c_str(),-1,&r,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS);if(draw->itemState&ODS_FOCUS){InflateRect(&r,-3,-3);DrawFocusRect(draw->hDC,&r);}RestoreDC(draw->hDC,saved);
 }
 LRESULT CALLBACK SideProc(HWND h,UINT m,WPARAM wp,LPARAM lp){
     if(m==WM_SIZE){if(!UiRepaintActive())LayoutSideView();return 0;}
@@ -39,7 +39,7 @@ HWND SideHit(POINT point){MapWindowPoints(app.window,app.side,&point,1);return C
 void CreateSideView(){
     WNDCLASSW wc{};wc.hInstance=GetModuleHandleW(nullptr);wc.lpszClassName=L"KuniSideView";wc.lpfnWndProc=SideProc;wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);RegisterClassW(&wc);
     app.side=CreateWindowExW(WS_EX_CONTROLPARENT,wc.lpszClassName,L"",WS_CHILD|WS_VISIBLE|WS_VSCROLL|WS_CLIPCHILDREN|WS_CLIPSIBLINGS,0,0,1,1,app.window,nullptr,wc.hInstance,nullptr);
-    app.sideSelector=CreateWindowExW(0,L"COMBOBOX",L"",WS_CHILD|CBS_DROPDOWNLIST|WS_TABSTOP|WS_VSCROLL,0,0,1,200,app.side,reinterpret_cast<HMENU>(2690),wc.hInstance,nullptr);SendMessageW(app.sideSelector,WM_SETFONT,reinterpret_cast<WPARAM>(UiFont()),FALSE);
+    app.sideSelector=CreateWindowExW(0,L"COMBOBOX",L"",WS_CHILD|CBS_DROPDOWNLIST|CBS_OWNERDRAWFIXED|CBS_HASSTRINGS|WS_TABSTOP|WS_VSCROLL,0,0,1,200,app.side,reinterpret_cast<HMENU>(2690),wc.hInstance,nullptr);SendMessageW(app.sideSelector,WM_SETFONT,reinterpret_cast<WPARAM>(UiFont()),FALSE);
     for(int i=0;i<5;++i){app.verticalTabs[i]=CreateWindowExW(0,L"BUTTON",L"",WS_CHILD|WS_TABSTOP|BS_OWNERDRAW,0,0,1,1,app.side,reinterpret_cast<HMENU>(INT_PTR(TabBase+i)),wc.hInstance,nullptr);SendMessageW(app.verticalTabs[i],WM_SETFONT,reinterpret_cast<WPARAM>(UiFont()),FALSE);}
 }
 void ResetSideScroll(){app.sideScroll=app.sideWheel=observationWheel=0;}

@@ -1,4 +1,4 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ItemGroup Label="ProjectConfigurations">
     <ProjectConfiguration Include="Debug|Win32">
@@ -256,7 +256,7 @@
   <ItemGroup>
     <ResourceCompile Include="Src\KuniVRCPhotEditor.rc" />
     <ClInclude Include="Src\resource.h" />
-    <ClInclude Include="Src\GuiShell.inl" />
+    <ClInclude Include="Src\GuiShell.inl" /><ClInclude Include="Src\MdbSchedulingTests.inl" />
     <Image Include="Assets\KuniVRCPhotEditor.ico" />
     <None Include="Assets\KuniVRCPhotEditorIcon_A.png" />
   </ItemGroup>

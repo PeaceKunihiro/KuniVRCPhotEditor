@@ -1,4 +1,4 @@
-﻿#include "ViewerRuntime.h"
+#include "ViewerRuntime.h"
 #include "CacheExchange.h"
 #include "MyList.h"
 #include "BackupManager.h"
@@ -24,9 +24,9 @@ void CompleteManualCache(bool cancelled){
         L"枚";
     if(app.memoryCache)text+=L"\r\nメモリ: "+std::to_wstring(app.manualMemoryCount)+L"枚";
     if(app.manualCacheDisk)text+=L"\r\nディスク: "+std::to_wstring(app.manualDiskCount)+L"枚（未保持 "+std::to_wstring(count-app.manualDiskCount)+L"枚）";
-    if(app.manualCacheMdb)text+=L"\r\nMDB: "+std::to_wstring(app.manualMdbCount)+L"枚（未保持 "+std::to_wstring(count-app.manualMdbCount)+L"枚、バックアップ画像は対象外）";
+    if(app.manualCacheMdb)text+=L"\r\nMDB構築は別のバックグラウンド処理です。完了は別途通知します。";
     text+=L"\r\n各件数は既存の保持分を含みます。";
-    bool skipped=(app.memoryCache&&app.manualMemoryCount<count)||(app.manualCacheDisk&&app.manualDiskCount<count)||(app.manualCacheMdb&&app.manualMdbCount<count);
+    bool skipped=(app.memoryCache&&app.manualMemoryCount<count)||(app.manualCacheDisk&&app.manualDiskCount<count);
     if(skipped)text+=L"\r\n容量上限・優先対象・対象外画像・読取り／保存失敗により、保持できない画像があります。既存項目の追い出しは行いません。";
     if(app.manualCacheErrors)text+=L"\r\n読取り／処理失敗: "+std::to_wstring(app.manualCacheErrors)+L"枚";
     app.manualCacheActive=false;app.manualCacheWaiting=false;app.manualCacheFiles.clear();
@@ -35,22 +35,26 @@ void CompleteManualCache(bool cancelled){
 }
 }
 void StartManualCache(bool notify){
-    if(app.manualCacheActive||app.folder.empty()||app.folderPending||app.saving||app.backupBusy||app.sorting)return;
-    if(!app.memoryCache&&!app.diskCache&&!app.mdbEnabled){Counts(L"キャッシュ設定で対象を有効にしてください。");return;}
+    if(app.manualCacheActive||app.folder.empty()||app.folderPending||app.saving||app.backupBusy)return;
+    if(app.mylistView||GuiShellManaging()){Counts(L"通常のフォルダー表示で実行してください。");return;}
+    if(!app.memoryCache&&!app.diskCache&&!app.mdbEnabled){Counts(L"MDBは無効のため構築をスキップしました。キャッシュ設定で対象を有効にしてください。");if(notify)MessageBoxW(app.window,L"MDBは無効のため構築をスキップしました。キャッシュ設定で対象を有効にしてください。",L"キャッシュする",MB_OK);return;}
     auto files=app.allFiles;
     if(files.empty()){MessageBoxW(app.window,L"表示中のフォルダーに対象画像がありません。",L"キャッシュする",MB_OK|MB_ICONINFORMATION);return;}
     SortFiles(files,0);
     std::wstring text=L"表示中フォルダー直下の画像をファイル名順にキャッシュへ追加します。サブフォルダーは含みません。\r\n対象: ";
     if(app.memoryCache)text+=L"メモリ";
     if(app.diskCache)text+=L"・ディスクサムネイル";
-    if(app.mdbEnabled)text+=L"・MDB";
+    if(app.mdbEnabled)text+=L"・MDB（別途バックグラウンド構築）";else text+=L"\r\nMDBは無効のため構築をスキップします。";
     text+=L"\r\nOFFのキャッシュ設定は変更しません。既存の保持分を残し、設定容量の空きに収まる画像のみ追加します。";
     if(app.bookmarkCache)text+=L"\r\nブックマーク優先は維持し、既存のブックマーク対象キャッシュも削除しません。";
     if(notify)MessageBoxW(app.window,text.c_str(),L"キャッシュする",MB_OK|MB_ICONINFORMATION);
+    bool mdbStarted=app.mdbEnabled&&app.mdb.QueueBuild(app.folder,files,notify);
+    if(app.mdbEnabled&&!mdbStarted&&notify)MessageBoxW(app.window,L"MDB構築を開始できませんでした。MDB設定を確認してください。",L"MDB構築",MB_OK);
+    if(!app.memoryCache&&!app.diskCache){Counts(mdbStarted?L"MDBバックグラウンド構築を開始しました。":L"MDB構築を開始できませんでした。");return;}
     app.manualCacheFiles=std::move(files);app.manualCacheCursor=app.manualMemoryCount=app.manualDiskCount=app.manualMdbCount=app.manualCacheErrors=0;
     app.manualCacheNotify=notify;app.manualCacheThumbnailGeneration=app.thumbnailGeneration;
     app.manualCacheGeneration=app.generation;app.manualCacheDiskGeneration=app.diskGeneration;
-    app.manualCacheDisk=app.diskCache;app.manualCacheMdb=app.mdbEnabled;
+    app.manualCacheDisk=app.diskCache;app.manualCacheMdb=mdbStarted;
     app.manualCacheActive=true;app.manualCacheWaiting=false;
     Counts(L"キャッシュ追加を開始: "+std::to_wstring(app.manualCacheFiles.size())+L"枚");
     ScheduleBookmarkPrefetch();
@@ -68,12 +72,12 @@ void ScheduleBookmarkPrefetch(){
         if(app.generation!=app.manualCacheGeneration||app.diskGeneration!=app.manualCacheDiskGeneration||app.thumbnailGeneration!=app.manualCacheThumbnailGeneration){CompleteManualCache(true);}
         else if(app.manualCacheCursor>=app.manualCacheFiles.size()){CompleteManualCache(false);return;}
         else {
-            if(app.manualCacheWaiting||app.closing||app.stopping||app.saving||app.backupBusy||app.sorting)return;
+            if(app.manualCacheWaiting||app.closing||app.stopping||app.saving||app.backupBusy)return;
             std::lock_guard<std::mutex> lock(app.mutex);
             if(app.thumbnailActive||std::any_of(app.jobs.begin(),app.jobs.end(),[](auto& j){return j.kind==1;}))return;
             Job job{1,app.generation,0,-1,app.manualCacheFiles[app.manualCacheCursor],L"",app.thumbnailGeneration,256};
             job.diskPrefetch=true;job.manualCache=true;job.diskGeneration=app.diskGeneration;
-            job.manualDisk=app.manualCacheDisk;job.manualMdb=app.manualCacheMdb;
+            job.manualDisk=app.manualCacheDisk;job.manualMdb=false;
             app.manualCacheWaiting=true;app.jobs.push_back(std::move(job));app.wake.notify_all();return;
         }
     }
@@ -85,3 +89,14 @@ void ScheduleBookmarkPrefetch(){
     ++app.diskPrefetchCount;app.jobs.push_back(std::move(job));app.wake.notify_all();
 }
 void ShowDiskCacheDialog(const std::function<void(HWND)>& inspect){ShowCacheSettings(1,inspect);}
+
+void PollManualMdbBuild(){
+    static std::vector<MdbBuildResult> ready;static std::wstring previous;
+    for(auto& result:app.mdb.TakeBuildResults())ready.push_back(std::move(result));
+    auto status=app.mdb.Status();std::wstring text;
+    if(status.buildTotal)text=L"MDBバックグラウンド構築: "+std::to_wstring(status.buildDone)+L" / "+std::to_wstring(status.buildTotal)+(status.buildPaused?L"（表示処理を優先して待機中）":L"");
+    if(text!=previous){previous=text;if(!text.empty())Counts(text);}
+    if(app.sorting||app.searching||app.saving||app.backupBusy||app.folderPending||app.closing)return;
+    auto results=std::move(ready);ready.clear();
+    for(auto& r:results){auto message=(r.cancelled?std::wstring(L"MDBバックグラウンド構築を中止しました。"):std::wstring(L"MDBバックグラウンド構築が完了しました。"))+L"\r\n"+r.folder+L"\r\n処理: "+std::to_wstring(r.done)+L" / "+std::to_wstring(r.total)+L"枚\r\n保持済み: "+std::to_wstring(r.saved)+L"枚 / 未保持・対象外: "+std::to_wstring(r.skipped)+L"枚 / 失敗: "+std::to_wstring(r.failed)+L"枚\r\n確定済みデータは保持します。容量上限・保護対象・読取り状態により未保持の画像があります。";Counts(message);if(r.notify)MessageBoxW(app.window,message.c_str(),L"MDB構築",MB_OK|((r.failed||r.skipped)?MB_ICONWARNING:MB_ICONINFORMATION));}
+}
