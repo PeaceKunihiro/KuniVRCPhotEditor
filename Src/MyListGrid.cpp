@@ -1,6 +1,7 @@
-﻿#include "MyListInternal.h"
+#include "MyListInternal.h"
 #include "MyListGrid.h"
 #include "ImageDecode.h"
+#include "ImageGridAppearance.h"
 #include "Performance.h"
 namespace mylist {
 Grid::Grid(HWND parent,int id,std::shared_ptr<Store> value):store(std::move(value)){
@@ -12,6 +13,7 @@ Grid::~Grid(){
  if(worker.joinable())worker.join();if(IsWindow(list))ListView_SetImageList(list,nullptr,LVSIL_NORMAL);if(images)ImageList_Destroy(images);
 }
 void Grid::Images(){
+ SetImageGridSpacing(list,width,tile);
  // Reserve before creating native image storage; actual allocation is measured as in the viewer.
  int count=int(std::min<uint64_t>(128,AvailableRam()/4/std::max(1,width*ThumbnailHeight(width)*8)));
  count=std::max(0,count);auto reserve=ReserveRam(uint64_t(count+5)*width*ThumbnailHeight(width)*8,false);
@@ -20,22 +22,30 @@ void Grid::Images(){
  if(!next)return;auto bitmap=Thumbnail({},width);bool ok=bitmap&&ImageList_Add(next,bitmap,nullptr)==0&&ImageList_SetImageCount(next,count+1);if(bitmap)DeleteObject(bitmap);
  size_t bytes=0;try{if(ok)bytes=ImageListBytes(next);}catch(...){ok=false;}
  if(!ok||bytes>reserve->bytes){ImageList_Destroy(next);return;}
- ShrinkReservation(reserve,bytes);auto old=ListView_SetImageList(list,next,LVSIL_NORMAL);images=next;imageRam=std::move(reserve);if(old)ImageList_Destroy(old);owners.assign(count,-1);SetImageGridSpacing(list,width,false,1);
+ ShrinkReservation(reserve,bytes);auto old=ListView_SetImageList(list,next,LVSIL_NORMAL);images=next;imageRam=std::move(reserve);if(old)ImageList_Destroy(old);owners.assign(count,-1);
+}
+void Grid::Labels(){
+ auto dc=GetDC(list);if(!dc)return;auto old=SelectObject(dc,UiFont());
+ for(size_t i=0;i<rows.size();++i){auto text=ImageGridLabel(dc,fs::path(rows[i].path).filename().wstring(),width,tile);ListView_SetItemText(list,int(i),0,text.data());}
+ SelectObject(dc,old);ReleaseDC(list,dc);
 }
 void Grid::Reset(const std::vector<Item>& value){
  {std::lock_guard<std::mutex> lock(mutex);++epoch;jobs.clear();results.clear();if(active)active->Cancel();}
  rows=value;slots.assign(rows.size(),-1);wanted.assign(rows.size(),false);requested.assign(rows.size(),false);states.assign(rows.size(),L"参照確認中");std::fill(owners.begin(),owners.end(),-1);
  SendMessageW(list,WM_SETREDRAW,FALSE,0);ListView_DeleteAllItems(list);
- for(size_t i=0;i<rows.size();++i){auto text=std::to_wstring(i+1)+L"  "+fs::path(rows[i].path).filename().wstring();LVITEMW row{};row.mask=LVIF_TEXT|LVIF_IMAGE;row.iItem=int(i);row.pszText=text.data();row.iImage=0;ListView_InsertItem(list,&row);}
+ for(size_t i=0;i<rows.size();++i){LVITEMW row{};row.mask=LVIF_TEXT|LVIF_IMAGE;row.iItem=int(i);row.pszText=const_cast<wchar_t*>(L"");row.iImage=0;ListView_InsertItem(list,&row);}Labels();
  SendMessageW(list,WM_SETREDRAW,TRUE,0);ListView_Arrange(list,LVA_DEFAULT);InvalidateRect(list,nullptr,TRUE);nextSchedule=0;
 }
 void Grid::Appearance(){
  if(width==app.activeThumbnailWidth&&dark==ThemeIsDark()&&tile==app.hideFileNames&&font==UiFont())return;
+ int anchor=-1;LONG offset=0;for(size_t i=0;i<rows.size();++i){RECT r{};if(ListView_GetItemRect(list,int(i),&r,LVIR_BOUNDS)&&r.bottom>0){anchor=int(i);offset=r.top;break;}}
  width=app.activeThumbnailWidth;dark=ThemeIsDark();tile=app.hideFileNames;font=UiFont();
+ SendMessageW(list,WM_SETFONT,reinterpret_cast<WPARAM>(font),FALSE);
  {std::lock_guard<std::mutex> lock(mutex);++epoch;jobs.clear();results.clear();if(active)active->Cancel();}
  auto old=ListView_SetImageList(list,nullptr,LVSIL_NORMAL);if(old)ImageList_Destroy(old);images=nullptr;imageRam.reset();owners.clear();Images();
  slots.assign(rows.size(),-1);requested.assign(rows.size(),false);wanted.assign(rows.size(),false);nextSchedule=0;
- for(size_t i=0;i<rows.size();++i){LVITEMW item{};item.mask=LVIF_IMAGE;item.iItem=int(i);item.iImage=0;ListView_SetItem(list,&item);}ListView_Arrange(list,LVA_DEFAULT);InvalidateRect(list,nullptr,TRUE);
+ for(size_t i=0;i<rows.size();++i){LVITEMW item{};item.mask=LVIF_IMAGE;item.iItem=int(i);item.iImage=0;ListView_SetItem(list,&item);}Labels();ListView_Arrange(list,LVA_DEFAULT);
+ RECT r{};if(anchor>=0&&ListView_GetItemRect(list,anchor,&r,LVIR_BOUNDS))ListView_Scroll(list,0,r.top-offset);InvalidateRect(list,nullptr,TRUE);
 }
 void Grid::Schedule(){
  if(!images||owners.empty())return;RECT client{};GetClientRect(list,&client);std::vector<bool> visible(rows.size(),false);
@@ -82,8 +92,17 @@ std::wstring Grid::State(size_t row)const{return row<states.size()?states[row]:L
 LRESULT Grid::Draw(NMLVCUSTOMDRAW* draw){
  if(draw->nmcd.dwDrawStage==CDDS_PREPAINT)return CDRF_NOTIFYITEMDRAW|CDRF_NOTIFYPOSTPAINT;
  if(draw->nmcd.dwDrawStage==CDDS_ITEMPREPAINT){draw->clrText=ThemeForeground();draw->clrTextBk=ThemeBackground();return CDRF_DODEFAULT;}
- if(draw->nmcd.dwDrawStage==CDDS_POSTPAINT){RECT client{};GetClientRect(list,&client);auto dc=draw->nmcd.hdc;int saved=SaveDC(dc);SetTextColor(dc,ThemeForeground());SetBkMode(dc,TRANSPARENT);SelectObject(dc,UiFont());
-  for(size_t i=0;i<rows.size();++i){RECT icon{};if(!ListView_GetItemRect(list,int(i),&icon,LVIR_ICON)||icon.bottom<0||icon.top>=client.bottom)continue;if(images&&slots[i]>=0)ImageList_Draw(images,slots[i]+1,dc,icon.left,icon.top,(ListView_GetItemState(list,int(i),LVIS_SELECTED)&LVIS_SELECTED)?ILD_SELECTED:ILD_NORMAL);RECT rect{icon.left,icon.bottom+UiLineHeight()+4,icon.right,icon.bottom+2*UiLineHeight()+6};FillRect(dc,&rect,ThemeBrush());auto text=State(i);DrawTextW(dc,text.c_str(),-1,&rect,DT_CENTER|DT_SINGLELINE|DT_END_ELLIPSIS|DT_NOPREFIX);}RestoreDC(dc,saved);
+ if(draw->nmcd.dwDrawStage==CDDS_POSTPAINT){
+  RECT client{};GetClientRect(list,&client);auto dc=draw->nmcd.hdc;int saved=SaveDC(dc);SelectObject(dc,UiFont());SetBkMode(dc,TRANSPARENT);
+  for(size_t i=0;i<rows.size();++i){RECT icon{};if(!ListView_GetItemRect(list,int(i),&icon,LVIR_ICON)||icon.bottom<0||icon.top>=client.bottom)continue;
+   bool selected=(ListView_GetItemState(list,int(i),LVIS_SELECTED)&LVIS_SELECTED)!=0;
+   if(images&&slots[i]>=0)ImageList_Draw(images,slots[i]+1,dc,icon.left,icon.top,selected?ILD_SELECTED:ILD_NORMAL);
+   if(!tile){RECT label{};if(ListView_GetItemRect(list,int(i),&label,LVIR_LABEL)){label.left=icon.left;label.right=icon.right;auto background=selected?GetSysColorBrush(GetFocus()==list?COLOR_HIGHLIGHT:COLOR_BTNFACE):ThemeBrush();FillRect(dc,&label,background);SetTextColor(dc,selected?GetSysColor(GetFocus()==list?COLOR_HIGHLIGHTTEXT:COLOR_BTNTEXT):ThemeForeground());auto name=ImageGridLabel(dc,fs::path(rows[i].path).filename().wstring(),width,false);DrawTextW(dc,name.c_str(),-1,&label,DT_CENTER|DT_SINGLELINE|DT_NOPREFIX);if(GetFocus()==list&&(ListView_GetItemState(list,int(i),LVIS_FOCUSED)&LVIS_FOCUSED))DrawFocusRect(dc,&label);}}
+   SetTextColor(dc,ThemeForeground());
+   auto badge=[&](const std::wstring& text,bool bottom){SIZE size{};GetTextExtentPoint32W(dc,text.c_str(),int(text.size()),&size);int w=std::min<LONG>(size.cx+4,(icon.right-icon.left)/2),h=std::min<LONG>(size.cy+2,icon.bottom-icon.top-6);RECT r=bottom?RECT{icon.right-w-3,icon.bottom-h-3,icon.right-3,icon.bottom-3}:RECT{icon.left+3,icon.top+3,icon.left+w+3,icon.top+h+3};FillRect(dc,&r,ThemeBrush());DrawTextW(dc,text.c_str(),-1,&r,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS|DT_NOPREFIX);};
+   auto state=State(i);auto status=slots[i]==-2?L"失":state.find(L"参照切れ")!=state.npos?L"切":state==L"参照確認中"?L"待":state.find(L"キャッシュ")!=state.npos?L"保":L"原";
+   badge(std::to_wstring(i+1),false);badge(status,true);DrawImageGridSelection(dc,list,int(i),tile);
+  }RestoreDC(dc,saved);
  }
  return CDRF_DODEFAULT;
 }

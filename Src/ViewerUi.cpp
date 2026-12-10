@@ -1,4 +1,5 @@
 #include "ViewerRuntime.h"
+#include "ImageGridAppearance.h"
 #include "SelfUpdate.h"
 #include "CacheExchange.h"
 #include "MyList.h"
@@ -245,18 +246,11 @@ void ArrangeImages() {
         HDC dc = GetDC(app.list);
         if (!dc) { app.imageLabelsDirty = true; ListView_Arrange(app.list, LVA_DEFAULT); return; }
         auto previous = SelectObject(dc, font ? font : UiFont());
-        auto fits = [&](const std::wstring& text) { SIZE size{}; GetTextExtentPoint32W(dc, text.c_str(), static_cast<int>(text.size()), &size); return size.cx <= app.activeThumbnailWidth; };
         auto update = [&](int i) {
             if (i < 0 || i >= static_cast<int>(app.files.size())) return;
             auto text = fs::path(app.files[i]).filename().wstring();
             if (i < static_cast<int>(app.thumbnailFailed.size()) && app.thumbnailFailed[i]) text += L" [読込みエラー]";
-            if (!app.hideFileNames && !fits(text)) {
-                while (!text.empty() && !fits(text + L"…")) {
-                    text.pop_back();
-                    if (!text.empty() && text.back() >= 0xD800 && text.back() <= 0xDBFF) text.pop_back();
-                }
-                text += L"…";
-            }
+            text=ImageGridLabel(dc,std::move(text),app.activeThumbnailWidth,app.hideFileNames);
             wchar_t current[512]{}; ListView_GetItemText(app.list, i, 0, current, ARRAYSIZE(current));
             if (text != current) ListView_SetItemText(app.list, i, 0, text.data());
         };
@@ -387,17 +381,7 @@ LRESULT CALLBACK ImagesProc(HWND window, UINT message, WPARAM wparam, LPARAM lpa
     LRESULT tooltipResult=0;if(MdbHeaderTooltip(window,message,lparam,tooltipResult))return tooltipResult;
     if(message==WM_XBUTTONUP){NavigateHistory(GET_XBUTTON_WPARAM(wparam)==XBUTTON1?-1:1);return TRUE;}
     if (message == WM_SETFONT) app.imageLabelsDirty = true;
-    if (message == WM_MOUSEWHEEL && (GET_KEYSTATE_WPARAM(wparam) & MK_CONTROL)) {
-        if(app.autoThumbnails){app.autoThumbnails=false;app.thumbnailWidth=std::clamp(((app.activeThumbnailWidth+16)/32)*32,64,256);SaveSettings();}
-        int width = WheelThumbnailWidth(app.thumbnailWidth, app.zoomWheel, GET_WHEEL_DELTA_WPARAM(wparam));
-        if (width != app.thumbnailWidth) {
-            app.thumbnailWidth = width;
-            SetTimer(app.window, ZoomTimer, 150, nullptr);
-            Counts(L"サムネイル幅: " + std::to_wstring(width) + L"px");
-        }
-        return 0;
-    }
-    if (message == WM_MOUSEWHEEL) app.zoomWheel = 0;
+    if(ImageGridWheel(message,wparam))return 0;
     if (message == WM_NCDESTROY) RemoveWindowSubclass(window, ImagesProc, id);
     BeginMdbInput(window,message,wparam,lparam);
     auto result = DefSubclassProc(window, message, wparam, lparam);

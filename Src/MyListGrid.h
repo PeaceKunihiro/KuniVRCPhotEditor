@@ -17,7 +17,7 @@ class Grid {
  std::shared_ptr<Progress> active;int activeRow=-1;bool stopping=false;
  std::atomic<unsigned> epoch{0};std::thread worker;
  uint64_t nextSchedule=0;int width=128;bool dark=false,tile=false;HFONT font=nullptr;
- void Run();void Schedule();void Images();
+ void Run();void Schedule();void Images();void Labels();
 public:
  Grid(HWND parent,int id,std::shared_ptr<Store>);~Grid();
  HWND Window()const{return list;}

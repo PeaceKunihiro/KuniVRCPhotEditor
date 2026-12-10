@@ -1,5 +1,6 @@
 #include "ImageDecode.h"
 #include "ViewerRuntime.h"
+#include "ImageGridAppearance.h"
 HMENU BuildViewMenu();
 void RunViewAction(UINT);
 #include <windowsx.h>
@@ -56,7 +57,7 @@ void ToggleFileNames(){
     ScheduleThumbnails();
 }
 
-void DrawTileSelection(HDC dc,int index){if(!app.hideFileNames||!(ListView_GetItemState(app.list,index,LVIS_SELECTED)&LVIS_SELECTED))return;RECT rect{};if(!ListView_GetItemRect(app.list,index,&rect,LVIR_ICON))return;InflateRect(&rect,-1,-1);auto brush=CreateSolidBrush(GetSysColor(COLOR_HIGHLIGHT));FrameRect(dc,&rect,brush);InflateRect(&rect,-1,-1);FrameRect(dc,&rect,brush);DeleteObject(brush);}
+void DrawTileSelection(HDC dc,int index){DrawImageGridSelection(dc,app.list,index,app.hideFileNames);}
 
 void DrawMdbBadge(HDC dc,int index){if(!MdbDuplicateRow(index))return;RECT r{};if(!ListView_GetItemRect(app.list,index,&r,LVIR_ICON))return;int side=std::clamp(int((r.right-r.left)/4),16,32);r.left=r.right-side-2;r.top=r.bottom-side-2;r.right-=2;r.bottom-=2;PaintArt(dc,r,2005);}
 
