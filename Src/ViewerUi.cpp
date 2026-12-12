@@ -4,6 +4,7 @@
 #include "CacheExchange.h"
 #include "MyList.h"
 #include "Performance.h"
+#include "PhotosLauncher.h"
 namespace perf {void Probe();}
 void ReleaseBackdropMemory();
 #include "ImageDecode.h"
@@ -249,7 +250,7 @@ void ArrangeImages() {
         auto update = [&](int i) {
             if (i < 0 || i >= static_cast<int>(app.files.size())) return;
             auto text = fs::path(app.files[i]).filename().wstring();
-            if (i < static_cast<int>(app.thumbnailFailed.size()) && app.thumbnailFailed[i]) text += L" [読込みエラー]";
+            if (i < static_cast<int>(app.thumbnailFailed.size()) && app.thumbnailFailed[i]) text += app.thumbnailRegisterAttempts[i]>=3?L" [表示エラー]":L" [読込みエラー]";
             text=ImageGridLabel(dc,std::move(text),app.activeThumbnailWidth,app.hideFileNames);
             wchar_t current[512]{}; ListView_GetItemText(app.list, i, 0, current, ARRAYSIZE(current));
             if (text != current) ListView_SetItemText(app.list, i, 0, text.data());
@@ -262,28 +263,31 @@ void ArrangeImages() {
     }
     ListView_Arrange(app.list, LVA_DEFAULT);
 }
+#include "ThumbnailFlow.inl"
 void ResetThumbnailTracking() {
+    for(auto& request:app.thumbnailRequests)if(request)request->store(true);
+    app.thumbnailSignals.clear();perf::Notify();
     app.selectionCountsDirty=true;app.imageLabelsDirty = true; app.dirtyImageLabels.clear();
     app.thumbnailFailed.assign(app.files.size(), false);
-    app.thumbnailDone.assign(app.files.size(), false); app.thumbnailRequested.assign(app.files.size(), false);
+    app.thumbnailDone.assign(app.files.size(), false);app.thumbnailRequests.assign(app.files.size(),nullptr);app.thumbnailRegisterAttempts.assign(app.files.size(),0);
     app.itemSlots.assign(app.files.size(), -1); app.slotOwners.clear(); app.wantedFirst = 0; app.wantedLast = -1;
     app.thumbnailKeys.assign(app.files.size(),L"");app.wantedItems.clear();
     for(int i=0;i<int(app.files.size());++i)if(IsFolderItem(i))app.thumbnailDone[i]=true;
 }
 void UpdateMdbDisplayPriority(){
     bool busy=app.folderPending||app.searching||app.sorting;
-    if(app.categoryMode&&ListView_IsGroupViewEnabled(app.list)){for(int i:app.wantedItems)if(i<int(app.thumbnailRequested.size())&&app.thumbnailRequested[i])busy=true;}
-    else for(int i=std::max(0,app.wantedFirst);!busy&&i<=app.wantedLast&&i<int(app.thumbnailRequested.size());++i)busy=app.thumbnailRequested[i];
+    if(app.categoryMode&&ListView_IsGroupViewEnabled(app.list)){for(int i:app.wantedItems)if(i<int(app.thumbnailRequests.size())&&app.thumbnailRequests[i])busy=true;}
+    else for(int i=std::max(0,app.wantedFirst);!busy&&i<=app.wantedLast&&i<int(app.thumbnailRequests.size());++i)busy=bool(app.thumbnailRequests[i]);
     app.mdb.SetDisplayBusy(busy);
 }
-void CancelUnwantedThumbnails(){auto& signals=app.thumbnailSignals;signals.erase(std::remove_if(signals.begin(),signals.end(),[](auto& value){auto flag=value.second.lock();if(!flag)return true;if(!WantedThumbnail(value.first))flag->store(true);return false;}),signals.end());perf::Notify();}
+void CancelUnwantedThumbnails(){auto& signals=app.thumbnailSignals;signals.erase(std::remove_if(signals.begin(),signals.end(),[](auto& value){auto flag=value.second.lock();if(!flag)return true;if(flag->load()||!WantedThumbnail(value.first)){flag->store(true);if(value.first>=0&&value.first<int(app.thumbnailRequests.size())&&app.thumbnailRequests[value.first]==flag)app.thumbnailRequests[value.first].reset();return true;}return false;}),signals.end());perf::Notify();}
 void ScheduleThumbnails() {
     if (app.folderPending || app.files.empty() || app.closing) {UpdateMdbDisplayPriority();return;}
     if(app.categoryMode&&ListView_IsGroupViewEnabled(app.list)){
         app.wantedItems=MdbVisibleItems(app.slotLimit,app.thumbnailBudgetLimited);app.wantedFirst=app.wantedItems.empty()?0:app.wantedItems.front();app.wantedLast=app.wantedItems.empty()?-1:app.wantedItems.back();
-        CancelUnwantedThumbnails();std::lock_guard<std::mutex> lock(app.mutex);app.jobs.erase(std::remove_if(app.jobs.begin(),app.jobs.end(),[&](const Job& j){if(j.kind!=1||j.diskPrefetch)return false;if(j.index>=0&&j.index<int(app.thumbnailRequested.size()))app.thumbnailRequested[j.index]=false;return true;}),app.jobs.end());
-        for(int i:app.wantedItems)if(!app.thumbnailDone[i]&&!app.thumbnailRequested[i]){app.thumbnailRequested[i]=true;app.jobs.push_back(ThumbnailJob(i));}
-        UpdateMdbDisplayPriority();app.wake.notify_all();return;
+        CancelUnwantedThumbnails();std::lock_guard<std::mutex> lock(app.mutex);app.jobs.erase(std::remove_if(app.jobs.begin(),app.jobs.end(),[&](const Job& j){if(j.kind!=1||j.diskPrefetch)return false;if(WantedThumbnail(j.index)&&CurrentJob(j)&&OwnThumbnailRequest(j))return false;ReleaseThumbnailRequest(j,true);return true;}),app.jobs.end());
+        for(int i:app.wantedItems)if(!app.thumbnailDone[i]&&!app.thumbnailRequests[i])app.jobs.push_back(ThumbnailJob(i));
+        UpdateMdbDisplayPriority();app.wake.notify_all();ThumbnailCompletionStatus();return;
     }
     RECT client{}; GetClientRect(app.list, &client);
     const int count = static_cast<int>(app.files.size());
@@ -304,18 +308,18 @@ void ScheduleThumbnails() {
     CancelUnwantedThumbnails();std::lock_guard<std::mutex> lock(app.mutex);
     app.jobs.erase(std::remove_if(app.jobs.begin(), app.jobs.end(), [&](const Job& j) {
         if (j.kind != 1 || j.diskPrefetch) return false;
-        if (j.index >= 0 && j.index < count) app.thumbnailRequested[j.index] = false;
-        return true;
+        if(WantedThumbnail(j.index)&&CurrentJob(j)&&OwnThumbnailRequest(j))return false;
+        ReleaseThumbnailRequest(j,true);return true;
     }), app.jobs.end());
     auto add = [&](int index) {
-        if (index < app.wantedFirst || index > app.wantedLast || IsFolderItem(index) || app.thumbnailDone[index] || app.thumbnailRequested[index]) return;
-        app.thumbnailRequested[index] = true; app.jobs.push_back(ThumbnailJob(index));
+        if (index < app.wantedFirst || index > app.wantedLast || IsFolderItem(index) || app.thumbnailDone[index] || app.thumbnailRequests[index]) return;
+        app.jobs.push_back(ThumbnailJob(index));
     };
     add(app.selected);
     for (int i = first; i <= std::min(last, app.wantedLast); ++i) add(i);
     for (int i = app.wantedFirst; i < first; ++i) add(i);
     for (int i = last + 1; i <= app.wantedLast; ++i) add(i);
-    UpdateMdbDisplayPriority();app.wake.notify_all();
+    UpdateMdbDisplayPriority();app.wake.notify_all();ThumbnailCompletionStatus();
 }
 size_t ImageListBytes(HIMAGELIST images) {
     IMAGEINFO info{};
@@ -453,9 +457,9 @@ void Results() {
         }
         if (job.kind == 3) {
             if (!result.error.empty()) {
-                Counts(L"Windowsフォト起動エラー");
-                MessageBoxW(app.window, (job.path + L"\r\n\r\n" + result.error).c_str(), L"Windowsフォト起動エラー", MB_OK | MB_ICONWARNING);
-            } else Counts(L"Windowsフォトに画像を渡しました。");
+                if(result.text==L"中止")Counts(L"画像アプリの呼び出しを中止しました。");
+                else{Counts(L"画像アプリを開けませんでした。");FinishImageViewerRequest(job.path,result.error,result.text==L"choose-exe");}
+            } else Counts(result.text+L"へ画像の起動要求を渡しました。");
             continue;
         }
         if (!CurrentJob(job)) continue;
@@ -469,7 +473,8 @@ void Results() {
             app.folderPending = false;
             if (!result.error.empty()) {
                 // A failed folder change keeps the old list, including unfinished work.
-                app.thumbnailRequested.assign(app.files.size(), false); ScheduleThumbnails();
+                for(auto& request:app.thumbnailRequests)if(request)request->store(true);
+                app.thumbnailRequests.assign(app.files.size(),nullptr);ScheduleThumbnails();
                 if (app.selected >= 0 && !IsFolderItem(app.selected) && app.previewPixels.data.empty())
                     Queue({ 2, app.generation, app.selection, app.selected, app.files[app.selected], L"" }, true);
                 SetWindowTextW(app.path,app.folder.c_str());UpdateNavigationControls();Counts(L"フォルダーを開けません: " + result.error); continue;
@@ -485,49 +490,7 @@ void Results() {
         } else if (job.kind == 1) {
             if(job.manualCache){FinishManualCache(result);continue;}
             if(job.diskPrefetch){ScheduleBookmarkPrefetch();continue;}
-            app.thumbnailRequested[job.index] = false;
-            if (!WantedThumbnail(job.index)) continue;
-            if (app.thumbnailDone[job.index]) continue;
-            app.thumbnailDone[job.index] = true;
-            ++app.loaded;
-            if (result.error.empty()) {
-                int slot = -1;
-                if (app.slotOwners.size() < app.slotLimit) slot = static_cast<int>(app.slotOwners.size());
-                else for (int i = 0; i < app.slotLimit; ++i) {
-                    int owner = app.slotOwners[i];
-                    if (!WantedThumbnail(owner)) {
-                        slot = i; break;
-                    }
-                }
-                if (slot < 0) { app.thumbnailDone[job.index] = false; continue; }
-                auto bitmap = Thumbnail(result.pixels, app.activeThumbnailWidth);
-                if (!bitmap) { Counts(L"サムネイル用メモリを確保できません。"); continue; }
-                auto mask=EmptyThumbnailMask(bitmap);
-                int image = slot + 1;
-                if (image >= ImageList_GetImageCount(app.thumbs)) image = ImageList_Add(app.thumbs, bitmap, mask);
-                else if (!ImageList_Replace(app.thumbs, image, bitmap, mask)) image = -1;
-                if(mask)DeleteObject(mask);
-                if (bitmap) DeleteObject(bitmap);
-                if (image < 0) { Counts(L"サムネイルを画像一覧に登録できません。"); continue; }
-                if (slot == static_cast<int>(app.slotOwners.size())) app.slotOwners.push_back(job.index);
-                else {
-                    int owner = app.slotOwners[slot];
-                    LVITEMW old{}; old.mask = LVIF_IMAGE; old.iItem = owner; old.iImage = 0; ListView_SetItem(app.list, &old);
-                    app.itemSlots[owner] = -1; app.thumbnailDone[owner] = false; app.slotOwners[slot] = job.index;
-                }
-                app.itemSlots[job.index] = slot;
-                app.thumbnailKeys[job.index]=job.sourceKey;
-                LVITEMW item{}; item.mask = LVIF_IMAGE; item.iItem = job.index; item.iImage = image; ListView_SetItem(app.list, &item);
-                if(SidePreviewEnabled()&&job.index==app.selected&&!app.previewDedicated){++app.previewRevision;app.previewPixels=std::move(result.pixels);perf::Retain(app.previewPixels);InvalidateRect(app.preview,nullptr,TRUE);UpdateEditorControls();}
-            } else {
-                if(SidePreviewEnabled()&&job.index==app.selected&&!app.previewDedicated){app.previewFailed=true;++app.previewRevision;app.previewPixels={};app.metadataReady=false;UpdateEditorControls();InvalidateRect(app.preview,nullptr,TRUE);}
-                app.thumbnailFailed[job.index] = true;
-                app.dirtyImageLabels.push_back(job.index);
-                ArrangeImages();
-            }
-            bool ready = true;
-            if(app.categoryMode&&ListView_IsGroupViewEnabled(app.list)){for(int i:app.wantedItems)ready=ready&&app.thumbnailDone[i];}else for (int i = app.wantedFirst; i <= app.wantedLast; ++i) ready = ready && app.thumbnailDone[i];
-            if (ready) Counts(app.thumbnailBudgetLimited ? L"キャッシュ上限により表示範囲の一部を保持しています。" : L"表示範囲のサムネイル読込み完了");
+            AcceptThumbnailResult(result);
         } else if (job.selection == app.selection && job.index == app.selected) {
             if(SidePreviewEnabled()&&result.error.empty()&&!result.pixels.data.empty()){app.previewPixels=std::move(result.pixels);perf::Retain(app.previewPixels);app.previewDedicated=true;app.previewFailed=false;app.previewSourceKey=job.sourceKey;++app.previewRevision;ScheduleOriginalPreview();}
             app.editable=std::move(result.editable); app.editError=result.editError;
@@ -535,7 +498,7 @@ void Results() {
             auto text = result.error.empty() ? result.text : job.path + L"\r\n\r\n読込みエラー: " + result.error;
             if (!result.error.empty()) text += L"\r\n" + result.summary.notes + result.summary.xmpDetail;
             ShowSummary(result.summary, result.error.empty() ? L"" : L"画像読込みエラー。解像度を取得できません。\r\n");
-            SetWindowTextW(app.details, text.c_str()); InvalidateRect(app.preview, nullptr, TRUE); Counts(result.error.empty() ? L"表示完了" : L"画像読込みエラー");
+            SetWindowTextW(app.details, text.c_str()); InvalidateRect(app.preview, nullptr, TRUE); Counts(result.error.empty() ? L"プレビュー表示完了" : L"画像読込みエラー");
         }
     }
     UpdateMdbDisplayPriority();
@@ -704,6 +667,7 @@ HMENU BuildOptionsMenu() {
     AppendMenuW(recording,MF_STRING|(app.residentOcr?MF_CHECKED:0),14,L"常駐OCR（次回記録開始から）");
     AppendMenuW(menu,MF_POPUP,reinterpret_cast<UINT_PTR>(storage),L"保存・バックアップ");
     AppendMenuW(storage,MF_STRING,22,L"エクスポート設定…");
+    AppendMenuW(storage,MF_STRING,25,L"画像アプリ起動設定…");
     AppendMenuW(storage,MF_STRING|(app.saveHistory?MF_CHECKED:0),2,L"フォルダー履歴保存");
     AppendMenuW(storage,MF_STRING|(app.autoBackup?MF_CHECKED:0),3,L"自動バックアップ");
     auto backup=L"バックアップ作成数上限："+std::to_wstring(app.backupLimit)+L"…";
@@ -722,7 +686,8 @@ void OptionsMenu() {
     RunOptionAction(action);
 }
 void RunOptionAction(UINT action){
-    if(action==24){perf::ShowDialog(app.window);}
+    if(action==25){ShowImageViewerSettings();}
+    else if(action==24){perf::ShowDialog(app.window);}
     else if(action==23){try{mylist::Show(app.window,SelectedFiles());}catch(const std::exception& e){MessageBoxW(app.window,winrt::to_hstring(e.what()).c_str(),L"マイリスト",MB_OK|MB_ICONERROR);}}
     else if(action==22){ShowExportSettings();}
     else if(action==21){try{if(app.saving||app.backupBusy)return;auto ledger=AppDataFile(AppDirectory(),L"backups.json");auto records=ReadBackupLedger(ledger);size_t count=0;for(auto& e:records)if(fs::path(e.path).parent_path()!=BackupStorageFolder(ledger))++count;auto message=std::to_wstring(count)+L"件の旧管理バックアップをautobackupへ移行します。元画像との対応は保持し、容量超過時は古いABから整理します。移行元は検証後にごみ箱へ移動します。続けますか？";if(!count){MessageBoxW(app.window,L"移行対象はありません。",L"バックアップ移行",MB_OK);return;}if(MessageBoxW(app.window,message.c_str(),L"バックアップ移行",MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2)!=IDYES)return;Job job{15,app.generation};job.destination=ledger.wstring();app.backupBusy=true;UpdateEditorControls();Queue(std::move(job));}catch(const std::exception& e){MessageBoxW(app.window,winrt::to_hstring(e.what()).c_str(),L"バックアップ移行",MB_OK|MB_ICONERROR);}catch(...){MessageBoxW(app.window,L"バックアップ管理記録を確認してください。",L"バックアップ移行",MB_OK|MB_ICONERROR);}}
@@ -920,7 +885,7 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lpa
                 auto tip = reinterpret_cast<NMLVGETINFOTIPW*>(lparam);
                 if (tip->iItem >= 0 && tip->iItem < static_cast<int>(app.files.size()) && tip->pszText && tip->cchTextMax > 0) {
                     auto name = fs::path(app.files[tip->iItem]).filename().wstring();
-                    if (app.thumbnailFailed[tip->iItem]) name += L" [読込みエラー]";
+                    if (app.thumbnailFailed[tip->iItem]) name += app.thumbnailRegisterAttempts[tip->iItem]>=3?L" [表示エラー]":L" [読込みエラー]";
                     wcsncpy_s(tip->pszText, static_cast<size_t>(tip->cchTextMax), name.c_str(), _TRUNCATE);
                 }
             } else if (header->code == LVN_ITEMCHANGING) {

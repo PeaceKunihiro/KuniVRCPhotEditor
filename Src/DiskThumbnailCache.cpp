@@ -32,7 +32,7 @@ void DiskThumbnailCache::SetEntry(const std::wstring& name,Entry value){
     usedBytes+=value.bytes;auto& folder=folderStats[value.folder];folder.folder=value.folder;++folder.entries;folder.bytes+=value.bytes;
 }
 void DiskThumbnailCache::Configure(const fs::path& path,Config value){
-    if(value.limit<128ull*1024*1024||value.limit>2ull*1024*1024*1024||value.minutes<1||value.minutes>1440||value.visits<2||value.visits>100)throw std::runtime_error("disk cache configuration");
+    if(value.limit<cache_capacity::MinDiskBytes||value.limit>cache_capacity::MaxDiskBytes||value.minutes<1||value.minutes>1440||value.visits<2||value.visits>100)throw std::runtime_error("disk cache configuration");
     for(auto& p:value.bookmarks)p=Folder(p);
     std::lock_guard<std::mutex> lock(control);
     if(!config.enabled||!value.enabled||root!=path)visits.clear();

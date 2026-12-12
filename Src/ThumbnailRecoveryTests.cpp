@@ -1,0 +1,55 @@
+#include "ViewerRuntime.h"
+#include "WebPFixtures.h"
+void CaptureV0412Ui(const fs::path&,HWND);
+namespace {
+void WriteRecoveryImage(IWICImagingFactory* factory,const fs::path& path,const GUID& container){
+    ComPtr<IWICStream> stream;winrt::check_hresult(factory->CreateStream(&stream));winrt::check_hresult(stream->InitializeFromFilename(path.c_str(),GENERIC_WRITE));
+    ComPtr<IWICBitmapEncoder> encoder;winrt::check_hresult(factory->CreateEncoder(container,nullptr,&encoder));winrt::check_hresult(encoder->Initialize(stream.Get(),WICBitmapEncoderNoCache));
+    ComPtr<IWICBitmapFrameEncode> frame;winrt::check_hresult(encoder->CreateNewFrame(&frame,nullptr));winrt::check_hresult(frame->Initialize(nullptr));winrt::check_hresult(frame->SetSize(96,72));auto format=GUID_WICPixelFormat24bppBGR;winrt::check_hresult(frame->SetPixelFormat(&format));
+    std::vector<BYTE> pixels(96*72*3);for(size_t i=0;i<pixels.size();i+=3){pixels[i]=BYTE(40+i%170);pixels[i+1]=170;pixels[i+2]=70;}
+    winrt::check_hresult(frame->WritePixels(72,96*3,UINT(pixels.size()),pixels.data()));winrt::check_hresult(frame->Commit());winrt::check_hresult(encoder->Commit());
+}
+}
+int ThumbnailRecoveryTest(){
+    auto root=AppDirectory();std::ofstream report(root/L"thumbnail-recovery-result.txt");
+    auto check=[&](bool ok,const char* text){if(!ok)throw std::runtime_error(text);report<<"PASS: "<<text<<std::endl;};
+    auto pump=[] {MSG msg{};while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)){if(!IsDialogMessageW(app.window,&msg)){TranslateMessage(&msg);DispatchMessageW(&msg);}}};
+    auto wait=[&](const std::function<bool()>& ready){auto until=GetTickCount64()+30000;while(!ready()){if(GetTickCount64()>until)throw std::runtime_error("thumbnail recovery timeout");MsgWaitForMultipleObjectsEx(0,nullptr,10,QS_ALLINPUT,MWMO_INPUTAVAILABLE);pump();}};
+    auto visible=[&]{std::vector<int> indices;RECT client{};GetClientRect(app.list,&client);for(int i=app.wantedFirst;i<=app.wantedLast;++i){if(i<0||i>=int(app.files.size()))continue;RECT r{},intersection{};if(ListView_GetItemRect(app.list,i,&r,LVIR_BOUNDS)&&IntersectRect(&intersection,&r,&client))indices.push_back(i);}return indices;};
+    auto displayed=[&]{auto indices=visible();if(indices.empty())return false;for(int i:indices){if(!app.thumbnailDone[i])return false;if(app.thumbnailFailed[i])continue;LVITEMW item{};item.mask=LVIF_IMAGE;item.iItem=i;if(!ListView_GetItem(app.list,&item)||item.iImage<=0||app.itemSlots[i]<0)return false;}return true;};
+    auto move=[&](bool bottom){ListView_EnsureVisible(app.list,bottom?int(app.files.size())-1:0,FALSE);SendMessageW(app.list,WM_VSCROLL,bottom?SB_BOTTOM:SB_TOP,0);ScheduleThumbnails();};
+    try{
+        fs::create_directories(root/L"photos");ComPtr<IWICImagingFactory> factory;winrt::check_hresult(CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&factory)));
+        WriteRecoveryImage(factory.Get(),root/L"source.png",GUID_ContainerFormatPng);WriteRecoveryImage(factory.Get(),root/L"source.jpg",GUID_ContainerFormatJpeg);
+        {std::ofstream file(root/L"source.webp",std::ios::binary);file.write(reinterpret_cast<const char*>(LosslessWebP),sizeof(LosslessWebP));}
+        const wchar_t* extensions[]{L".png",L".jpg",L".webp"};for(int i=0;i<720;++i)fs::copy_file(root/(L"source"+std::wstring(extensions[i%3])),root/L"photos"/(std::to_wstring(1000+i)+extensions[i%3]));
+        {std::ofstream file(root/L"photos"/L"1020-broken.png");file<<"invalid image";}
+        app.layout=L"none";app.shellCollapsed=true;app.autoThumbnails=false;app.cacheMB=16;app.thumbnailWidth=128;SetWindowPos(app.window,nullptr,0,0,1000,620,SWP_NOMOVE|SWP_NOZORDER);Layout();ShowWindow(app.window,SW_SHOWNOACTIVATE);ApplyThumbnailSize(true);
+        app.thumbnailDelayMs=45;OpenFolder((root/L"photos").wstring());wait([&]{return !app.folderPending&&app.files.size()==721;});Select(0);
+        for(bool tile:{false,true}){
+            app.hideFileNames=tile;ApplyThumbnailSize(true);ListView_SetItemState(app.list,0,LVIS_SELECTED|LVIS_FOCUSED,LVIS_SELECTED|LVIS_FOCUSED);SetFocus(app.list);Select(0);move(false);wait([&]{return app.thumbnailActive>0;});size_t cancellations=0;
+            for(int cycle=0;cycle<3;++cycle){
+                std::vector<std::shared_ptr<std::atomic<bool>>> requests;for(auto& r:app.thumbnailRequests)if(r)requests.push_back(r);
+                move(true);for(auto& r:requests)if(r->load())++cancellations;
+                if(cycle==1){wait(displayed);check(displayed(),"bottom viewport resolves without folder reload");}
+                move(false);wait(displayed);check(displayed()&&app.selected==0&&(ListView_GetItemState(app.list,0,LVIS_SELECTED)&LVIS_SELECTED)&&app.thumbnailDone[app.selected]&&app.itemSlots[app.selected]>=0,"returning during reads restores visible and natively selected thumbnails");
+            }
+            check(cancellations>0,"scrolling cancels in-flight or queued thumbnail requests");
+            bool types[3]{};auto bg=ThemeBackground();for(int i:visible())if(!app.thumbnailFailed[i]){auto p=DisplayedThumbnail(i);bool painted=false;for(size_t k=0;k+3<p.data.size();k+=4)if(p.data[k]!=GetBValue(bg)||p.data[k+1]!=GetGValue(bg)||p.data[k+2]!=GetRValue(bg)){painted=true;break;}check(painted,"visible image-list slot contains pixels rather than a blank placeholder");for(int t=0;t<3;++t)if(Same(fs::path(app.files[i]).extension().wstring(),extensions[t]))types[t]=true;}
+            check(types[0]&&types[1]&&types[2],"PNG JPEG and WebP render in this A or B layout");
+            app.thumbnailDelayMs=0;
+            auto invalidate=[&](int index){if(auto r=app.thumbnailRequests[index])r->store(true);app.thumbnailRequests[index].reset();app.thumbnailDone[index]=app.thumbnailFailed[index]=false;app.thumbnailRegisterAttempts[index]=0;LVITEMW item{};item.mask=LVIF_IMAGE;item.iItem=index;item.iImage=0;ListView_SetItem(app.list,&item);};
+            int target=0;invalidate(target);auto old=ThumbnailJob(target),current=ThumbnailJob(target);Result stale;stale.job=old;stale.pixels={4,4,std::vector<BYTE>(64,120)};
+            {std::lock_guard<std::mutex> lock(app.mutex);app.results.push_front(std::move(stale));}Results();check(app.thumbnailRequests[target]==current.cancelled&&!app.thumbnailDone[target],"late old result cannot clear or complete a replacement request");old.cancelled->store(true);
+            int attempts=0;app.thumbnailRegistrationAllowed=[&](int index,int stage){if(index!=target||stage!=0)return true;check(!app.thumbnailDone[index],"completion remains false until registration succeeds");return ++attempts>2;};
+            Result retry;retry.job=current;retry.pixels={4,4,std::vector<BYTE>(64,120)};{std::lock_guard<std::mutex> lock(app.mutex);app.results.push_front(std::move(retry));}Results();check(!app.thumbnailDone[target]&&!app.thumbnailRequests[target],"failed registration releases only its own request before retry");wait([&]{return app.thumbnailDone[target];});check(attempts==3&&!app.thumbnailFailed[target]&&app.itemSlots[target]>=0,"bitmap failure retries twice and then registers successfully");
+            invalidate(target);attempts=0;app.thumbnailRegistrationAllowed=[&](int index,int stage){if(index!=target||stage!=1)return true;check(!app.thumbnailDone[index],"image-list failure does not mark completion early");++attempts;return false;};ScheduleThumbnails();wait([&]{return app.thumbnailDone[target];});check(attempts==3&&app.thumbnailFailed[target]&&!app.thumbnailRequests[target],"persistent image-list failure stops after three attempts with an error");
+            CaptureV0412Ui(root/(tile?L"B-registration-error.png":L"A-registration-error.png"),app.window);
+            invalidate(target);attempts=0;app.thumbnailRegistrationAllowed=[&](int index,int stage){if(index!=target||stage!=2)return true;check(!app.thumbnailDone[index],"list-item failure does not mark completion early");return ++attempts>1;};ScheduleThumbnails();wait([&]{return app.thumbnailDone[target];});check(attempts==2&&!app.thumbnailFailed[target]&&app.itemSlots[target]>=0,"list-item registration failure recovers on retry");app.thumbnailRegistrationAllowed={};wait(displayed);
+            auto broken=std::find_if(app.files.begin(),app.files.end(),[](const auto& path){return fs::path(path).filename()==L"1020-broken.png";});int brokenIndex=int(broken-app.files.begin());check(brokenIndex<int(app.files.size())&&app.thumbnailDone[brokenIndex]&&app.thumbnailFailed[brokenIndex],"decode error reaches an explicit terminal state");
+            CaptureV0412Ui(root/(tile?L"B-recovered.png":L"A-recovered.png"),app.window);app.thumbnailDelayMs=45;
+        }
+        app.thumbnailDelayMs=0;report<<"ALL PASSED\n";return 0;
+    }catch(const std::exception& e){report<<"FAIL: "<<e.what()<<std::endl;}catch(const winrt::hresult_error& e){report<<"FAIL HRESULT: "<<std::hex<<unsigned(e.code())<<std::endl;}catch(...){report<<"FAIL: unexpected error\n";}
+    app.thumbnailDelayMs=0;app.thumbnailRegistrationAllowed={};return 1;
+}

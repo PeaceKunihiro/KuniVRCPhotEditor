@@ -145,7 +145,11 @@ struct State {
     int imageLabelWidth = 0;
     HFONT imageLabelFont = nullptr;
     std::vector<int> dirtyImageLabels;
-    std::vector<bool> thumbnailRequested;
+    // UI owns the current request; workers only read its cancellation token.
+    std::vector<std::shared_ptr<std::atomic<bool>>> thumbnailRequests;
+    std::vector<unsigned char> thumbnailRegisterAttempts;
+    std::function<bool(int,int)> thumbnailRegistrationAllowed;
+    std::atomic<unsigned> thumbnailDelayMs{0};
     std::vector<int> itemSlots, slotOwners;
     std::vector<std::wstring> thumbnailKeys;
     bool previewFailed=false,previewDedicated=false,previewOriginal=false,previewOriginalRequested=false;
@@ -183,6 +187,8 @@ void CommitNavigation(const std::wstring&,int);void UpdateNavigationControls();v
 int SelectedImageCount();void CreateBrowserTooltips();
 void DrawFolderIcon(HDC,int);bool DrawBrowserButton(DRAWITEMSTRUCT*);bool BrowserInput(const MSG&);
 Job ThumbnailJob(int index);
+void DrawThumbnailError(HDC,int);
+int ThumbnailRecoveryTest();
 void LaunchSelectedPhotos();
 void RequestPhotos(int index);
 Pixels DisplayedThumbnail(int index);

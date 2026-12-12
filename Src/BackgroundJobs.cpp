@@ -1,6 +1,7 @@
 #include "ImageDecode.h"
 #include "Performance.h"
 #include "ViewerRuntime.h"
+#include "PhotosLauncher.h"
 bool CurrentJob(const Job& job) {
     if(job.cancelled&&job.cancelled->load())return false;
     if(job.kind==-1)return job.applyGeneration==app.backgroundGeneration;
@@ -26,6 +27,8 @@ void Worker(bool thumbnails,unsigned workerIndex) {
         Result result; result.job = job;
         try {
             struct Busy {bool thumbnail;Busy(bool active):thumbnail(active){if(thumbnail){auto n=++app.thumbnailActive;auto peak=app.thumbnailPeak.load();while(peak<n&&!app.thumbnailPeak.compare_exchange_weak(peak,n)){}}}~Busy(){if(thumbnail)--app.thumbnailActive;}} busy(thumbnails);
+            if(job.kind==1&&!job.diskPrefetch)for(unsigned elapsed=0;elapsed<app.thumbnailDelayMs&&CurrentJob(job)&&!app.stopping;elapsed+=5)Sleep(5);
+            if(!CurrentJob(job))continue;
             if(job.kind==1||job.kind==2||job.kind==5){result.job.sourceKey=ThumbnailCache::Key(job.path);if(!job.sourceKey.empty()&&job.sourceKey!=result.job.sourceKey)throw std::runtime_error("Source changed; reload before viewing");}
             if(job.kind==-1){LoadBackdropJob(result);}
             else if (job.kind == 4) {
@@ -38,9 +41,9 @@ void Worker(bool thumbnails,unsigned workerIndex) {
                 image::Request r;r.path=job.path;r.width=r.height=job.width==1024?1024:UINT_MAX;r.factory=factory.Get();r.check=[&]{if(app.stopping||!CurrentJob(job))throw image::Error(image::Failure::Cancelled,"表示要求は更新されました。");};result.pixels=image::Load(r).pixels;
                 if(result.job.sourceKey!=ThumbnailCache::Key(job.path))throw std::runtime_error("Source changed; reload before viewing");
             } else if (job.kind == 3) {
-                std::wstring detail;
-                auto hr = ActivatePhotos(job.path, detail);
-                if (FAILED(hr)) result.error = detail + ErrorText(hr);
+                auto launch=LaunchImageViewer(job.path,job.destination,job.preserve==L"exe-only");
+                result.text=launch.chooseExecutable?L"choose-exe":launch.stage;
+                if(FAILED(launch.status))result.error=launch.detail;
             } else if (job.kind == 0) {
                 if (!fs::is_directory(job.path)) throw std::runtime_error("not directory");
                 for (auto& entry : fs::directory_iterator(job.path)) {
@@ -119,7 +122,7 @@ void Worker(bool thumbnails,unsigned workerIndex) {
 
 Job ThumbnailJob(int index) {
     Job job{ 1, app.generation, 0, index, app.files[index], L"", app.thumbnailGeneration, app.activeThumbnailWidth };
-    job.cancelled=std::make_shared<std::atomic<bool>>(false);app.thumbnailSignals.push_back({index,job.cancelled});RECT item{},client{};GetClientRect(app.list,&client);ListView_GetItemRect(app.list,index,&item,LVIR_BOUNDS);job.imagePriority=index==app.selected?0:item.bottom>=0&&item.top<=client.bottom?1:2;
+    job.cancelled=std::make_shared<std::atomic<bool>>(false);app.thumbnailRequests[index]=job.cancelled;app.thumbnailSignals.push_back({index,job.cancelled});RECT item{},client{};GetClientRect(app.list,&client);ListView_GetItemRect(app.list,index,&item,LVIR_BOUNDS);job.imagePriority=index==app.selected?0:item.bottom>=0&&item.top<=client.bottom?1:2;
     try{job.sourceKey=ThumbnailCache::Key(job.path);}catch(...){}
     return job;
 }

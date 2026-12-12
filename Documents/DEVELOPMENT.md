@@ -2,7 +2,15 @@
 
 [概要](../README.md) ｜ [利用ガイド](USER_GUIDE.md) ｜ [簡易手順](../Stable/readme.md)
 
-現行v0.20.2：[GUI刷新の操作・移設対応表・確認範囲](GUI_RENEWAL_IMPLEMENTATION.md)。変更対象の簡易確認は`--shell-ui-test`。詳細計測や全回帰は含みません。
+現行v0.23.1：[GUI刷新の操作・移設対応表・確認範囲](GUI_RENEWAL_IMPLEMENTATION.md)。変更対象の簡易確認は`--shell-ui-test`。詳細計測や全回帰は含みません。
+
+別途ユーザー指示による[最新版の動作・メモリ計測と過去比較（2026-12-12）](APP_RUNTIME_COMPARISON_2026-12-12.md)を実施。Release v0.23.1で実写真823枚と既存専用ベンチを確認した。823件のマイリスト登録時刻幅4.374→6.409秒、高／最高の直接デコード約16ms増などを追跡候補として記録。全体の一覧処理時間は標準・最高で短縮、高で同等。実操作の観察上限と内部計時、保持状態によるRAM差を区別し、全機能・長期負荷の保証にはしない。
+
+サムネイル空白修正の対象確認は`--thumbnail-recovery-test`。本番設定のLoadSettingsを通さず、EXE/self-test-data/thumbnail-recovery-*に隔離する。720枚のPNG／JPEG／WebP＋不正PNGでA／B各3往復、旧結果と新要求の競合、登録3段階の失敗・再試行・打切りを確認する。Debugで103項目ALL PASSED、ネイティブの選択状態を含む復帰と保存画面を確認。[実装・確認条件](THUMBNAIL_RECOVERY_IMPLEMENTATION.md)。全回帰・詳細性能計測ではない。
+
+画像アプリ起動はWindowsフォト→既定アプリ→指定EXEの段階方式。設定はData/settings.jsonのimageViewerセクションへ統合し、ジョブにEXEをスナップショットしてワーカーへ渡す。起動失敗時の設定はUIスレッドで開き、同じ画像でEXE段階だけを再試行する。[仕様と初期案の置換](PHOTOS_LAUNCH_FALLBACK_PLAN_2026-12-12.md)。Debugの対象限定`--image-viewer-launch-test`は36項目ALL PASSED。差替え関数による分岐と隔離設定・ダイアログを確認し、実インストール済みアプリを起動する組合せ試験や全回帰は行っていない。
+
+ディスクキャッシュ＋ABの共有容量はx64で最大16 GiB。初期値2 GiB・旧保存値・保存形式は維持する。容量候補／読込み／バックエンドの定義はCacheCapacity.hを共用。対象確認`--cache-capacity-test`はLoadSettingsより前に分岐し、EXE/self-test-data内で設定ファイル往復、旧設定引継ぎ、4／8／16 GiBへの変更と既存キャッシュの再開、上下限を確認する。v0.22.0のDebugで34項目ALL PASSED。大容量の実体は作成せず、ダイアログの実操作・満杯時性能・全回帰は対象外。
 
 MDB表示切替・低優先度構築の対象確認は`--mdb-scheduling-test`。要求世代、画像単位トランザクション、背景待機／再開・前景結果再利用を確認する。詳細計測・全回帰は行わない。[実装仕様と確認範囲](MDB_BUILD_SCHEDULING_IMPLEMENTATION.md)。
 
@@ -12,13 +20,14 @@ GUI整理前の資料：[v0.17.0の画面・ダイアログ機能一覧と呼出
 
 VS2022でリポジトリ直下の `KuniVRCPhotEditor.sln` を開き、Debug／x64を選びます。Ctrl＋Shift＋Bでビルド、Ctrl＋F5で起動します。
 
-`build.cmd Release` でRelease／x64を生成し、出力は `x64\Release\KuniVRCPhotEditor_vN.M.X.exe`（現在は `KuniVRCPhotEditor_v0.20.2.exe`）です。Debugも `x64\Debug` 配下に同じ版付き名称で生成します。build.cmdはこの開発PCのVS2022 Community配置を使用します。`build.cmd Debug Test`／`build.cmd Release Test` は自己・UI・終了試験を実行します。試験用書込み先はEXE配下self-test-dataで、本番設定・参照写真は変更しません。試験成功は全要件や実VRChat精度の保証ではありません。
+`build.cmd Release` でRelease／x64を生成し、出力は `x64\Release\KuniVRCPhotEditor_vN.M.X.exe`（現在は `KuniVRCPhotEditor_v0.23.1.exe`）です。Debugも `x64\Debug` 配下に同じ版付き名称で生成します。build.cmdはこの開発PCのVS2022 Community配置を使用します。`build.cmd Debug Test`／`build.cmd Release Test` は自己・UI・終了試験を実行します。試験用書込み先はEXE配下self-test-dataで、本番設定・参照写真は変更しません。試験成功は全要件や実VRChat精度の保証ではありません。
 
 統合キャッシュ設定の画面仕様、容量単位、無効化・再有効化の動作は[統合仕様](CACHE_SETTINGS_PLAN.md)を参照してください。v0.6.12の既存記録ではDebug／Releaseビルド、観測・設定移行・v062統合設定・キャッシュ・MDB対象試験、各3回終了試験が成功しています。全体UI・実環境の大量データ移行は未検証です。詳細は[引継ぎ履歴](../work_logs/KuniVRCPhotEditor_history.md)を参照してください。一覧サムネイルはメモリ、ディスク、原画像の順に取得します。通常のディスク追加条件と明示的な［キャッシュする］の条件は[利用ガイド](USER_GUIDE.md#オプション注意点)に記載しています。
 
 - [既存MDBの互換性・0表示調査（2026-12-11）](MDB_COMPATIBILITY_INVESTIGATION_2026-12-11.md)
 - [MDBが削除・初期化される条件（2026-12-11）](MDB_DELETION_CONDITIONS_INVESTIGATION_2026-12-11.md)
 - [更新履歴](UPDATELOG.md)
+- [v0.23.1 動作・メモリ計測と過去比較（2026-12-12）](APP_RUNTIME_COMPARISON_2026-12-12.md)
 - [v0.15.0 実写真823枚・全体動作とメモリ計測](APP_RUNTIME_MEASUREMENT_2026-12-04.md)
 - [MDBリサイズの計測・Release版比較](RESIZE_SORT_MEASUREMENT_2026-11-29.md)
 - [可変UI・並べ替えの性能調査計画](RESIZE_SORT_PERFORMANCE_PLAN.md)

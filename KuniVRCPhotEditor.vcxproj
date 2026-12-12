@@ -178,6 +178,10 @@
     <ClCompile Include="Src\ImagePreview.cpp" />
     <ClCompile Include="Src\PreviewUi.cpp" />
     <ClCompile Include="Src\PhotosLauncher.cpp" />
+    <ClCompile Include="Src\PhotosLauncherTests.cpp" />
+    <ClCompile Include="Src\ThumbnailRecoveryTests.cpp" />
+    <ClInclude Include="Src\ThumbnailFlow.inl" />
+    <ClInclude Include="Src\PhotosLauncher.h" />
     <ClCompile Include="Src\BackgroundJobs.cpp" />
     <ClCompile Include="Src\ViewerTests.cpp" />
     <ClInclude Include="Src\ViewerRuntime.h" />
@@ -191,6 +195,7 @@
     <ClInclude Include="Src\ExtendedXmp.h" />
     <ClCompile Include="Src\ViewerSettings.cpp" />
     <ClInclude Include="Src\ViewerSettings.h" />
+    <ClInclude Include="Src\CacheCapacity.h" />
     <ClCompile Include="Src\WebPTests.cpp" />
     <ClInclude Include="Src\WebPTests.h" />
     <ClInclude Include="Src\WebPFixtures.h" />

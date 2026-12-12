@@ -153,8 +153,9 @@ INT_PTR CALLBACK UnifiedCacheDialogProc(HWND h,UINT msg,WPARAM wp,LPARAM lp){
         add(L"STATIC",L"MB",0,370,41,50,22,2504);
         auto combo=[&](int id,int x,int y,int width){return add(L"COMBOBOX",L"",CBS_DROPDOWNLIST|WS_TABSTOP,x,y,width,160,id);};
         auto disk=combo(2101,290,80,125);
-        for(int mb:{128,256,512,1024,2048}){
-            auto label=std::to_wstring(mb)+L" MiB";
+        for(int mb:cache_capacity::DiskMiB){
+            if(!cache_capacity::SupportsDiskMiB(mb))continue;
+            auto label=mb>=4096?std::to_wstring(mb/1024)+L" GiB":std::to_wstring(mb)+L" MiB";
             auto i=SendMessageW(disk,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(label.c_str()));
             SendMessageW(disk,CB_SETITEMDATA,i,mb);
             if(mb==app.diskCacheMiB)SendMessageW(disk,CB_SETCURSEL,i,0);
@@ -252,13 +253,14 @@ INT_PTR CALLBACK UnifiedCacheDialogProc(HWND h,UINT msg,WPARAM wp,LPARAM lp){
     int memory=GetDlgItemInt(h,2401,nullptr,FALSE),minutes=GetDlgItemInt(h,2102,nullptr,FALSE),visits=GetDlgItemInt(h,2103,nullptr,FALSE);
     int mode=int(SendDlgItemMessageW(h,2301,CB_GETCURSEL,0,0));
     int capacity=mode==0?GetDlgItemInt(h,2302,nullptr,FALSE):app.mdbCapacityMB;
+    int selected=int(SendDlgItemMessageW(h,2101,CB_GETCURSEL,0,0));
+    int diskMB=int(SendDlgItemMessageW(h,2101,CB_GETITEMDATA,selected,0));
+    if(!cache_capacity::SupportsDiskMiB(diskMB)){MessageBoxW(h,L"ディスクキャッシュの容量を選択してください。",L"設定値を確認してください",MB_OK);return TRUE;}
     if(observation<1||observation>1000||memory<16||memory>2048||minutes<1||minutes>1440||visits<2||visits>100||capacity<100||capacity>4000){
         MessageBoxW(h,L"観測は1～1000 MB、メモリは16～2048 MB、MDBは100～4000 MB、判定期間は1～1440分、ロード回数は2～100で指定してください。",L"設定値を確認してください",MB_OK);return TRUE;
     }
     try{auto before=mylist::LoadConfig(AppDirectory());mylist::SaveConfig(AppDirectory(),ml);if(before.mode!=2&&ml.mode==2&&!state->inspect)MessageBoxW(h,L"保存済みのキャッシュは自動削除されません。",L"マイリスト",MB_OK|MB_ICONINFORMATION);}catch(const std::exception& e){MessageBoxW(h,winrt::to_hstring(e.what()).c_str(),L"マイリスト設定",MB_OK);return TRUE;}
     bool mem=Checked(h,2400),disk=Checked(h,2100),mdb=Checked(h,2300),priority=disk&&Checked(h,2106);
-    int selected=int(SendDlgItemMessageW(h,2101,CB_GETCURSEL,0,0));
-    int diskMB=int(SendDlgItemMessageW(h,2101,CB_GETITEMDATA,selected,0));
     std::wstring disabled;
     bool before[]{app.memoryCache,app.diskCache,app.mdbEnabled},after[]{mem,disk,mdb};
     for(int i=0;i<3;++i)if(before[i]&&!after[i]){if(!disabled.empty())disabled+=L"、";disabled+=sectionNames[i];}

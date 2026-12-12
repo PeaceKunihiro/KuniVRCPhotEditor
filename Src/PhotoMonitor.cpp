@@ -118,8 +118,8 @@ INT_PTR CALLBACK Dialog(HWND h,UINT message,WPARAM wp,LPARAM lp){auto d=reinterp
         d->users=control(L"BUTTON",L"ユーザーIDも保存する",BS_AUTOCHECKBOX|WS_TABSTOP,10,206,330,28,107);SendMessageW(d->users,BM_SETCHECK,d->config.saveUserIds?BST_CHECKED:BST_UNCHECKED,0);
         d->groups=control(L"BUTTON",L"グループIDも保存する",BS_AUTOCHECKBOX|WS_TABSTOP,350,206,330,28,108);SendMessageW(d->groups,BM_SETCHECK,d->config.saveGroupIds?BST_CHECKED:BST_UNCHECKED,0);
         d->highDisplay=control(L"BUTTON",L"高精度モード表示:ON/OFF",BS_AUTOCHECKBOX|WS_TABSTOP,10,236,330,28,109);SendMessageW(d->highDisplay,BM_SETCHECK,person_ocr::GetSettings().showHighPrecision?BST_CHECKED:BST_UNCHECKED,0);
-        control(L"BUTTON",L"設定を保存",WS_TABSTOP,10,270,130,28,124);control(L"BUTTON",L"閉じる",WS_TABSTOP,580,270,105,28,IDCANCEL);
-        control(L"EDIT",(L"設定保存先："+app.settings.wstring()).c_str(),WS_BORDER|ES_READONLY|ES_AUTOHSCROLL|WS_TABSTOP,150,270,420,28,125);
+        control(L"BUTTON",L"適用して閉じる",WS_TABSTOP,430,270,142,28,124);control(L"BUTTON",L"閉じる",WS_TABSTOP,580,270,105,28,IDCANCEL);
+        control(L"EDIT",(L"設定保存先："+app.settings.wstring()).c_str(),WS_BORDER|ES_READONLY|ES_AUTOHSCROLL|WS_TABSTOP,10,270,410,28,125);
         d->status=control(L"STATIC",L"停止",0,10,307,675,42,0);d->list=control(L"EDIT",L"",WS_BORDER|WS_VSCROLL|ES_MULTILINE|ES_READONLY,10,357,675,225,0);SetTimer(h,1,500,nullptr);ScaleUiDialog(h);if(d->fixture)SetTimer(h,2,100,nullptr);return TRUE;
     }
     if(!d)return FALSE;
@@ -130,7 +130,7 @@ INT_PTR CALLBACK Dialog(HWND h,UINT message,WPARAM wp,LPARAM lp){auto d=reinterp
         if((id==110||id==112)&&!Recording()){auto path=Choose(h,id==111);if(!path.empty()){SetWindowTextW(d->edits[id-110],path.c_str());if(id==111)SetWindowTextW(d->edits[0],fs::path(path).parent_path().c_str());}return TRUE;}
         if(id==124){bool active;{std::lock_guard<std::mutex> lock(mutex);active=running;}if(active)return TRUE;
             d->config.saveUserIds=SendMessageW(d->users,BM_GETCHECK,0,0)==BST_CHECKED;d->config.saveGroupIds=SendMessageW(d->groups,BM_GETCHECK,0,0)==BST_CHECKED;d->config.steamFolder=Text(d->steam);
-            d->config.processId=std::stoul(Text(d->edits[4]));d->config.logFolder=Text(d->edits[0]);d->config.photoFolder=Text(d->edits[2]);d->config.autoRecord=true;if(id==124){SetHighPrecisionVisible(SendMessageW(d->highDisplay,BM_GETCHECK,0,0)==BST_CHECKED,SerializeConfig(d->config),Data(L"stage3-settings.json").parent_path());return TRUE;}
+            d->config.processId=std::stoul(Text(d->edits[4]));d->config.logFolder=Text(d->edits[0]);d->config.photoFolder=Text(d->edits[2]);d->config.autoRecord=true;SetHighPrecisionVisible(SendMessageW(d->highDisplay,BM_GETCHECK,0,0)==BST_CHECKED,SerializeConfig(d->config),Data(L"stage3-settings.json").parent_path());EndDialog(h,IDOK);
             return TRUE;}
         if(id==IDCANCEL){EndDialog(h,IDCANCEL);return TRUE;}
     }catch(const std::exception& e){MessageBoxW(h,winrt::to_hstring(e.what()).c_str(),L"Stage3 設定・監視エラー",MB_OK|MB_ICONERROR);}catch(...){MessageBoxW(h,L"設定・記録を保全しました。パスと権限を確認してください。",L"Stage3 エラー",MB_OK|MB_ICONERROR);}return TRUE;}

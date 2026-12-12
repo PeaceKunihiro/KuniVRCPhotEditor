@@ -1,5 +1,6 @@
 ﻿#pragma once
 #include "ThumbnailCache.h"
+#include "CacheCapacity.h"
 #include "ThumbnailSource.h"
 #include <map>
 #include <deque>

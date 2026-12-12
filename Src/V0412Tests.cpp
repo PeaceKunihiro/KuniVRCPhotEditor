@@ -4,6 +4,49 @@
 void CaptureV0412Ui(const fs::path&,HWND);
 void RunV055UiTests(const fs::path&,std::ostream&);
 void RunThumbnailCacheUiTests(const fs::path&,std::ostream&);
+void RunCacheCapacityTests(const fs::path& directory,std::ostream& report){
+    auto check=[&](bool ok,const char* label){if(!ok)throw std::runtime_error(label);report<<"PASS: "<<label<<std::endl;};
+    auto root=directory/(L"cache-capacity-"+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(GetTickCount64()));
+    fs::create_directories(root);
+    for(int version:{1,2,3,4}){
+        auto legacy=ParseViewerSettings("{\"version\":"+std::to_string(version)+",\"diskCacheMiB\":1024,\"thumbnailCacheMB\":500,\"mdbEnabled\":true,\"mdbMode\":1}");
+        check(legacy.diskCacheMiB==1024&&legacy.cacheMB==500&&legacy.mdbEnabled&&legacy.mdbMode==1,"existing capacity preferences survive settings loading");
+    }
+    check(ParseViewerSettings("{\"version\":4}").diskCacheMiB==2048,"new default remains 2 GiB");
+    for(int mb:cache_capacity::DiskMiB){
+        if(!cache_capacity::SupportsDiskMiB(mb))continue;
+        auto config=ParseViewerSettings("{\"version\":4,\"diskCacheMiB\":"+std::to_string(mb)+"}");
+        auto json=SerializeViewerSettings(config);
+        {std::ofstream file(root/L"settings.json",std::ios::binary|std::ios::trunc);file<<json;check(bool(file),"capacity settings written to isolated file");}
+        std::ifstream file(root/L"settings.json",std::ios::binary);std::string saved((std::istreambuf_iterator<char>(file)),{});
+        check(ParseViewerSettings(saved).diskCacheMiB==mb,"disk capacity survives file save and reload");
+    }
+    for(int mb:{64,129,3072,16385,32768}){
+        bool rejected=false;try{ParseViewerSettings("{\"version\":4,\"diskCacheMiB\":"+std::to_string(mb)+"}");}catch(...){rejected=true;}
+        check(rejected,"unsupported settings capacities are rejected");
+    }
+    auto source=root/L"source.png";{std::ofstream file(source,std::ios::binary);file<<"unchanged source";}
+    auto key=ThumbnailCache::Key(source.wstring())+L"|256x256|v2";
+    Pixels pixels{4,4,std::vector<BYTE>(64,83)},restored;
+    auto cacheRoot=root/L"ThumbnailDiskCache";
+    DiskThumbnailCache cache;DiskThumbnailCache::Config config{true,128*1048576ull,60,2};
+    cache.Configure(cacheRoot,config);cache.WaitIdle();
+    check(cache.Put(key,source.wstring(),pixels,true),"small fixture enters existing cache");
+    for(int mb:{4096,8192,16384}){
+        if(!cache_capacity::SupportsDiskMiB(mb))continue;
+        config.limit=size_t(mb)*1048576;
+        cache.Configure(cacheRoot,config);cache.WaitIdle();
+        check(cache.GetStatus().error.empty()&&cache.Get(key,restored)&&restored.data==pixels.data,"expanded capacity preserves stored pixels");
+    }
+    cache.Stop();
+    DiskThumbnailCache reopened;reopened.Configure(cacheRoot,config);reopened.WaitIdle();
+    check(reopened.Get(key,restored)&&restored.data==pixels.data&&reopened.GetStatus().bytes<1048576,"large limit reopens cache without preallocating its capacity");
+    bool rejected=false;try{auto invalid=config;invalid.limit=127*1048576ull;reopened.Configure(cacheRoot,invalid);}catch(...){rejected=true;}
+    check(rejected,"backend retains lower capacity bound");
+    if(sizeof(size_t)>=8){rejected=false;try{auto invalid=config;invalid.limit=size_t(cache_capacity::MaxDiskBytes+1);reopened.Configure(cacheRoot,invalid);}catch(...){rejected=true;}check(rejected,"backend enforces 16 GiB upper bound");}
+    reopened.Stop();
+    check(fs::file_size(source)==16,"original fixture remains unchanged");
+}
 namespace {
 void BookmarkCacheTests(const fs::path& directory,std::ostream& report){
     auto check=[&](bool ok,const char* label){if(!ok)throw std::runtime_error(label);report<<"PASS: v0.5.5 "<<label<<'\n';};
@@ -95,7 +138,7 @@ void RunV0412UiTests(const fs::path& directory,std::ostream& report){
     for(auto placement:{L"left",L"right",L"bottom",L"none"}){app.layout=placement;Layout();check(!visible(app.simpleValues[4]),"empty row stays hidden across side placements");}
     app.layout=L"right";Layout();ShowSummary({},L"画像を選択してください。");check(!visible(app.simpleValues[0])&&visible(app.simpleNote)&&Text(app.simpleNote).find(L"画像を選択")!=std::wstring::npos,"empty selection retains guidance");
     bool inspected=false;ShowVersion([&](HWND h){inspected=true;check(Text(h)==L"KuniVRCPhotEditor のバージョン","version dialog opens");check(LoadImageW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(IDI_APP_ICON),IMAGE_ICON,48,48,LR_SHARED)!=nullptr,"version icon resource available");CaptureV0412Ui(directory/L"v0412-version.png",h);});check(inspected,"version callback inspection delivered");
-    ShowDiskCacheDialog([&](HWND h){check(IsDlgButtonChecked(h,2100)==BST_UNCHECKED&&SendDlgItemMessageW(h,2101,CB_GETCOUNT,0,0)==5&&Text(GetDlgItem(h,2102))==L"30"&&Text(GetDlgItem(h,2103))==L"5","disk dialog preserves fixture values and supported capacity choices");CaptureV0412Ui(directory/L"v0412-disk-settings.png",h);});
+    ShowDiskCacheDialog([&](HWND h){check(IsDlgButtonChecked(h,2100)==BST_UNCHECKED&&SendDlgItemMessageW(h,2101,CB_GETCOUNT,0,0)==8&&Text(GetDlgItem(h,2102))==L"30"&&Text(GetDlgItem(h,2103))==L"5","disk dialog preserves fixture values and supported capacity choices");CaptureV0412Ui(directory/L"v0412-disk-settings.png",h);});
     bool appliedCallback=false;
     ShowDiskCacheDialog([&](HWND h){appliedCallback=true;CheckDlgButton(h,2100,BST_CHECKED);SendDlgItemMessageW(h,2101,CB_SETCURSEL,0,0);SetDlgItemTextW(h,2102,L"2");SetDlgItemTextW(h,2103,L"2");report<<"INFO: disk apply checked="<<IsDlgButtonChecked(h,2100)<<" selection="<<SendDlgItemMessageW(h,2101,CB_GETCURSEL,0,0)<<" GDI="<<GetGuiResources(GetCurrentProcess(),GR_GDIOBJECTS)<<std::endl;SendMessageW(h,WM_COMMAND,IDOK,0);});
     report<<"INFO: disk apply callback="<<appliedCallback<<" state="<<app.diskCache<<","<<app.diskCacheMiB<<","<<app.diskCacheMinutes<<","<<app.diskCacheVisits<<std::endl;

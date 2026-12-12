@@ -1,4 +1,4 @@
-﻿#include "ViewerRuntime.h"
+#include "ViewerRuntime.h"
 #include "V048Features.h"
 #include <set>
 void CaptureV0412Ui(const fs::path&,HWND);
@@ -86,13 +86,13 @@ void RunMdbUiTests(const fs::path& directory,std::ostream& report){
     app.metadataSearch=true;StartSearch(L"Red");wait([]{return !app.searching&&!app.sorting&&ThumbnailsReady();});check(VisibleImages().size()==2,"MDB search includes excluded backup via direct metadata fallback");
     ShowMdbDialog([&](HWND h){SendDlgItemMessageW(h,2300,BM_CLICK,0,0);SendMessageW(h,WM_COMMAND,IDOK,0);});wait([]{return !app.searching&&!app.sorting;});app.mdb.WaitIdle();check(!app.mdbEnabled&&app.categoryMode==0&&fs::exists(RuntimeDataDirectory(AppDirectory(),L"MetadataDB")/L"mdb.sqlite"),"MDB OFF retains DB and restores normal view");app.metadataSearch=false;app.appliedQuery.clear();wait([]{return ThumbnailsReady();});
     {
-        auto first=app.wantedFirst,last=app.wantedLast;auto requested=app.thumbnailRequested;
+        auto first=app.wantedFirst,last=app.wantedLast;auto requested=app.thumbnailRequests;
         app.mdbEnabled=true;ConfigureMdb();app.mdb.WaitIdle();
-        app.wantedFirst=app.wantedLast=0;app.thumbnailRequested[0]=true;UpdateMdbDisplayPriority();app.mdb.Queue(source.wstring());Sleep(100);
+        app.wantedFirst=app.wantedLast=0;app.thumbnailRequests[0]=std::make_shared<std::atomic<bool>>(false);UpdateMdbDisplayPriority();app.mdb.Queue(source.wstring());Sleep(100);
         check(app.mdb.Status().pending>0,"v0511 real UI display requests pause background metadata collection");
-        app.thumbnailRequested[0]=false;UpdateMdbDisplayPriority();app.mdb.WaitIdle();
+        app.thumbnailRequests[0].reset();UpdateMdbDisplayPriority();app.mdb.WaitIdle();
         check(app.mdb.Status().entries>0,"v0511 UI request completion resumes collection without waiting for all images");
-        app.wantedFirst=first;app.wantedLast=last;app.thumbnailRequested=std::move(requested);UpdateMdbDisplayPriority();
+        app.wantedFirst=first;app.wantedLast=last;app.thumbnailRequests=std::move(requested);UpdateMdbDisplayPriority();
         // The following automatic admission test needs an empty fixture database.
         app.mdb.Configure(RuntimeDataDirectory(AppDirectory(),L"MetadataDB"),{false,0,100},ReadMdbSource,{},true);app.mdb.WaitIdle();
         app.mdbEnabled=false;ConfigureMdb();app.mdb.WaitIdle();

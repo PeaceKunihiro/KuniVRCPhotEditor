@@ -1,5 +1,6 @@
 #define NOMINMAX
 #include "ViewerSettings.h"
+#include "CacheCapacity.h"
 #include <winrt/Windows.Data.Json.h>
 #include <winrt/Windows.Foundation.Collections.h>
 #include <filesystem>
@@ -80,8 +81,8 @@ ViewerSettings ParseViewerSettings(const std::string& json) {
     settings.observationMB=number(L"observationMB",10,1,1000,1);
     settings.memoryCache=object.GetNamedBoolean(L"memoryCache",true);
     settings.bookmarkCache=settings.diskCache&&object.GetNamedBoolean(L"bookmarkCache",false);
-    settings.diskCacheMiB=number(L"diskCacheMiB",settings.diskCacheMiB,128,2048,1);
-    if(settings.diskCacheMiB!=128&&settings.diskCacheMiB!=256&&settings.diskCacheMiB!=512&&settings.diskCacheMiB!=1024&&settings.diskCacheMiB!=2048)throw std::runtime_error("disk capacity");
+    settings.diskCacheMiB=number(L"diskCacheMiB",settings.diskCacheMiB,128,16384,1);
+    if(!cache_capacity::SupportsDiskMiB(settings.diskCacheMiB))throw std::runtime_error("disk capacity");
     settings.diskCacheMinutes=number(L"diskCacheMinutes",settings.diskCacheMinutes,1,1440,1);
     settings.diskCacheVisits=number(L"diskCacheVisits",settings.diskCacheVisits,2,100,1);
     settings.performanceMode=number(L"performanceMode",0,0,2,1);

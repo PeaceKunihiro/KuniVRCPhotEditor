@@ -1,5 +1,11 @@
 ﻿#include "ViewerRuntime.h"
 int ThumbnailHeight(int width){return app.hideFileNames?width:width*3/4;}
+void DrawThumbnailError(HDC dc,int index){
+    if(index<0||index>=int(app.thumbnailFailed.size())||!app.thumbnailFailed[index])return;
+    RECT r{};if(!ListView_GetItemRect(app.list,index,&r,LVIR_ICON))return;
+    int saved=SaveDC(dc);SelectObject(dc,UiFont());SetBkMode(dc,TRANSPARENT);SetTextColor(dc,ThemeForeground());
+    DrawTextW(dc,L"! エラー",-1,&r,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS);RestoreDC(dc,saved);
+}
 Pixels DisplayedThumbnail(int index) {
     if(IsFolderItem(index)||index<0||index>=static_cast<int>(app.itemSlots.size())||app.itemSlots[index]<0)return {};
     try { if(app.thumbnailKeys[index]!=ThumbnailCache::Key(app.files[index]))return {}; } catch (...) { return {}; }
