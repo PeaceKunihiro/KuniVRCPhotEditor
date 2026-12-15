@@ -14,9 +14,14 @@ inline ObservationColors DefaultObservationColors(){
 }
 uint32_t ParseObservationRgb(const std::wstring&);
 std::wstring FormatObservationRgb(uint32_t);
+enum UiColorRole { UiBackground, UiForeground, UiSelection, UiSelectionText, UiIcon, UiIconSelected, UiIconDisabled, UiColorCount };
+using UiColors = std::array<std::array<uint32_t,UiColorCount>,2>;
+UiColors DefaultUiColors();
+
 struct ViewerSettings {
     static constexpr bool DefaultDiskCache=true,DefaultShowBackupImages=false;
     static constexpr int DefaultDiskCacheMiB=2048,DefaultDiskCacheMinutes=60,DefaultDiskCacheVisits=2;
+    static constexpr int MaxFolderRefreshMinutes=1440;
     int thumbnailWidth = 128, cacheMB = 100;
     bool saveHistory = true, autoBackup=true, darkTheme=false, metadataSearch=false;
     int backupLimit=10;
@@ -42,6 +47,9 @@ struct ViewerSettings {
     int shellCategory=0,settingsSections=63,windowWidth=1280,windowHeight=720;
     bool shellCollapsed=false;
     std::wstring shellEdge=L"right";
+    bool folderRefreshEnabled=true;
+    int folderRefreshMinutes=1;
+    UiColors uiColors=DefaultUiColors();
 };
 std::wstring NormalizeFolderAddress(const std::wstring& path);
 bool SameFolderAddress(const std::wstring& a, const std::wstring& b);

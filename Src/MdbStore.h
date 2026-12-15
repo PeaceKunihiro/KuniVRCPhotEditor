@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 #include <filesystem>
 #include <functional>
 #include <memory>
@@ -16,7 +16,7 @@ struct MdbBuildResult {std::wstring folder;size_t total=0,done=0,saved=0,skipped
 struct MdbReadCancelled:std::runtime_error{MdbReadCancelled():std::runtime_error("MDB request cancelled") {}};
 class MetadataDb {
     struct Impl;std::unique_ptr<Impl> impl;
-    MdbRecord ReadInternal(const std::wstring&,int,bool,uint64_t,uint64_t,bool=false,bool* stored=nullptr,const std::function<bool()>& active={});
+    MdbRecord ReadInternal(const std::wstring&,int,bool,uint64_t,uint64_t,bool=false,bool* stored=nullptr,const std::function<bool()>& active={},uint64_t sampling=0);
 public:
     MetadataDb();~MetadataDb();
     MetadataDb(const MetadataDb&)=delete;MetadataDb& operator=(const MetadataDb&)=delete;
@@ -32,6 +32,8 @@ public:
     // Cached probe: 1=present, 0=absent, -1=retry, <-1=unavailable.
     void SetDisplayBusy(bool);
     void Queue(const std::wstring&);
+    void QueueAutomatic(const std::wstring&);
+    void ConfigureAutomatic(bool enabled,int performanceMode);
     void QueueCached(const std::vector<std::wstring>&);
     void Invalidate(const std::wstring&);
     void Reconcile(const std::wstring&,const std::vector<std::wstring>&);

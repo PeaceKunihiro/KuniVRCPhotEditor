@@ -7,7 +7,7 @@ inline std::wstring ImageGridLabel(HDC dc,std::wstring text,int width,bool hideN
 }
 inline void DrawImageGridSelection(HDC dc,HWND list,int index,bool tile){
     if(!tile||!(ListView_GetItemState(list,index,LVIS_SELECTED)&LVIS_SELECTED))return;RECT rect{};if(!ListView_GetItemRect(list,index,&rect,LVIR_ICON))return;
-    InflateRect(&rect,-1,-1);auto brush=CreateSolidBrush(GetSysColor(COLOR_HIGHLIGHT));FrameRect(dc,&rect,brush);InflateRect(&rect,-1,-1);FrameRect(dc,&rect,brush);DeleteObject(brush);
+    InflateRect(&rect,-1,-1);auto brush=CreateSolidBrush(ThemeSelection());FrameRect(dc,&rect,brush);InflateRect(&rect,-1,-1);FrameRect(dc,&rect,brush);DeleteObject(brush);
 }
 inline bool ImageGridWheel(UINT message,WPARAM keys){
     if(message!=WM_MOUSEWHEEL)return false;

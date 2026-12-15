@@ -181,6 +181,7 @@
     <ClCompile Include="Src\PhotosLauncherTests.cpp" />
     <ClCompile Include="Src\ThumbnailRecoveryTests.cpp" />
     <ClInclude Include="Src\ThumbnailFlow.inl" />
+    <ClInclude Include="Src\FolderRefresh.inl" />
     <ClInclude Include="Src\PhotosLauncher.h" />
     <ClCompile Include="Src\BackgroundJobs.cpp" />
     <ClCompile Include="Src\ViewerTests.cpp" />

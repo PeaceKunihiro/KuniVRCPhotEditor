@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 #include "ThumbnailCache.h"
 #include "SevenZip.h"
 #include <commctrl.h>
@@ -68,6 +68,10 @@ void RegisterSelected(HWND,Id,const std::vector<std::wstring>&,const std::functi
 void ToolbarMenu(HWND);void LayoutEmbedded();
 void ViewList(Id);
 void EndEditing();
+void StartFolderSlideshow(HWND,const std::vector<std::wstring>&);
+void FolderSlideshowSettings(HWND);
+void CloseFolderSlideshow(WPARAM expected=0);
+bool FolderSlideshowShowing(const std::wstring&);
 bool EnsureMemory(HWND,uint64_t,const std::function<bool()>& decision={});
 bool Close();void ShowCacheConfiguration(HWND);std::wstring CacheUsage();
 std::wstring ManagementStatus();int GalleryUiTest();

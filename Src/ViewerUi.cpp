@@ -137,6 +137,9 @@ void LoadSettings() {
         app.autoThumbnails=settings.autoThumbnails;app.sideWidth=settings.sideWidth;app.sideHeight=settings.sideHeight;app.manualThumbnailWidth=settings.thumbnailWidth;
         app.residentMode=settings.residentMode;app.residentOcr=settings.residentOcr;app.reuseThumbnailNames=settings.reuseThumbnailNames;app.diskCache=settings.diskCache;app.bookmarkCache=settings.bookmarkCache;app.diskCacheMiB=settings.diskCacheMiB;app.diskCacheMinutes=settings.diskCacheMinutes;app.diskCacheVisits=settings.diskCacheVisits;
         app.performanceMode=settings.performanceMode;
+        app.uiColors=settings.uiColors;
+        app.folderRefreshEnabled=settings.folderRefreshEnabled;
+        app.folderRefreshMinutes=settings.folderRefreshMinutes;
         app.observationAuto=settings.observationAuto;app.observationAutoFrequency=settings.observationAutoFrequency;app.observationColors=settings.observationColors;app.observationWrap=settings.observationWrap;app.observationMB=settings.observationMB;app.memoryCache=settings.memoryCache; app.cacheMB = settings.cacheMB; app.saveHistory = settings.saveHistory; app.bookmarks = std::move(settings.bookmarks);
     } catch (...) {
         app.settingsProtected = true;
@@ -149,6 +152,9 @@ bool SaveSettings(bool notify) {
         ViewerSettings settings;settings.shellCategory=app.shellCategory;settings.shellCollapsed=app.shellCollapsed;settings.shellEdge=app.shellEdge;settings.settingsSections=app.settingsSections;settings.windowWidth=app.windowWidth;settings.windowHeight=app.windowHeight;settings.fontName=app.fontName;settings.fontPt=app.fontPt;settings.backgroundPath=app.backgroundPath;settings.backgroundCopies=app.backgroundCopies;settings.backgroundThemes=app.backgroundThemes;settings.hideFileNames=app.hideFileNames;settings.updateAttemptUtc=app.updateAttemptUtc;settings.updateSuccessUtc=app.updateSuccessUtc;settings.showBackupImages=app.showBackupImages;settings.navigation=app.navigation;settings.navigationIndex=app.navigationIndex;settings.idLinks=app.idLinks;settings.sortMode=app.sortMode;settings.mdbEnabled=app.mdbEnabled;settings.mdbMode=app.mdbMode;settings.mdbCapacityMB=app.mdbCapacityMB;settings.categoryMode=app.categoryMode;
         settings.autoThumbnails=app.autoThumbnails;settings.sideWidth=app.sideWidth;settings.sideHeight=app.sideHeight;
         settings.performanceMode=app.performanceMode;
+        settings.uiColors=app.uiColors;
+        settings.folderRefreshEnabled=app.folderRefreshEnabled;
+        settings.folderRefreshMinutes=app.folderRefreshMinutes;
         settings.thumbnailWidth = std::clamp((( (app.autoThumbnails?app.manualThumbnailWidth:app.thumbnailWidth)+16)/32)*32,ThumbnailMin,ThumbnailMax); settings.observationAuto=app.observationAuto;settings.observationAutoFrequency=app.observationAutoFrequency;settings.observationColors=app.observationColors;settings.observationWrap=app.observationWrap;settings.observationMB=app.observationMB;settings.memoryCache=app.memoryCache; settings.cacheMB = app.cacheMB; settings.saveHistory = app.saveHistory;
         settings.residentMode=app.residentMode;settings.residentOcr=app.residentOcr;settings.reuseThumbnailNames=app.reuseThumbnailNames.load();settings.diskCache=app.diskCache;settings.bookmarkCache=app.bookmarkCache;settings.diskCacheMiB=app.diskCacheMiB;settings.diskCacheMinutes=app.diskCacheMinutes;settings.diskCacheVisits=app.diskCacheVisits;
         settings.autoBackup=app.autoBackup;settings.backupLimit=app.backupLimit;settings.darkTheme=app.darkTheme;settings.metadataSearch=app.metadataSearch;
@@ -395,6 +401,8 @@ LRESULT CALLBACK ImagesProc(HWND window, UINT message, WPARAM wparam, LPARAM lpa
         SetTimer(app.window, ThumbnailTimer, 30, nullptr);
     return result;
 }
+#include "FolderRefresh.inl"
+
 void Results() {
     std::deque<Result> results;
     { std::lock_guard<std::mutex> lock(app.mutex);
@@ -403,6 +411,7 @@ void Results() {
     app.wake.notify_all();
     for (auto& result : results) {
         auto& job = result.job;
+        if(job.kind==FolderRefreshJob){FinishFolderRefresh(std::move(result));continue;}
         if(HandleMdbApplyResult(result))continue;
         if(job.kind==-1){AcceptBackdrop(result);continue;}
         if(job.kind==5){
@@ -479,6 +488,7 @@ void Results() {
                     Queue({ 2, app.generation, app.selection, app.selected, app.files[app.selected], L"" }, true);
                 SetWindowTextW(app.path,app.folder.c_str());UpdateNavigationControls();Counts(L"フォルダーを開けません: " + result.error); continue;
             }
+            app.folderRefreshDue=0;
             if(job.userLoad)app.disk.Visit(job.path);
             app.diskPrefetchCursor=app.diskPrefetchCount=0;
             if(job.clearSearch){app.appliedQuery.clear();SetWindowTextW(app.searchEdit,L"");}
@@ -522,13 +532,14 @@ void LayoutSimple() {
     HDC measure=GetDC(app.simple);auto measuredFont=SelectObject(measure,UiFont());for(auto label:app.simpleLabels){auto text=Text(label);SIZE extent{};GetTextExtentPoint32W(measure,text.c_str(),int(text.size()),&extent);labelWidth=std::max(labelWidth,int(extent.cx)+4);}SelectObject(measure,measuredFont);ReleaseDC(app.simple,measure);
     labelWidth=std::min(labelWidth,std::min(UiScale(160),std::max(48,int(area.right)/2)));
     HDC dc = GetDC(app.simple); auto previous = SelectObject(dc, UiFont()); TEXTMETRICW metrics{}; GetTextMetricsW(dc, &metrics); SelectObject(dc, previous); ReleaseDC(app.simple, dc);
+    const bool stacked=area.right<labelWidth+UiScale(28+140+24);
     int y = 2;
     for (size_t i = 0; i < app.simpleValues.size(); ++i) {
         auto value=Text(app.simpleValues[i]);bool visible=value.find_first_not_of(L" \t\r\n")!=std::wstring::npos;
         ShowWindow(app.simpleLabels[i],visible?SW_SHOWNA:SW_HIDE);ShowWindow(app.simpleValues[i],visible?SW_SHOWNA:SW_HIDE);
         if(!visible)continue;
         bool buttons=std::any_of(activeLinks.begin(),activeLinks.end(),[&](auto& link){return link.field==i;});int gutter=buttons?UiScale(28):0;
-        bool stacked=app.fontPt>=18&&area.right<labelWidth+gutter+140;int valueY=y+(stacked?UiLineHeight()+6:0),valueX=stacked?12+gutter:labelWidth+12+gutter,valueW=std::max(1,int(area.right)-valueX-12);
+        int valueY=y+(stacked?UiLineHeight()+6:0),valueX=stacked?12+gutter:labelWidth+12+gutter,valueW=std::max(1,int(area.right)-valueX-12);
         MoveWindow(app.simpleValues[i],valueX,valueY-app.simpleScroll,valueW,UiLineHeight()+4,FALSE);
         int lines=static_cast<int>(SendMessageW(app.simpleValues[i],EM_GETLINECOUNT,0,0));
         int height=std::max(UiLineHeight()+4,lines*(buttons?std::max(22,UiScale(20)+2):static_cast<int>(metrics.tmHeight+metrics.tmExternalLeading))+4);
@@ -813,10 +824,11 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lpa
     case WM_MOUSEMOVE: if(app.draggingSplitter){RECT r{};GetClientRect(window,&r);if(app.layout==L"bottom")app.sideHeight=std::clamp(int(r.bottom-std::max(24,UiLineHeight()+4)-12-GET_Y_LPARAM(lparam)),120,10000);else app.sideWidth=std::clamp(app.layout==L"left"?GET_X_LPARAM(lparam)-8:int(r.right-8-GET_X_LPARAM(lparam)),280,std::max(280,int(r.right)-176));Layout();return 0;}break;
     case WM_LBUTTONUP: if(app.draggingSplitter){app.draggingSplitter=false;ReleaseCapture();SaveSettings();return 0;}break;
     case WM_CAPTURECHANGED: if(app.draggingSplitter){app.draggingSplitter=false;SaveSettings();}break;
+    case WM_APP+36: mylist::CloseFolderSlideshow(wparam);return 0;
     case WM_GETMINMAXINFO: reinterpret_cast<MINMAXINFO*>(lparam)->ptMinTrackSize={960,540};return 0;
     case WM_SIZE: if (wparam != SIZE_MINIMIZED) {if(wparam!=SIZE_MAXIMIZED){RECT wr{};GetWindowRect(window,&wr);app.windowWidth=std::max(960L,wr.right-wr.left);app.windowHeight=std::max(540L,wr.bottom-wr.top);}Layout();} return 0;
     case WM_TIMER:
-        if(wparam==RecordTimer){PollImageExport();ObservationTick();RefreshMdbApplyUi();MdbTick();ScheduleBookmarkPrefetch();PollUpdateChecker();PollManualMdbBuild();stage3::AutoTick();UpdateRecordingControls(true);RefreshOcrUi();RefreshPreview();if(!app.previewOriginalRequested)ScheduleOriginalPreview();return 0;}
+        if(wparam==RecordTimer){PollImageExport();ObservationTick();RefreshMdbApplyUi();MdbTick();ScheduleBookmarkPrefetch();PollUpdateChecker();PollManualMdbBuild();stage3::AutoTick();TickFolderRefresh();UpdateRecordingControls(true);RefreshOcrUi();RefreshPreview();if(!app.previewOriginalRequested)ScheduleOriginalPreview();return 0;}
         if(wparam==ActivityTimer){++app.activityFrame;Status(L"");return 0;}
         if (wparam == ZoomTimer) { ApplyThumbnailSize(); return 0; }
         if (wparam == ThumbnailTimer) { KillTimer(window, ThumbnailTimer); ScheduleThumbnails(); return 0; } break;
@@ -921,7 +933,7 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lpa
         if(!CloseImageExport())return 0;
         if(!GuardTransition([window]{SendMessageW(window,WM_CLOSE,0,0);}))return 0;
         KillTimer(window, ZoomTimer);
-        KillTimer(window, ThumbnailTimer);StopActivity();CancelMdbApply();app.closing=true;StopUpdateChecker();StopOcrUi();StopObservation();stage3::Shutdown();TrayShutdown();
+        KillTimer(window, ThumbnailTimer);StopActivity();CancelMdbApply();app.closing=true;mylist::CloseFolderSlideshow();StopUpdateChecker();StopOcrUi();StopObservation();stage3::Shutdown();TrayShutdown();
         if (app.thumbnailWidth != app.activeThumbnailWidth) SaveSettings();
         CancelSearch();{std::lock_guard<std::mutex> lock(app.mutex);app.stopping=true;}perf::Stop();app.wake.notify_all();
         // COM teardown may call back into the UI STA. Keep it pumping until workers finish.

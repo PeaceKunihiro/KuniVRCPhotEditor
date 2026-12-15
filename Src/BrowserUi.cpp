@@ -7,16 +7,36 @@ void RunViewAction(UINT);
 #include <imm.h>
 #pragma comment(lib,"msimg32.lib")
 namespace {
-struct Artwork {HBITMAP bitmap=nullptr,night=nullptr;UINT width=0,height=0;RECT source{};~Artwork(){if(bitmap)DeleteObject(bitmap);if(night)DeleteObject(night);}};
+struct Artwork {HBITMAP bitmap=nullptr,tinted[3]{}; COLORREF colors[3]{CLR_INVALID,CLR_INVALID,CLR_INVALID}; const BYTE* rgba=nullptr;UINT width=0,height=0;RECT source{};~Artwork(){if(bitmap)DeleteObject(bitmap);for(auto image:tinted)if(image)DeleteObject(image);}};
 Artwork& Art(int resource){
     static Artwork icons[10];auto& art=icons[resource-2001];if(art.bitmap)return art;
     auto module=GetModuleHandleW(nullptr);auto found=FindResourceW(module,MAKEINTRESOURCEW(resource),RT_RCDATA);if(!found)return art;
     auto data=LockResource(LoadResource(module,found));auto length=SizeofResource(module,found);Pixels pixels;try{pixels=image::LoadMemory(static_cast<BYTE*>(data),length,256,256);}catch(...){return art;}BITMAPINFO info{};info.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);info.bmiHeader.biWidth=pixels.width;info.bmiHeader.biHeight=-LONG(pixels.height);info.bmiHeader.biPlanes=1;info.bmiHeader.biBitCount=32;void* bits=nullptr;
-    art.bitmap=CreateDIBSection(nullptr,&info,DIB_RGB_COLORS,&bits,nullptr,0);if(art.bitmap){memcpy(bits,pixels.data.data(),pixels.data.size());if((resource>=2002&&resource<=2004)||resource>=2006){void* inverted=nullptr;art.night=CreateDIBSection(nullptr,&info,DIB_RGB_COLORS,&inverted,nullptr,0);if(art.night){auto dest=static_cast<BYTE*>(inverted);for(size_t i=0;i<pixels.data.size();i+=4){BYTE alpha=pixels.data[i+3];for(int c=0;c<3;++c)dest[i+c]=BYTE(std::max(0,int(alpha)-int(pixels.data[i+c]))*235/255);dest[i+3]=alpha;}}}art.width=pixels.width;art.height=pixels.height;art.source={0,0,LONG(art.width),LONG(art.height)};
+    art.bitmap=CreateDIBSection(nullptr,&info,DIB_RGB_COLORS,&bits,nullptr,0);if(art.bitmap){memcpy(bits,pixels.data.data(),pixels.data.size());art.rgba=static_cast<const BYTE*>(bits);art.width=pixels.width;art.height=pixels.height;art.source={0,0,LONG(art.width),LONG(art.height)};
         if(resource!=2001){RECT bounds{LONG(art.width),LONG(art.height),0,0};for(UINT y=0;y<art.height;++y)for(UINT x=0;x<art.width;++x)if(pixels.data[(size_t(y)*art.width+x)*4+3]){bounds.left=std::min(bounds.left,LONG(x));bounds.top=std::min(bounds.top,LONG(y));bounds.right=std::max(bounds.right,LONG(x+1));bounds.bottom=std::max(bounds.bottom,LONG(y+1));}if(bounds.right>bounds.left&&bounds.bottom>bounds.top)art.source=bounds;}
     }return art;
 }
-void PaintArt(HDC target,RECT rect,int resource,BYTE opacity=255){auto& art=Art(resource);if(!art.bitmap)return;auto source=art.source;int sw=source.right-source.left,sh=source.bottom-source.top;double scale=std::min(double(rect.right-rect.left)/sw,double(rect.bottom-rect.top)/sh);int w=int(sw*scale),h=int(sh*scale);HDC dc=CreateCompatibleDC(target);auto old=SelectObject(dc,ThemeIsDark()&&art.night?art.night:art.bitmap);BLENDFUNCTION blend{AC_SRC_OVER,0,opacity,AC_SRC_ALPHA};AlphaBlend(target,rect.left+(rect.right-rect.left-w)/2,rect.top+(rect.bottom-rect.top-h)/2,w,h,dc,source.left,source.top,sw,sh,blend);SelectObject(dc,old);DeleteDC(dc);}
+HBITMAP TintedArt(Artwork& art,int state){
+    const auto color=ThemeIconColor(state==1,state==2);
+    if(art.tinted[state]&&art.colors[state]==color)return art.tinted[state];
+    BITMAPINFO info{};
+    info.bmiHeader={sizeof(BITMAPINFOHEADER),LONG(art.width),-LONG(art.height),1,32,BI_RGB};
+    void* bits=nullptr;
+    auto bitmap=CreateDIBSection(nullptr,&info,DIB_RGB_COLORS,&bits,nullptr,0);
+    if(!bitmap)return art.bitmap;
+    auto pixels=static_cast<BYTE*>(bits);
+    for(size_t i=0;i<size_t(art.width)*art.height*4;i+=4){
+        auto alpha=art.rgba[i+3];
+        pixels[i]=BYTE(GetBValue(color)*alpha/255);
+        pixels[i+1]=BYTE(GetGValue(color)*alpha/255);
+        pixels[i+2]=BYTE(GetRValue(color)*alpha/255);
+        pixels[i+3]=alpha;
+    }
+    if(art.tinted[state])DeleteObject(art.tinted[state]);
+    art.tinted[state]=bitmap;art.colors[state]=color;
+    return bitmap;
+}
+void PaintArt(HDC target,RECT rect,int resource,int state=-1){auto& art=Art(resource);if(!art.bitmap)return;auto source=art.source;int sw=source.right-source.left,sh=source.bottom-source.top;double scale=std::min(double(rect.right-rect.left)/sw,double(rect.bottom-rect.top)/sh);int w=int(sw*scale),h=int(sh*scale);HDC dc=CreateCompatibleDC(target);auto old=SelectObject(dc,state<0?art.bitmap:TintedArt(art,state));BLENDFUNCTION blend{AC_SRC_OVER,0,255,AC_SRC_ALPHA};AlphaBlend(target,rect.left+(rect.right-rect.left-w)/2,rect.top+(rect.bottom-rect.top-h)/2,w,h,dc,source.left,source.top,sw,sh,blend);SelectObject(dc,old);DeleteDC(dc);}
 }
 BrowserItemKind ItemKind(int index){return index>=0&&index<int(app.files.size())&&app.folderItems.count(app.files[index])?BrowserItemKind::Folder:BrowserItemKind::Image;}
 int SelectedImageCount(){if(app.selectionCountsDirty){app.selectedImageCount=app.selectedFolderCount=0;std::unordered_set<std::wstring> seen;int i=-1;if(app.list)while((i=ListView_GetNextItem(app.list,i,LVNI_SELECTED))>=0){if(IsFolderItem(i))++app.selectedFolderCount;else if(seen.insert(PathKeyForMdb(app.files[i])).second)++app.selectedImageCount;}app.selectionCountsDirty=false;}return app.selectedImageCount;}
@@ -26,6 +46,10 @@ LRESULT CALLBACK ArrowKeys(HWND window,UINT message,WPARAM wp,LPARAM lp,UINT_PTR
 void CreateBrowserTooltips(){auto tooltip=CreateWindowExW(WS_EX_TOPMOST,TOOLTIPS_CLASSW,nullptr,WS_POPUP|TTS_ALWAYSTIP,0,0,0,0,app.window,nullptr,GetModuleHandleW(nullptr),nullptr);for(int id:{HistoryBack,HistoryForward,OpenPath,Bookmarks,Options,Help,SortMenu,Browse,ViewMenu,CategoryMenu,SearchMode,MyListsMenu}){auto button=AppControl(id);SetWindowSubclass(button,ArrowKeys,423,0);TOOLINFOW info{sizeof(info)};info.uFlags=TTF_IDISHWND|TTF_SUBCLASS;info.hwnd=app.window;info.uId=reinterpret_cast<UINT_PTR>(button);info.lpszText=const_cast<wchar_t*>(id==OpenPath?L"ロード":id==HistoryBack?L"戻る (Alt+←)":id==HistoryForward?L"進む (Alt+→)":id==Bookmarks?L"ブックマーク":id==Options?L"設定":id==Help?L"その他":id==MyListsMenu?L"マイリスト管理・リスト表示":id==ViewMenu?L"表示切替A/B・サイドビュー配置":id==CategoryMenu?L"MDB分類":id==SearchMode?L"検索対象を切り替え":id==SortMenu?L"通常一覧の並び順":L"フォルダー");SendMessageW(tooltip,TTM_ADDTOOLW,0,reinterpret_cast<LPARAM>(&info));}}
 bool IsFolderItem(int index){return ItemKind(index)==BrowserItemKind::Folder;}
 bool ShowImage(const std::wstring& path){return app.showBackupImages||!SearchContains(fs::path(path).filename().wstring(),L"AB_");}
+bool BrowserImageExtension(const fs::path& path){
+    const auto extension=path.extension().wstring();
+    return Same(extension,L".png")||Same(extension,L".jpg")||Same(extension,L".jpeg")||Same(extension,L".webp");
+}
 std::vector<std::wstring> VisibleImages(){std::vector<std::wstring> images;std::unordered_set<std::wstring> seen;for(size_t i=0;i<app.files.size();++i)if(!IsFolderItem(int(i))&&seen.insert(PathKeyForMdb(app.files[i])).second)images.push_back(app.files[i]);return images;}
 void CommitNavigation(const std::wstring& path,int position){
     if(position>=0&&position<int(app.navigation.size())&&Same(app.navigation[position],path))app.navigationIndex=position;
@@ -44,7 +68,10 @@ bool DrawBrowserButton(DRAWITEMSTRUCT* draw){
     if(index){const int resources[]{2010,2009,2006,2007,2008};resource=resources[draw->CtlID-7000];}
     if(!resource)return false;auto r=draw->rcItem;
     bool selected=(draw->itemState&ODS_SELECTED)||(index&&int(draw->CtlID)-7000==app.shellCategory);
-    auto brush=CreateSolidBrush(selected?(ThemeIsDark()?RGB(65,75,85):GetSysColor(COLOR_HIGHLIGHT)):ThemeBackground());if(UsesBackdrop(draw->hwndItem))PaintBackdrop(draw->hwndItem,draw->hDC,r);else FillRect(draw->hDC,&r,brush);DeleteObject(brush);FrameRect(draw->hDC,&r,GetSysColorBrush(selected?COLOR_HIGHLIGHTTEXT:COLOR_GRAYTEXT));if(index&&selected){auto inside=r;InflateRect(&inside,-2,-2);FrameRect(draw->hDC,&inside,GetSysColorBrush(COLOR_HIGHLIGHTTEXT));}InflateRect(&r,-4,-4);PaintArt(draw->hDC,r,resource,draw->itemState&ODS_DISABLED?70:255);if(draw->itemState&ODS_FOCUS)DrawFocusRect(draw->hDC,&r);return true;
+    auto brush=CreateSolidBrush(selected?ThemeSelection():ThemeBackground());if(UsesBackdrop(draw->hwndItem))PaintBackdrop(draw->hwndItem,draw->hDC,r);else FillRect(draw->hDC,&r,brush);DeleteObject(brush);auto selectedBorder=selected?CreateSolidBrush(ThemeSelectionText()):nullptr;
+    FrameRect(draw->hDC,&r,selectedBorder?selectedBorder:GetSysColorBrush(COLOR_GRAYTEXT));
+    if(index&&selectedBorder){auto inside=r;InflateRect(&inside,-2,-2);FrameRect(draw->hDC,&inside,selectedBorder);}
+    if(selectedBorder)DeleteObject(selectedBorder);InflateRect(&r,-4,-4);PaintArt(draw->hDC,r,resource,draw->itemState&ODS_DISABLED?2:selected?1:0);if(draw->itemState&ODS_FOCUS)DrawFocusRect(draw->hDC,&r);return true;
 }
 bool BrowserInput(const MSG& message){if(message.hwnd!=app.window&&!IsChild(app.window,message.hwnd))return false;if(!IsWindowEnabled(app.window))return false;int direction=0;if(message.message==WM_SYSKEYDOWN&&(message.lParam&(1LL<<29))){if(message.wParam==VK_LEFT)direction=-1;if(message.wParam==VK_RIGHT)direction=1;}if(message.message==WM_KEYDOWN){if(message.wParam==VK_BROWSER_BACK)direction=-1;if(message.wParam==VK_BROWSER_FORWARD)direction=1;}if(message.message==WM_XBUTTONUP)direction=GET_XBUTTON_WPARAM(message.wParam)==XBUTTON1?-1:1;if(!direction)return false;if(!(message.message!=WM_XBUTTONUP&&(message.lParam&(1LL<<30))))NavigateHistory(direction);return true;}
 

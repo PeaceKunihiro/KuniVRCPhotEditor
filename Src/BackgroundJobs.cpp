@@ -51,8 +51,7 @@ void Worker(bool thumbnails,unsigned workerIndex) {
                     std::error_code error;
                     if(entry.is_directory(error)){result.directories.push_back(entry.path().wstring());continue;}
                     if (!entry.is_regular_file(error)) continue;
-                    auto extension = entry.path().extension().wstring();
-                    if (Same(extension, L".png") || Same(extension, L".jpg") || Same(extension, L".jpeg") || Same(extension, L".webp")) result.files.push_back(entry.path().wstring());
+                    if (BrowserImageExtension(entry.path())) result.files.push_back(entry.path().wstring());
                 }
                 SortFiles(result.directories,0,[&]{return !app.stopping&&CurrentJob(job);});
                 SortFiles(result.files,job.sortMode,[&]{return !app.stopping&&CurrentJob(job);});
@@ -109,7 +108,7 @@ void Worker(bool thumbnails,unsigned workerIndex) {
           catch (const fs::filesystem_error& error) { result.error = ErrorText(HRESULT_FROM_WIN32(error.code().value())); }
           catch (const std::exception& error) { result.error = winrt::to_hstring(error.what()).c_str(); }
           catch (...) { result.error = L"読込みエラー: パスまたはファイルを確認してください。"; }
-        if(result.error.empty()){if((job.kind==1||job.kind==2)&&!job.manualCache)app.mdb.Queue(job.path);if(job.kind==4){app.mdb.Invalidate(job.destination);app.mdb.Queue(job.destination);}}
+        if(result.error.empty()){if(job.kind==2&&!job.manualCache&&!result.summary.metadataFailed)app.mdb.QueueAutomatic(job.path);if(job.kind==4){app.mdb.Invalidate(job.destination);app.mdb.Queue(job.destination);}}
         if (app.stopping || !CurrentJob(job)) continue;
         { std::unique_lock<std::mutex> lock(app.mutex);
           app.wake.wait(lock, [] { return app.stopping || app.results.size() < 32; });

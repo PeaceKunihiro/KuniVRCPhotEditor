@@ -3,6 +3,7 @@
 void CaptureV0412Ui(const fs::path&,HWND);
 namespace {
 constexpr int ShellTab=7000,ShellToggle=7010,ShellManage=7020;
+constexpr int RefreshLabel=7041,RefreshMinutes=7042,RefreshUnit=7043,RefreshEnabled=7044;
 struct ShellRow {int category,id,group;HWND h;};
 std::vector<ShellRow> shellRows;
 std::array<HWND,5> shellTabs{};
@@ -25,7 +26,7 @@ bool ShellDrawBookmark(DRAWITEMSTRUCT* draw){
     bool registered=ShellBookmarkRegistered(),ready=ShellBookmarkReady();auto r=draw->rcItem;int saved=SaveDC(draw->hDC);
     if(registered){auto brush=CreateSolidBrush(RGB(255,152,0));FillRect(draw->hDC,&r,brush);DeleteObject(brush);}else PaintBackdrop(draw->hwndItem,draw->hDC,r);
     FrameRect(draw->hDC,&r,GetSysColorBrush(COLOR_GRAYTEXT));SetBkMode(draw->hDC,TRANSPARENT);SelectObject(draw->hDC,UiFont());
-    SetTextColor(draw->hDC,!ready?GetSysColor(COLOR_GRAYTEXT):registered?RGB(0,0,0):ThemeForeground());DrawTextW(draw->hDC,L"☆",1,&r,DT_CENTER|DT_VCENTER|DT_SINGLELINE);
+    SetTextColor(draw->hDC,!ready?ThemeIconColor(false,true):registered?RGB(0,0,0):ThemeIconColor(false,false));DrawTextW(draw->hDC,L"☆",1,&r,DT_CENTER|DT_VCENTER|DT_SINGLELINE);
     if(draw->itemState&(ODS_FOCUS|ODS_SELECTED)){InflateRect(&r,-3,-3);DrawFocusRect(draw->hDC,&r);}RestoreDC(draw->hDC,saved);return true;
 }
 HWND ShellAdd(int cat,int id,const wchar_t* text,int group=-1,DWORD style=BS_PUSHBUTTON){
@@ -49,6 +50,35 @@ LRESULT CALLBACK BookmarkIconProc(HWND h,UINT m,WPARAM w,LPARAM l,UINT_PTR id,DW
     if(m==WM_NCDESTROY)RemoveWindowSubclass(h,BookmarkIconProc,id);
     return DefSubclassProc(h,m,w,l);
 }
+void CommitFolderRefreshInput(HWND edit){
+    if(app.closing)return;
+    const auto text=Text(edit);
+    int minutes=0;
+    bool valid=!text.empty()&&text.size()<=4;
+    for(wchar_t c:text){
+        if(c<L'0'||c>L'9'||!valid){valid=false;break;}
+        minutes=10*minutes+(c-L'0');
+    }
+    if(valid&&minutes>=1&&minutes<=ViewerSettings::MaxFolderRefreshMinutes&&minutes!=app.folderRefreshMinutes){
+        int previous=app.folderRefreshMinutes;
+        app.folderRefreshMinutes=minutes;
+        if(SaveSettings(false))FolderRefreshSettingsChanged();
+        else{app.folderRefreshMinutes=previous;Counts(L"自動更新間隔を保存できませんでした。");}
+    }
+    auto value=std::to_wstring(app.folderRefreshMinutes);
+    if(text!=value)SetWindowTextW(edit,value.c_str());
+}
+LRESULT CALLBACK FolderRefreshEditProc(HWND h,UINT m,WPARAM w,LPARAM l,UINT_PTR id,DWORD_PTR){
+    if(m==WM_GETDLGCODE){
+        auto flags=DefSubclassProc(h,m,w,l);
+        auto key=reinterpret_cast<const MSG*>(l);
+        return key&&key->wParam==VK_RETURN?flags|DLGC_WANTMESSAGE:flags;
+    }
+    if(m==WM_KEYDOWN&&w==VK_RETURN){CommitFolderRefreshInput(h);return 0;}
+    if(m==WM_CHAR&&w==VK_RETURN)return 0;
+    if(m==WM_NCDESTROY)RemoveWindowSubclass(h,FolderRefreshEditProc,id);
+    return DefSubclassProc(h,m,w,l);
+}
 LRESULT CALLBACK ShellPaneProc(HWND h,UINT m,WPARAM w,LPARAM l){
     if(m==WM_DRAWITEM&&ShellDrawBookmark(reinterpret_cast<DRAWITEMSTRUCT*>(l)))return TRUE;
     if(m==WM_VSCROLL){SCROLLINFO si{sizeof(si),SIF_ALL};GetScrollInfo(h,SB_VERT,&si);auto& pos=shellScroll[app.shellCategory];switch(LOWORD(w)){case SB_THUMBTRACK:pos=si.nTrackPos;break;case SB_LINEUP:pos-=UiControlHeight();break;case SB_LINEDOWN:pos+=UiControlHeight();break;case SB_PAGEUP:pos-=si.nPage;break;case SB_PAGEDOWN:pos+=si.nPage;break;case SB_TOP:pos=0;break;case SB_BOTTOM:pos=si.nMax;break;}Layout();return 0;}
@@ -65,9 +95,11 @@ int GuiShellScroll(){return shellScroll[app.shellCategory];}
 bool GuiShellManaging(){return !mylist::ManagementStatus().empty();}
 void GuiShellWheel(int delta){shellScroll[app.shellCategory]-=delta/WHEEL_DELTA*(UiControlHeight()+8)*2;Layout();}
 void GuiShellSelect(int category){
+    const bool wasManaging=GuiShellManaging();
     app.shellCategory=std::clamp(category,0,4);app.shellCollapsed=false;
     if(app.layout==L"none")app.layout=app.shellEdge;
     Layout();
+    if(wasManaging!=GuiShellManaging())Counts();
     if(SidePreviewEnabled()&&!app.previewDedicated&&app.selected>=0&&!IsFolderItem(app.selected)&&app.selected<int(app.files.size())){
         // Reuse the bounded preview-only job; do not reselect the image, which
         // would discard an in-progress metadata edit.
@@ -84,6 +116,15 @@ void GuiShellCreate(){
     for(int i=0;i<6;++i){TOOLINFOW tool{sizeof(tool)};tool.uFlags=TTF_IDISHWND|TTF_SUBCLASS;tool.hwnd=app.window;tool.uId=reinterpret_cast<UINT_PTR>(i<5?shellTabs[i]:app.shellToggle);tool.lpszText=const_cast<wchar_t*>(i<5?shellNames[i]:L"操作パネルを収納／復帰（F8）");SendMessageW(tips,TTM_ADDTOOLW,0,reinterpret_cast<LPARAM>(&tool));}
     for(int id:{HistoryBack,HistoryForward,OpenPath,Browse,PathEdit,RecordToggle,RecordIndicator,SearchEdit,SearchMode,SearchButton,Placement})SetParent(AppControl(id),app.shellPane);
     SetParent(app.side,app.shellPane);
+    auto refreshControl=[&](const wchar_t* type,const wchar_t* text,int id,DWORD style){
+        return CreateWindowExW(0,type,text,WS_CHILD|style,0,0,1,1,app.shellPane,reinterpret_cast<HMENU>(INT_PTR(id)),wc.hInstance,nullptr);
+    };
+    refreshControl(L"STATIC",L"自動更新間隔:",RefreshLabel,SS_CENTERIMAGE|SS_ENDELLIPSIS|SS_NOPREFIX);
+    auto refreshEdit=refreshControl(L"EDIT",std::to_wstring(app.folderRefreshMinutes).c_str(),RefreshMinutes,WS_TABSTOP|WS_BORDER|ES_NUMBER|ES_AUTOHSCROLL);
+    SetWindowSubclass(refreshEdit,FolderRefreshEditProc,RefreshMinutes,0);
+    refreshControl(L"STATIC",L"分",RefreshUnit,SS_CENTERIMAGE|SS_NOPREFIX);
+    refreshControl(L"BUTTON",app.folderRefreshEnabled?L"有効":L"無効",RefreshEnabled,WS_TABSTOP|BS_AUTOCHECKBOX);
+    SendDlgItemMessageW(app.shellPane,RefreshEnabled,BM_SETCHECK,app.folderRefreshEnabled?BST_CHECKED:BST_UNCHECKED,0);
     ShellAdd(0,7037,L"☆");ShellAdd(0,7038,L"戻る");ShellAdd(0,7039,L"進む");ShellAdd(0,7040,L"再読み込み");ShellAdd(0,7030,L"フォルダー履歴");ShellAdd(0,7031,L"バックアップを開く");ShellAdd(0,7032,L"ブックマーク一覧");ShellAdd(0,7033,L"＋ ブックマークに追加");ShellAdd(0,7034,L"－ ブックマークを解除");ShellAdd(0,7035,L"ブックマーク優先",-1,BS_AUTOCHECKBOX);ShellAdd(0,7036,L"キャッシュする");
     auto star=GetDlgItem(app.shellPane,7037);SendMessageW(star,BM_SETSTYLE,BS_OWNERDRAW,TRUE);SetWindowSubclass(star,BookmarkIconProc,737,0);
     TOOLINFOW starTip{sizeof(starTip)};starTip.uFlags=TTF_IDISHWND|TTF_SUBCLASS;starTip.hwnd=app.window;starTip.uId=reinterpret_cast<UINT_PTR>(star);starTip.lpszText=const_cast<wchar_t*>(L"左クリック：表示フォルダーの登録／解除　右クリック：ブックマーク一覧");SendMessageW(tips,TTM_ADDTOOLW,0,reinterpret_cast<LPARAM>(&starTip));
@@ -98,9 +139,26 @@ void GuiShellCreate(){
 }
 bool GuiShellCommand(WPARAM w,LPARAM){
     int id=LOWORD(w);if(id<ShellTab||id>7605)return false;
+    if(id==RefreshMinutes){
+        if(HIWORD(w)==EN_KILLFOCUS)CommitFolderRefreshInput(GetDlgItem(app.shellPane,id));
+        return true;
+    }
+    if(id==RefreshEnabled){
+        if(HIWORD(w)!=BN_CLICKED)return true;
+        bool enabled=SendDlgItemMessageW(app.shellPane,id,BM_GETCHECK,0,0)==BST_CHECKED;
+        if(enabled!=app.folderRefreshEnabled){
+            bool previous=app.folderRefreshEnabled;
+            app.folderRefreshEnabled=enabled;
+            if(SaveSettings(false))FolderRefreshSettingsChanged();
+            else{app.folderRefreshEnabled=previous;Counts(L"自動更新の設定を保存できませんでした。");}
+        }
+        SendDlgItemMessageW(app.shellPane,id,BM_SETCHECK,app.folderRefreshEnabled?BST_CHECKED:BST_UNCHECKED,0);
+        SetDlgItemTextW(app.shellPane,id,app.folderRefreshEnabled?L"有効":L"無効");
+        return true;
+    }
     if(id>=ShellTab&&id<ShellTab+5){int cat=id-ShellTab;if(cat==app.shellCategory&&!app.shellCollapsed&&app.layout!=L"none"){app.shellCollapsed=true;SetFocus(app.shellToggle);Layout();SaveSettings();}else GuiShellSelect(cat);return true;}
     if(id==ShellToggle){if(app.layout==L"none"){app.layout=app.shellEdge;app.shellCollapsed=false;}else app.shellCollapsed=!app.shellCollapsed;SetFocus(app.shellToggle);Layout();SaveSettings();return true;}
-    if(id==ShellManage){if(GuiShellManaging())mylist::EndEditing();else{GuiShellSelect(2);mylist::Show(app.window,SelectedFiles());}Layout();return true;}
+    if(id==ShellManage){if(GuiShellManaging())mylist::EndEditing();else mylist::Show(app.window,SelectedFiles());Layout();return true;}
     if(id==7021){auto menu=CreatePopupMenu();try{auto lists=mylist::RegistrationLists();for(size_t i=0;i<lists.size();++i){auto name=lists[i].name;size_t at=0;while((at=name.find(L'&',at))!=name.npos){name.insert(at,L"&");at+=2;}AppendMenuW(menu,MF_STRING,1000+i,name.c_str());}if(lists.empty())AppendMenuW(menu,MF_STRING|MF_GRAYED,0,L"登録なし");ShellPopup(menu,GetDlgItem(app.shellPane,id),[&](UINT n){if(n>=1000&&n-1000<lists.size()){if(GuiShellManaging()){MessageBoxW(app.window,L"編集モードをOFFにしてから選択してください。",L"マイリスト",MB_OK);return;}mylist::ViewList(lists[n-1000].id);}});}catch(...){DestroyMenu(menu);}return true;}
     if(id==7022){mylist::Show(app.window,SelectedFiles(),{},true);return true;}
     if(id==7030){auto menu=CreatePopupMenu();for(size_t i=0;i<app.recent.size();++i)AppendMenuW(menu,MF_STRING,1000+i,app.recent[i].c_str());ShellPopup(menu,GetDlgItem(app.shellPane,id),[](UINT n){if(n>=1000&&n-1000<app.recent.size())LoadAddress(app.recent[n-1000]);});return true;}
@@ -139,6 +197,7 @@ void GuiShellLayout(){
     SetWindowTextW(app.shellToggle,edge==L"bottom"?L"∨":edge==L"left"?L"＜":L"＞");ShellMove(app.shellToggle,tx,ty,toggle,toggle);
     for(int id:{Bookmarks,Options,Help,ViewMenu,CategoryMenu,SortMenu,MyListsMenu,ResetView})ShowWindow(AppControl(id),SW_HIDE);
     for(auto& row:shellRows)ShowWindow(row.h,SW_HIDE);
+    if(app.shellCategory!=0)for(int id:{RefreshLabel,RefreshMinutes,RefreshUnit,RefreshEnabled})ShowWindow(GetDlgItem(app.shellPane,id),SW_HIDE);
     for(int id:{HistoryBack,HistoryForward,OpenPath,Browse,PathEdit,RecordToggle,RecordIndicator,SearchEdit,SearchMode,SearchButton,Placement})ShowWindow(AppControl(id),SW_HIDE);
     ShowWindow(app.history,SW_HIDE);
     auto star=GetDlgItem(app.shellPane,7037);auto starName=!ShellBookmarkReady()?L"ブックマーク（左操作不可・右クリックで一覧）":ShellBookmarkRegistered()?L"ブックマークを解除（右クリックで一覧）":L"ブックマークに追加（右クリックで一覧）";
@@ -148,7 +207,7 @@ void GuiShellLayout(){
     int pw=std::max(40L,area.right-area.left-GetSystemMetrics(SM_CXVSCROLL)-16),ph=std::max(1L,pane.bottom);
     shellViewport=ph;int& scroll=shellScroll[cat];int y=8;
     // Compute extent before placing controls, so scrolling cannot strand a row.
-    int desired=cat==0?21*(bh+gap)+40:cat==1?12*(bh+gap)+200:cat==2?(GuiShellManaging()?13*(bh+gap)+340:4*(bh+gap)):0;
+    int desired=cat==0?22*(bh+gap)+40:cat==1?12*(bh+gap)+200:cat==2?(GuiShellManaging()?13*(bh+gap)+340:4*(bh+gap)):0;
     if(cat==3){for(auto state:std::vector<std::pair<int,bool>>{{2,app.saveHistory},{3,app.autoBackup},{6,app.darkTheme},{13,app.residentMode},{14,app.residentOcr},{15,app.idLinks}})SendDlgItemMessageW(app.shellPane,7400+state.first,BM_SETCHECK,state.second?BST_CHECKED:BST_UNCHECKED,0);for(int g=0;g<6;++g){desired+=bh+gap;for(auto& row:shellRows)if(row.category==3&&row.group==g&&(app.settingsSections&(1<<g)))desired+=bh+gap;}}
     shellExtent=desired;scroll=std::clamp(scroll,0,std::max(0,desired-ph));
     auto place=[&](HWND h,int hgt=0){if(!hgt)hgt=bh;ShellMove(h,8,y-scroll,pw,hgt);y+=hgt+gap;};
@@ -158,6 +217,16 @@ void GuiShellLayout(){
         SendDlgItemMessageW(app.shellPane,7035,BM_SETCHECK,app.bookmarkCache?BST_CHECKED:BST_UNCHECKED,0);
         SetWindowTextW(AppControl(SearchMode),app.metadataSearch?L"検索モード：メタデータ":L"検索モード：ファイル名");place(app.searchEdit);place(AppControl(SearchMode));place(app.searchButton);
         SendMessageW(app.placement,CB_SETCURSEL,app.layout==L"left"?1:app.layout==L"bottom"?2:app.layout==L"none"?3:0,0);ShellMove(app.placement,8,y-scroll,pw,bh+180);y+=bh+gap;
+        const int refreshGap=4,unitWidth=std::max(14,UiLineHeight());
+        const int inputWidth=std::min(pw/4,std::max(42,UiLineHeight()*3));
+        const int checkWidth=std::min(pw/3,std::max(52,UiLineHeight()*2+GetSystemMetrics(SM_CXMENUCHECK)+8));
+        const int labelWidth=std::max(1,pw-inputWidth-unitWidth-checkWidth-3*refreshGap);
+        int x=8;
+        for(auto control:{std::pair{RefreshLabel,labelWidth},std::pair{RefreshMinutes,inputWidth},std::pair{RefreshUnit,unitWidth},std::pair{RefreshEnabled,checkWidth}}){
+            ShellMove(GetDlgItem(app.shellPane,control.first),x,y-scroll,control.second,bh);
+            x+=control.second+refreshGap;
+        }
+        y+=bh+gap;
     }else if(cat==1){SetDlgItemTextW(app.shellPane,7100,app.hideFileNames?L"表示切替：B":L"表示切替：A");for(auto& row:shellRows)if(row.category==cat)place(row.h);SendDlgItemMessageW(app.shellPane,7101,BM_SETCHECK,app.autoThumbnails?BST_CHECKED:BST_UNCHECKED,0);SendDlgItemMessageW(app.shellPane,7102,BM_SETCHECK,app.showBackupImages?BST_CHECKED:BST_UNCHECKED,0);const int modes[]{0,1,2,4,5,6};for(int i=0;i<6;++i){SendDlgItemMessageW(app.shellPane,7110+i,BM_SETCHECK,app.categoryMode==modes[i]?BST_CHECKED:BST_UNCHECKED,0);EnableWindow(GetDlgItem(app.shellPane,7110+i),!i||app.mdbEnabled);}
     }else if(cat==2){SetDlgItemTextW(app.shellPane,ShellManage,GuiShellManaging()?L"編集モード：ON":L"編集モード：OFF");for(auto& row:shellRows)if(row.category==cat)place(row.h);
     }else if(cat==3){for(int g=0;g<6;++g){auto header=GetDlgItem(app.shellPane,7600+g);auto label=Text(header);if(label.size()>2&&label[1]==L' ')label=label.substr(2);SetWindowTextW(header,((app.settingsSections&(1<<g)?L"▼ ":L"▶ ")+label).c_str());place(header);if(app.settingsSections&(1<<g))for(auto& row:shellRows)if(row.category==cat&&row.group==g)place(row.h);}}
@@ -188,9 +257,11 @@ bool GuiShellInput(const MSG& message){
 
 // Bounded smoke check for the changed UI only; no benchmarks or full regression.
 int GuiShellTest(){
+    bool viewerPolishOnly=std::wstring(GetCommandLineW()).find(L"--viewer-polish-test")!=std::wstring::npos;
+    bool folderRefreshOnly=std::wstring(GetCommandLineW()).find(L"--folder-refresh-test")!=std::wstring::npos;
     bool informationThemeOnly=std::wstring(GetCommandLineW()).find(L"--information-theme-test")!=std::wstring::npos;
     bool bookmarkOnly=std::wstring(GetCommandLineW()).find(L"--bookmark-icon-test")!=std::wstring::npos;
-    auto root=AppDirectory();fs::create_directories(root);std::ofstream report(root/(bookmarkOnly?L"bookmark-icon-result.txt":informationThemeOnly?L"information-theme-result.txt":L"shell-ui-result.txt"));
+    auto root=AppDirectory();fs::create_directories(root);std::ofstream report(root/(viewerPolishOnly?L"viewer-polish-result.txt":folderRefreshOnly?L"folder-refresh-result.txt":bookmarkOnly?L"bookmark-icon-result.txt":informationThemeOnly?L"information-theme-result.txt":L"shell-ui-result.txt"));
     auto check=[&](bool good,const char* label){report<<(good?"PASS: ":"FAIL: ")<<label<<std::endl;if(!good)throw std::runtime_error(label);};
     try{
         ShowWindow(app.window,SW_SHOWNOACTIVATE);app.darkTheme=false;ApplyTheme();
@@ -199,6 +270,127 @@ int GuiShellTest(){
         auto photos=root/L"shell-photos";fs::create_directories(photos);auto photo=photos/L"fixture.png";
         auto res=FindResourceW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(2001),RT_RCDATA);check(res!=nullptr,"embedded image fixture available");{std::ofstream out(photo,std::ios::binary);out.write(static_cast<const char*>(LockResource(LoadResource(GetModuleHandleW(nullptr),res))),SizeofResource(GetModuleHandleW(nullptr),res));}
         OpenFolder(photos.wstring());wait([&]{return !app.folderPending&&app.files.size()==1;});ListView_SetItemState(app.list,0,LVIS_SELECTED|LVIS_FOCUSED,LVIS_SELECTED|LVIS_FOCUSED);FlushSelectionUpdate();wait([&]{return app.metadataReady;});
+        if(viewerPolishOnly){
+            ShowFontDialog([&](HWND h){
+                SetDlgItemTextW(h,2940,L"#294971");
+                SetDlgItemTextW(h,2951,L"#C0AA80");
+                SendMessageW(h,WM_COMMAND,IDOK,0);
+            });
+            std::ifstream saved(app.settings,std::ios::binary);
+            auto settings=ParseViewerSettings(std::string(std::istreambuf_iterator<char>(saved),{}));
+            saved.close();
+            check(ThemeBackground()==RGB(41,73,113)&&settings.uiColors[1][UiIcon]==RGB(192,170,128),"palette applies and persists both modes");
+            GuiShellSelect(4);
+            TabCtrl_SetCurSel(app.metadataTabs,0);
+            auto stacked=[&](int width){
+                app.sideWidth=width;RefreshSummaryLinks();Layout();
+                RECT label{},value{};GetWindowRect(app.simpleLabels.front(),&label);GetWindowRect(app.simpleValues.front(),&value);
+                return value.top>=label.bottom;
+            };
+            check(!stacked(460)&&stacked(280),"simple fields stack at narrow width with the default font");
+
+            mylist::StartFolderSlideshow(app.window,{photo.wstring()});
+            wait([&]{return mylist::FolderSlideshowShowing(photo.wstring());});
+            mylist::CloseFolderSlideshow();
+            check(!mylist::FolderSlideshowShowing(photo.wstring())&&app.folder==photos.wstring(),"folder slideshow decodes and closes without switching view");
+
+            GuiShellSelect(2);
+            mylist::Show(app.window,{},[&](HWND h){
+                check(Text(GetDlgItem(app.shellPane,ShellManage))==L"編集モード：ON"&&IsWindowVisible(h)&&!IsWindowVisible(app.list),"editing toggle updates immediately");
+                GuiShellSelect(0);
+                check(!IsWindowVisible(h)&&IsWindowVisible(app.list)&&!GuiShellManaging(),"file category restores browsing");
+                GuiShellSelect(2);
+                check(IsWindowVisible(h)&&!IsWindowVisible(app.list)&&GuiShellManaging(),"mylist category restores the same editor");
+                mylist::EndEditing();
+            },false,true);
+            check(Text(GetDlgItem(app.shellPane,ShellManage))==L"編集モード：OFF"&&IsWindowVisible(app.list),"editing toggle restores OFF");
+            for(int mode=0;mode<=2;++mode){
+                MetadataDb db;
+                db.Configure(root/(L"sampling-"+std::to_wstring(mode)),{true,0,100},[](const std::wstring& path){MdbRecord row;row.path=path;return row;},{});
+                db.ConfigureAutomatic(true,mode);
+                for(int i=0;i<10;++i){auto file=photos/(L"sample-"+std::to_wstring(i)+L".png");if(!fs::exists(file))fs::copy_file(photo,file);db.QueueAutomatic(file.wstring());db.QueueAutomatic(file.wstring());}
+                db.WaitIdle();
+                check(db.Status().parsed==(mode==0?1u:mode==1?2u:10u),"MDB samples distinct revisions at the configured rate");
+                db.ConfigureAutomatic(false,mode);db.QueueAutomatic(photo.wstring());db.WaitIdle();
+                check(db.Status().parsed==(mode==0?1u:mode==1?2u:10u),"MDB auto off stops passive writes");
+                db.Stop();
+            }
+            report<<"ALL PASSED"<<std::endl;return 0;
+        }
+        if(folderRefreshOnly){
+            GuiShellSelect(0);
+            SendMessageW(app.shellPane,WM_VSCROLL,SB_BOTTOM,0);
+            auto input=GetDlgItem(app.shellPane,RefreshMinutes);
+            auto checkbox=GetDlgItem(app.shellPane,RefreshEnabled);
+            RECT label{},number{},unit{},toggle{},placement{};
+            GetWindowRect(GetDlgItem(app.shellPane,RefreshLabel),&label);
+            GetWindowRect(input,&number);GetWindowRect(GetDlgItem(app.shellPane,RefreshUnit),&unit);
+            GetWindowRect(checkbox,&toggle);GetWindowRect(app.placement,&placement);
+            check(label.top>placement.top&&label.top==number.top&&number.top==unit.top&&unit.top==toggle.top&&
+                label.right<=number.left&&number.right<=unit.left&&unit.right<=toggle.left,"file category ends with ordered controls on one row");
+            auto saved=[](){
+                std::ifstream input(app.settings,std::ios::binary);
+                return ParseViewerSettings(std::string(std::istreambuf_iterator<char>(input),{}));
+            };
+            TickFolderRefresh(false);
+            check(Text(input)==L"1"&&app.folderRefreshInterval==60000&&!app.folderRefreshPending,"default is enabled with a one minute interval");
+            TickFolderRefresh(true);
+            check(app.folderRefreshInterval==10000&&!app.folderRefreshPending,"recording switches the scheduled interval to ten seconds");
+            TickFolderRefresh(false);
+            check(app.folderRefreshInterval==60000&&!app.folderRefreshPending,"leaving recording restores the normal interval");
+            SetWindowTextW(input,L"3");check(app.folderRefreshMinutes==1,"typing does not apply");
+            SendMessageW(input,WM_KEYDOWN,VK_RETURN,0);
+            TickFolderRefresh(false);
+            check(saved().folderRefreshMinutes==3&&app.folderRefreshInterval==180000,"Enter applies, saves and reschedules");
+            SetWindowTextW(input,L"2");
+            SendMessageW(app.shellPane,WM_COMMAND,MAKEWPARAM(RefreshMinutes,EN_KILLFOCUS),reinterpret_cast<LPARAM>(input));
+            check(saved().folderRefreshMinutes==2,"focus loss applies and saves");
+            SetWindowTextW(input,L"0");SendMessageW(input,WM_KEYDOWN,VK_RETURN,0);
+            check(Text(input)==L"2"&&saved().folderRefreshMinutes==2,"invalid minutes restore the saved setting");
+            auto scan=[&]{
+                TickFolderRefresh(false);
+                app.folderRefreshDue=GetTickCount64();
+                TickFolderRefresh(false);
+                wait([&]{return !app.folderRefreshPending;});
+            };
+            auto added=photos/L"added.png";
+            fs::copy_file(photo,added);
+            SendMessageW(checkbox,BM_CLICK,0,0);scan();
+            check(!saved().folderRefreshEnabled&&app.files.size()==1,"disabled stops folder scanning and persists");
+            SendMessageW(checkbox,BM_CLICK,0,0);
+            auto writer=CreateFileW(added.c_str(),GENERIC_WRITE,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
+            check(writer!=INVALID_HANDLE_VALUE,"fixture holds a write handle");
+            scan();CloseHandle(writer);
+            check(app.files.size()==1,"files open for writing are deferred");
+            wait([&]{return app.thumbnailDone[0]&&app.itemSlots[0]>=0;});
+            int slot=app.itemSlots[0];
+            auto history=app.recent;
+            scan();
+            check(app.files.size()==2&&app.recent==history,"new image is inserted without updating folder history");
+            auto selected=ListView_GetNextItem(app.list,-1,LVNI_SELECTED);
+            check(selected>=0&&app.files[selected]==photo.wstring()&&app.itemSlots[selected]==slot,"selection and displayed thumbnail survive insertion");
+            auto generation=app.thumbnailGeneration;scan();
+            check(app.thumbnailGeneration==generation,"unchanged directory does not rebuild the list");
+            StartSearch(L"added");wait([&]{return !app.searching&&app.files.size()==1;});
+            fs::copy_file(photo,photos/L"added-second.png");
+            fs::copy_file(photo,photos/L"other.png");
+            scan();
+            check(app.files.size()==2&&app.allFiles.size()==4&&app.appliedQuery==L"added","only new search matches enter the filtered list");
+            app.mdbEnabled=true;ConfigureMdb();
+            RequestCategory(5);
+            wait([&]{return !app.searching&&!app.sorting&&app.mdbRows.size()==2;});
+            fs::copy_file(photo,photos/L"added-third.png");
+            scan();
+            check(app.mdbRows.size()==3&&app.displayCategoryMode==5&&app.appliedQuery==L"added","MDB updates the current classification and keeps the search");
+            auto other=root/L"refresh-other";fs::create_directories(other);
+            fs::copy_file(photo,photos/L"added-stale.png");
+            app.folderRefreshDue=GetTickCount64();TickFolderRefresh(false);
+            OpenFolder(other.wstring());
+            wait([&]{return !app.folderPending&&!app.folderRefreshPending;});
+            check(app.folder==other.wstring()&&app.files.empty(),"switching folders discards prior scan results");
+            report<<"ALL PASSED"<<std::endl;
+            return 0;
+        }
         if(bookmarkOnly){
             struct ResetProbe{~ResetProbe(){bookmarkMenuProbe={};}} resetProbe;
             app.layout=L"right";app.sideWidth=400;SetWindowPos(app.window,nullptr,0,0,960,720,SWP_NOMOVE|SWP_NOZORDER);GuiShellSelect(0);

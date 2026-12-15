@@ -35,12 +35,13 @@ INT_PTR CALLBACK FormProc(HWND h,UINT m,WPARAM w,LPARAM l){auto f=reinterpret_ca
 }
 bool EditForm(HWND h,Form& f){struct Template{DLGTEMPLATE d;WORD menu,cls,title;}t{{WS_POPUP|WS_CAPTION|WS_SYSMENU|WS_THICKFRAME|WS_VSCROLL|WS_CLIPCHILDREN|DS_MODALFRAME|DS_CENTER,0,0,0,0,400,300},0,0,0};DialogBoxIndirectParamW(GetModuleHandleW(nullptr),&t.d,h,FormProc,reinterpret_cast<LPARAM>(&f));return f.result;}
 int ParseInt(const std::wstring& s,int lo,int hi){size_t at=0;auto value=std::stoll(s,&at);Need(at==s.size()&&value>=lo&&value<=hi,"設定値が範囲外です。");return int(value);}
-Playback EditPlayback(HWND h,Playback old){Form f{L"スライドショウ設定",{{L"順序 0:リスト順 1:逆順 2:登録昇順 3:登録降順 4:日付昇順 5:日付降順",std::to_wstring(old.order)},{L"表示時間（1～3600秒）",std::to_wstring(old.seconds)},{L"切替 0:即時 1:クロスフェード 2:スライド",std::to_wstring(old.effect)},{L"演出時間（100～10000ms）",std::to_wstring(old.milliseconds)},{L"演出FPS（5～60、5刻み）",std::to_wstring(old.fps)}},{{L"ランダム再生（1巡するまで重複しない）",old.random},{L"リピート",old.repeat},{L"発表モード（自動遷移しない）",old.presentation}}};if(!EditForm(h,f))return old;Playback p;p.order=ParseInt(f.fields[0].second,0,5);p.seconds=ParseInt(f.fields[1].second,1,3600);p.effect=ParseInt(f.fields[2].second,0,2);p.milliseconds=ParseInt(f.fields[3].second,100,10000);p.fps=ParseInt(f.fields[4].second,5,60);Need(p.fps%5==0,"FPSは5刻みです。");p.random=f.checks[0].second;p.repeat=f.checks[1].second;p.presentation=f.checks[2].second;return p;}
+Playback EditPlayback(HWND h,Playback old,bool folder=false,bool* accepted=nullptr){Form f{L"スライドショウ設定",{{L"順序 0:リスト順 1:逆順 2:登録昇順 3:登録降順 4:日付昇順 5:日付降順",std::to_wstring(old.order)},{L"表示時間（1～3600秒）",std::to_wstring(old.seconds)},{L"切替 0:即時 1:クロスフェード 2:スライド",std::to_wstring(old.effect)},{L"演出時間（100～10000ms）",std::to_wstring(old.milliseconds)},{L"演出FPS（5～60、5刻み）",std::to_wstring(old.fps)}},{{L"ランダム再生（1巡するまで重複しない）",old.random},{L"リピート",old.repeat},{L"発表モード（自動遷移しない）",old.presentation}}};if(folder)f.fields.erase(f.fields.begin());if(!EditForm(h,f))return old;Playback p;size_t field=0;if(!folder)p.order=ParseInt(f.fields[field++].second,0,5);p.seconds=ParseInt(f.fields[field++].second,1,3600);p.effect=ParseInt(f.fields[field++].second,0,2);p.milliseconds=ParseInt(f.fields[field++].second,100,10000);p.fps=ParseInt(f.fields[field].second,5,60);Need(p.fps%5==0,"FPSは5刻みです。");p.random=f.checks[0].second;p.repeat=f.checks[1].second;p.presentation=f.checks[2].second;if(accepted)*accepted=true;return p;}
 struct Frame {image::Failure failure=image::Failure::Codec;uint64_t required=0;Item item;Resolved source;Pixels pixels;std::shared_ptr<Reservation> ram;std::wstring error;};
 struct DecodeJob {Item item;uint64_t epoch=0;UINT width=1,height=1;bool next=false;};
 struct UiState {
  HWND h=nullptr,canvas=nullptr,separate=nullptr;std::shared_ptr<Store> store;std::vector<List> lists;std::vector<Item> items,playlist;std::vector<std::wstring> selected;
  bool restoreListVisible=false,restoreSideVisible=false;std::unique_ptr<Grid> grid;int dragging=-1;bool refreshing=false;uint64_t detailsDue=0;
+ bool folderPlayback=false;int folderVramMiB=150;
  Id list=0;Playback playback;int at=0;bool playing=false,paused=false,busy=false,closing=false,fullscreen=false,warned=false,createSelected=false,embedded=false;uint64_t epoch=0,changed=0,displayed=0,lastPaint=0,lastProgress=0,resizeDue=0;RECT restoreRect{};
  std::future<std::wstring> operation;Progress progress;
  std::mutex decodeMutex;std::condition_variable wake;std::deque<DecodeJob> jobs;std::deque<std::pair<DecodeJob,std::shared_ptr<Frame>>> results;bool stopping=false;std::thread decoder;std::shared_ptr<Progress> decoding;
@@ -48,11 +49,13 @@ struct UiState {
  ~UiState(){StopDecoder();}
  void StopDecoder(){{std::lock_guard<std::mutex> l(decodeMutex);stopping=true;jobs.clear();if(decoding)decoding->Cancel();}wake.notify_all();if(decoder.joinable())decoder.join();}
 };
+std::unique_ptr<UiState> folderPlayer;
+int PlaybackVram(const UiState& s){return s.store?s.store->Configuration().vramMiB:s.folderVramMiB;}
 HWND VisibleCanvas(UiState& s){return s.separate&&IsWindowVisible(s.separate)?s.separate:s.canvas;}
 void Request(UiState& s,const Item& item,bool next=false){if(!next&&(!s.current||s.current->item.id!=item.id))s.warned=false;RECT r{};GetClientRect(VisibleCanvas(s),&r);DecodeJob job{item,s.epoch,UINT(std::max(1L,r.right)),UINT(std::max(1L,r.bottom)),next};std::lock_guard<std::mutex> l(s.decodeMutex);if(!next){s.jobs.clear();if(s.decoding)s.decoding->Cancel();while(!s.results.empty())s.results.pop_front();}s.jobs.push_back(job);s.wake.notify_one();}
 void RequestSelected(UiState& s){int at=ListView_GetNextItem(GetDlgItem(s.h,Entries),-1,LVNI_FOCUSED);if(at>=0&&at<int(s.items.size()))Request(s,s.items[at]);else if(s.current)Request(s,s.current->item);}
 void Decoder(UiState& s){s.decoder=std::thread([&]{auto hr=RoInitialize(RO_INIT_MULTITHREADED);for(;;){DecodeJob job;auto progress=std::make_shared<Progress>();{std::unique_lock<std::mutex> l(s.decodeMutex);s.wake.wait(l,[&]{return s.stopping||!s.jobs.empty();});if(s.stopping)break;job=s.jobs.front();s.jobs.pop_front();s.decoding=progress;}
- perf::Context context(job.next?perf::Priority::Prefetch:perf::Priority::Foreground,[&]{progress->Check();});IoThread io(*progress);auto frame=std::make_shared<Frame>();frame->item=job.item;try{frame->source=s.store->Resolve(job.item,*progress);auto w=job.width,h=job.height;uint64_t gpuBytes=uint64_t(s.store->Configuration().vramMiB)*MiB/3;while(uint64_t(w)*h*4>gpuBytes&&(w>1||h>1)){w=std::max(1u,w/2);h=std::max(1u,h/2);}auto info=image::Inspect(frame->source.path,[&]{progress->Check();});frame->required=image::Estimate(info,w,h).total;frame->ram=ReserveDecode(frame->source.path,w,h,*progress,!job.next);auto budget=frame->ram->bytes;
+ perf::Context context(job.next?perf::Priority::Prefetch:perf::Priority::Foreground,[&]{progress->Check();});IoThread io(*progress);auto frame=std::make_shared<Frame>();frame->item=job.item;try{frame->source=s.store?s.store->Resolve(job.item,*progress):Resolved{job.item.path};auto w=job.width,h=job.height;uint64_t gpuBytes=uint64_t(PlaybackVram(s))*MiB/3;while(uint64_t(w)*h*4>gpuBytes&&(w>1||h>1)){w=std::max(1u,w/2);h=std::max(1u,h/2);}auto info=image::Inspect(frame->source.path,[&]{progress->Check();});frame->required=image::Estimate(info,w,h).total;frame->ram=ReserveDecode(frame->source.path,w,h,*progress,!job.next);auto budget=frame->ram->bytes;
  frame->pixels=DecodeImage(frame->source.path,w,h,budget,*progress);for(size_t at=3;at<frame->pixels.data.size();at+=4)frame->pixels.data[at]=255;ShrinkReservation(frame->ram,frame->pixels.data.size());if(!frame->source.cached)frame->source.hold.reset();}catch(const image::Error& e){frame->pixels={};frame->ram.reset();frame->failure=e.kind;if(e.required)frame->required=e.required;frame->error=winrt::to_hstring(e.what()).c_str();}catch(const std::exception& e){frame->pixels={};frame->ram.reset();frame->error=winrt::to_hstring(e.what()).c_str();}catch(...){frame->error=L"画像を表示できません。";}
  {std::lock_guard<std::mutex> l(s.decodeMutex);if(!progress->cancel)s.results.push_back({job,frame});s.decoding.reset();}}
  if(SUCCEEDED(hr))RoUninitialize();});}
@@ -60,7 +63,7 @@ void ResetTarget(UiState& s){s.bitmap.Reset();s.oldBitmap.Reset();s.nextBitmap.R
 void Paint(HWND h,UiState& s){PAINTSTRUCT ps{};BeginPaint(h,&ps);RECT r{};GetClientRect(h,&r);if(r.right<=0||r.bottom<=0){EndPaint(h,&ps);return;}
  try{if(!s.factory)winrt::check_hresult(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED,s.factory.GetAddressOf()));if(!s.target){auto props=D2D1::RenderTargetProperties();props.dpiX=props.dpiY=96;auto hwnd=D2D1::HwndRenderTargetProperties(h,D2D1::SizeU(r.right,r.bottom));auto hr=s.factory->CreateHwndRenderTarget(props,hwnd,&s.target);if(FAILED(hr)){props.type=D2D1_RENDER_TARGET_TYPE_SOFTWARE;winrt::check_hresult(s.factory->CreateHwndRenderTarget(props,hwnd,&s.target));}}
  auto upload=[&](const std::shared_ptr<Frame>& frame,ComPtr<ID2D1Bitmap>& bitmap){if(!bitmap&&frame&&!frame->pixels.data.empty()){auto& p=frame->pixels;auto props=D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,D2D1_ALPHA_MODE_PREMULTIPLIED),96,96);winrt::check_hresult(s.target->CreateBitmap(D2D1::SizeU(p.width,p.height),p.data.data(),p.width*4,props,&bitmap));}};
- auto vram=uint64_t(s.store->Configuration().vramMiB)*MiB;uint64_t needed=(s.current?s.current->pixels.data.size():0)+(s.previous?s.previous->pixels.data.size():0);if(needed>vram){s.previous.reset();s.oldBitmap.Reset();}upload(s.current,s.bitmap);upload(s.previous,s.oldBitmap);upload(s.next,s.nextBitmap);
+ auto vram=uint64_t(PlaybackVram(s))*MiB;uint64_t needed=(s.current?s.current->pixels.data.size():0)+(s.previous?s.previous->pixels.data.size():0);if(needed>vram){s.previous.reset();s.oldBitmap.Reset();}upload(s.current,s.bitmap);upload(s.previous,s.oldBitmap);upload(s.next,s.nextBitmap);
  s.target->BeginDraw();auto background=h==s.canvas?ThemeBackground():RGB(0,0,0);s.target->Clear(D2D1::ColorF(GetRValue(background)/255.f,GetGValue(background)/255.f,GetBValue(background)/255.f));double t=s.previous?std::clamp(double(GetTickCount64()-s.changed)/s.playback.milliseconds,0.0,1.0):1.0;
  auto draw=[&](ID2D1Bitmap* b,float opacity,float shift){if(!b)return;auto size=b->GetSize();double scale=std::min(double(r.right)/size.width,double(r.bottom)/size.height);float w=float(size.width*scale),height=float(size.height*scale),x=(r.right-w)/2+shift,y=(r.bottom-height)/2;s.target->DrawBitmap(b,D2D1::RectF(x,y,x+w,y+height),opacity,D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);};
  if(s.playback.effect==2&&s.oldBitmap){draw(s.oldBitmap.Get(),1,float(-t*r.right));draw(s.bitmap.Get(),1,float((1-t)*r.right));}else{draw(s.oldBitmap.Get(),1,0);draw(s.bitmap.Get(),float(t),0);}auto hr=s.target->EndDraw();if(hr==D2DERR_RECREATE_TARGET)ResetTarget(s);else winrt::check_hresult(hr);
@@ -69,12 +72,85 @@ void Paint(HWND h,UiState& s){PAINTSTRUCT ps{};BeginPaint(h,&ps);RECT r{};GetCli
 }
 void SetFrame(UiState& s,std::shared_ptr<Frame> frame){bool same=s.current&&s.current->item.id==frame->item.id;auto prefetched=frame==s.next?s.nextBitmap:ComPtr<ID2D1Bitmap>{};s.previous=s.current;s.oldBitmap=s.bitmap;s.bitmap=prefetched;s.nextBitmap.Reset();s.current=std::move(frame);s.changed=GetTickCount64();if(!same)s.displayed=s.changed;if(same||s.playback.effect==0||!s.current->error.empty()){s.previous.reset();s.oldBitmap.Reset();}InvalidateRect(VisibleCanvas(s),nullptr,FALSE);}
 void Advance(UiState&,int);
+void UpdatePlayback(UiState& s,uint64_t now){
+    std::deque<std::pair<DecodeJob,std::shared_ptr<Frame>>> results;
+    {std::lock_guard<std::mutex> lock(s.decodeMutex);results.swap(s.results);}
+    for(auto& [job,frame]:results){
+        if(job.epoch!=s.epoch||(s.store&&!s.store->Current(job.item.id,job.item.generation)))continue;
+        if(job.next){
+            if(frame->error.empty()){
+                s.next=frame;s.nextBitmap.Reset();
+                if(s.target){
+                    auto& p=frame->pixels;
+                    auto props=D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,D2D1_ALPHA_MODE_PREMULTIPLIED),96,96);
+                    s.target->CreateBitmap(D2D1::SizeU(p.width,p.height),p.data.data(),p.width*4,props,&s.nextBitmap);
+                }
+            }
+            continue;
+        }
+        SetFrame(s,frame);
+        if(!frame->error.empty()){
+            if(!s.folderPlayback)SetDlgItemTextW(s.h,Info,frame->error.c_str());
+            if(!s.warned&&frame->failure==image::Failure::Budget){
+                s.warned=true;
+                if(!s.inspect&&EnsureMemory(VisibleCanvas(s),frame->required)){++s.epoch;s.previous.reset();s.next.reset();Request(s,frame->item);}
+            }
+        }else if(s.playing&&s.at+1<int(s.playlist.size()))Request(s,s.playlist[s.at+1],true);
+    }
+    now=GetTickCount64();
+    if(s.resizeDue&&now>=s.resizeDue){
+        s.resizeDue=0;
+        if(s.playing&&!s.playlist.empty())Request(s,s.playlist[s.at]);
+        else if(s.current)Request(s,s.current->item);
+    }
+    if(s.previous){
+        if(now-s.changed>=uint64_t(s.playback.milliseconds)){
+            s.previous.reset();s.oldBitmap.Reset();InvalidateRect(VisibleCanvas(s),nullptr,FALSE);
+        }else if(now-s.lastPaint>=uint64_t(1000/s.playback.fps)){
+            s.lastPaint=now;InvalidateRect(VisibleCanvas(s),nullptr,FALSE);
+        }
+    }
+    if(s.playing&&!s.paused&&!s.playback.presentation&&s.current&&!s.playlist.empty()&&
+        s.current->item.id==s.playlist[s.at].id&&now>=s.displayed+uint64_t(s.playback.seconds)*1000){
+        s.displayed=now;Advance(s,1);
+    }
+}
+void RegisterCanvasClass();
 LRESULT CALLBACK CanvasProc(HWND h,UINT m,WPARAM w,LPARAM l){auto s=reinterpret_cast<UiState*>(GetWindowLongPtrW(h,GWLP_USERDATA));if(m==WM_NCCREATE){s=static_cast<UiState*>(reinterpret_cast<CREATESTRUCTW*>(l)->lpCreateParams);SetWindowLongPtrW(h,GWLP_USERDATA,reinterpret_cast<LONG_PTR>(s));}if(!s)return DefWindowProcW(h,m,w,l);
  if((h==s->canvas&&m==WM_PAINT)||m==WM_PRINTCLIENT||m==WM_PRINT){PAINTSTRUCT paint{};auto dc=m==WM_PAINT?BeginPaint(h,&paint):reinterpret_cast<HDC>(w);RECT rect{};GetClientRect(h,&rect);FillRect(dc,&rect,h==s->canvas?ThemeBrush():static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));if(s->current&&!s->current->pixels.data.empty())DrawPreviewBitmap(dc,rect,s->current->pixels,s->current->pixels.data.data());else{SetBkMode(dc,TRANSPARENT);SetTextColor(dc,ThemeForeground());auto old=SelectObject(dc,UiFont());auto message=s->current?s->current->error:L"画像プレビュー";DrawTextW(dc,message.c_str(),-1,&rect,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS);SelectObject(dc,old);}if(m==WM_PAINT)EndPaint(h,&paint);return 0;}
 
  if(m==WM_DPICHANGED){auto rect=reinterpret_cast<RECT*>(l);if(h==s->separate)SetWindowPos(h,nullptr,rect->left,rect->top,rect->right-rect->left,rect->bottom-rect->top,SWP_NOACTIVATE|SWP_NOZORDER);return 0;}if(m==WM_PAINT){Paint(h,*s);return 0;}if(m==WM_ERASEBKGND)return 1;if(m==WM_SIZE){if(h==VisibleCanvas(*s)){RECT r{};GetClientRect(h,&r);if(s->target&&FAILED(s->target->Resize(D2D1::SizeU(std::max(1L,r.right),std::max(1L,r.bottom)))))ResetTarget(*s);++s->epoch;s->next.reset();s->nextBitmap.Reset();{std::lock_guard<std::mutex> lock(s->decodeMutex);s->jobs.clear();if(s->decoding)s->decoding->Cancel();}s->resizeDue=GetTickCount64()+200;InvalidateRect(h,nullptr,FALSE);}return 0;}
+ if(s->folderPlayback){
+    if(m==WM_TIMER){UpdatePlayback(*s,GetTickCount64());return 0;}
+    if(m==WM_CLOSE||(m==WM_KEYDOWN&&w==VK_ESCAPE)){PostMessageW(app.window,WM_APP+36,reinterpret_cast<WPARAM>(h),0);return 0;}
+ }
  if(m==WM_LBUTTONUP){Advance(*s,1);return 0;}if(m==WM_RBUTTONUP){Advance(*s,-1);return 0;}if(m==WM_KEYDOWN){if(!s->playback.presentation&&(w==VK_RIGHT||w==VK_SPACE))Advance(*s,1);if(!s->playback.presentation&&w==VK_LEFT)Advance(*s,-1);if(w==VK_ESCAPE&&s->separate){if(s->fullscreen)SendMessageW(s->h,WM_COMMAND,FullScreen,0);else if(s->embedded)SendMessageW(s->separate,WM_CLOSE,0,0);else SendMessageW(s->h,WM_COMMAND,Detach,0);}return 0;}
  if(m==WM_CLOSE&&h==s->separate){if(s->embedded){s->playing=false;ShowWindow(h,SW_HIDE);ShowWindow(s->canvas,SW_SHOW);ResetTarget(*s);++s->epoch;RequestSelected(*s);}else SendMessageW(s->h,WM_COMMAND,Detach,0);return 0;}return DefWindowProcW(h,m,w,l);
+}
+void RegisterCanvasClass(){
+    WNDCLASSW wc{};wc.lpfnWndProc=CanvasProc;wc.hInstance=GetModuleHandleW(nullptr);
+    wc.lpszClassName=L"KuniMyListCanvas";wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);
+    RegisterClassW(&wc);
+}
+Playback LoadFolderPlayback(){
+    bool legacy=false;auto bytes=ReadSettingsSection(AppDirectory(),L"folderSlideshow",L"",legacy);
+    Playback value;
+    if(bytes.empty())return value;
+    auto config=JsonObject::Parse(winrt::to_hstring(bytes));
+    auto number=[&](const wchar_t* key,int fallback,int low,int high){
+        auto n=config.GetNamedNumber(key,fallback);
+        Need(n>=low&&n<=high&&std::floor(n)==n,"スライドショウ設定の範囲が不正です。");
+        return int(n);
+    };
+    value.seconds=number(L"seconds",value.seconds,1,3600);
+    value.effect=number(L"effect",value.effect,0,2);
+    value.milliseconds=number(L"milliseconds",value.milliseconds,100,10000);
+    value.fps=number(L"fps",value.fps,5,60);
+    Need(value.fps%5==0,"FPSは5刻みです。");
+    value.random=config.GetNamedBoolean(L"random",false);
+    value.repeat=config.GetNamedBoolean(L"repeat",false);
+    value.presentation=config.GetNamedBoolean(L"presentation",false);
+    return value;
 }
 void Refresh(UiState& s,Id preserve=0){
  s.refreshing=true;s.lists=s.store->Lists();auto combo=GetDlgItem(s.h,Lists);SendMessageW(combo,CB_RESETCONTENT,0,0);int selection=-1;
@@ -180,9 +256,8 @@ void FinishManager(HWND h,UiState& s){if(s.embedded)DestroyWindow(h);else EndDia
 INT_PTR CALLBACK Dialog(HWND h,UINT m,WPARAM w,LPARAM l)try{auto s=reinterpret_cast<UiState*>(GetWindowLongPtrW(h,DWLP_USER));if(m==WM_INITDIALOG){s=reinterpret_cast<UiState*>(l);s->h=h;manager=h;SetWindowLongPtrW(h,DWLP_USER,l);Control(h,L"COMBOBOX",L"",CBS_DROPDOWNLIST|CBS_OWNERDRAWFIXED|CBS_HASSTRINGS|WS_VSCROLL|WS_TABSTOP,Lists);Control(h,L"EDIT",L"新しいマイリスト",WS_BORDER|WS_TABSTOP|ES_AUTOHSCROLL,Name);Control(h,L"BUTTON",L"リスト ▼",WS_TABSTOP,Actions);Control(h,L"BUTTON",L"画像 ▼",WS_TABSTOP,ImageActions);Control(h,L"BUTTON",L"再生 ▼",WS_TABSTOP,PlayActions);Control(h,L"BUTTON",L"ZIP ▼",WS_TABSTOP,ZipActions);Control(h,L"BUTTON",L"容量設定",WS_TABSTOP,Settings);s->grid=std::make_unique<Grid>(h,Entries,s->store);SetWindowSubclass(s->grid->Window(),GridInput,513,reinterpret_cast<DWORD_PTR>(s));Control(h,L"EDIT",L"",ES_READONLY|ES_MULTILINE|ES_AUTOVSCROLL|WS_VSCROLL|WS_TABSTOP,ManagementInfo);Control(h,L"STATIC",L"画像を登録・選択してください。画像左クリック:次／右クリック:前",0,Info);Control(h,L"BUTTON",L"中止",WS_TABSTOP,Stop);EnableWindow(GetDlgItem(h,Stop),FALSE);if(s->embedded)Control(h,L"BUTTON",L"一覧に戻る",WS_TABSTOP,IDCANCEL);s->canvas=CreateWindowExW(0,L"KuniMyListCanvas",L"",WS_CHILD|WS_VISIBLE|WS_BORDER|WS_TABSTOP,0,0,1,1,h,reinterpret_cast<HMENU>(Canvas),GetModuleHandleW(nullptr),s);if(!s->embedded)SetWindowPos(h,nullptr,0,0,1050,720,SWP_NOMOVE|SWP_NOZORDER);ApplyDialogTheme(h);Layout(h,*s);Refresh(*s);if(s->createSelected){SetDlgItemTextW(h,Name,L"新しいマイリスト");SetDlgItemTextW(h,Actions,L"作成して登録");for(int control:{Lists,ImageActions,PlayActions,ZipActions})EnableWindow(GetDlgItem(h,control),FALSE);s->list=0;s->items.clear();s->grid->Reset(s->items);SetDlgItemTextW(h,Info,L"右上に名前を入力し［作成して登録］を押すと、選択画像を新しいリストへ登録します。");}if(!s->store->PendingOperations().empty())SetDlgItemTextW(h,Info,L"未完了の復旧記録があります。［リスト］から確認できます。元データは保全しています。");Decoder(*s);SetTimer(h,1,16,nullptr);if(s->inspect)SetTimer(h,2,150,nullptr);return TRUE;}
  if(!s)return FALSE;if(m==WM_MOUSEWHEEL&&s->embedded&&app.shellPane&&!s->inspect){GuiShellWheel(GET_WHEEL_DELTA_WPARAM(w));return TRUE;}if(m==WM_GETMINMAXINFO){reinterpret_cast<MINMAXINFO*>(l)->ptMinTrackSize={500,360};return TRUE;}if(m==WM_SIZE){Layout(h,*s);return TRUE;}
  if(m==WM_TIMER){if(w==2){KillTimer(h,2);try{s->inspect(h);}catch(...){s->inspectionError=std::current_exception();FinishManager(h,*s);}return TRUE;}
-  std::deque<std::pair<DecodeJob,std::shared_ptr<Frame>>> results;{std::lock_guard<std::mutex> lock(s->decodeMutex);results.swap(s->results);}for(auto& result:results){auto& job=result.first;auto& frame=result.second;if(job.epoch!=s->epoch||!s->store->Current(job.item.id,job.item.generation))continue;if(job.next){if(frame->error.empty()){s->next=frame;s->nextBitmap.Reset();if(s->target){auto& p=frame->pixels;auto props=D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,D2D1_ALPHA_MODE_PREMULTIPLIED),96,96);s->target->CreateBitmap(D2D1::SizeU(p.width,p.height),p.data.data(),p.width*4,props,&s->nextBitmap);}}}else{SetFrame(*s,frame);if(!frame->error.empty()){SetDlgItemTextW(h,Info,frame->error.c_str());if(!s->warned&&frame->failure==image::Failure::Budget){s->warned=true;if(!s->inspect&&EnsureMemory(h,frame->required)){++s->epoch;s->previous.reset();s->next.reset();Request(*s,frame->item);}}}else if(s->playing&&s->at+1<int(s->playlist.size()))Request(*s,s->playlist[s->at+1],true);}}
-  s->grid->Poll();auto now=GetTickCount64();if(now>=s->detailsDue){s->detailsDue=now+200;UpdateManagement(*s);auto status=ManagementStatus()+L" | "+stage3::MonitorStatus();if(s->embedded&&Text(app.status)!=status)SetWindowTextW(app.status,status.c_str());}if(s->resizeDue&&now>=s->resizeDue){s->resizeDue=0;if(s->current)Request(*s,s->current->item);}if(s->busy&&now-s->lastProgress>=500){s->lastProgress=now;auto text=L"処理中: "+std::to_wstring(s->progress.done.load()/1024)+L" KiB（中止できます）";SetDlgItemTextW(h,Info,text.c_str());}if(s->previous){if(now-s->changed>=uint64_t(s->playback.milliseconds)){s->previous.reset();s->oldBitmap.Reset();InvalidateRect(VisibleCanvas(*s),nullptr,FALSE);}else if(now-s->lastPaint>=uint64_t(1000/s->playback.fps)){s->lastPaint=now;InvalidateRect(VisibleCanvas(*s),nullptr,FALSE);}}
-  if(s->playing&&!s->paused&&!s->playback.presentation&&s->current&&now-s->displayed>=uint64_t(s->playback.seconds)*1000){s->displayed=now;Advance(*s,1);}
+  auto now=GetTickCount64();UpdatePlayback(*s,now);
+  s->grid->Poll();if(now>=s->detailsDue){s->detailsDue=now+200;UpdateManagement(*s);auto status=ManagementStatus()+L" | "+stage3::MonitorStatus();if(s->embedded&&(!app.shellPane||app.shellCategory==2)&&Text(app.status)!=status)SetWindowTextW(app.status,status.c_str());}if(s->busy&&now-s->lastProgress>=500){s->lastProgress=now;auto text=L"処理中: "+std::to_wstring(s->progress.done.load()/1024)+L" KiB（中止できます）";SetDlgItemTextW(h,Info,text.c_str());}
   if(s->busy&&s->operation.wait_for(std::chrono::seconds(0))==std::future_status::ready){auto message=s->operation.get();s->busy=false;for(int id:{Lists,Name,Actions,ImageActions,ZipActions,Settings})EnableWindow(GetDlgItem(h,id),TRUE);EnableWindow(GetDlgItem(h,Stop),FALSE);Refresh(*s);SetDlgItemTextW(h,Info,message.c_str());if(s->closing){FinishManager(h,*s);return TRUE;}if(message.size()>120&&!s->inspect)MessageBoxW(h,message.c_str(),L"マイリスト処理結果",MB_OK|MB_ICONINFORMATION);if(message.find(L"容量不足")!=message.npos&&!s->inspect)RepairMenu(*s);if(s->closing){FinishManager(h,*s);return TRUE;}}
   return TRUE;
  }
@@ -198,13 +273,13 @@ INT_PTR CALLBACK Dialog(HWND h,UINT m,WPARAM w,LPARAM l)try{auto s=reinterpret_c
  if(m==WM_NOTIFY){SetWindowLongPtrW(h,DWLP_MSGRESULT,ThemeNotify(reinterpret_cast<NMHDR*>(l)));return TRUE;}if(m==WM_DRAWITEM&&ThemeDrawItem(reinterpret_cast<DRAWITEMSTRUCT*>(l)))return TRUE;if(m==WM_CTLCOLORSTATIC||m==WM_CTLCOLOREDIT||m==WM_CTLCOLORBTN)return ThemeControlColor(reinterpret_cast<HDC>(w),reinterpret_cast<HWND>(l));if(m==WM_ERASEBKGND){RECT r{};GetClientRect(h,&r);FillRect(reinterpret_cast<HDC>(w),&r,ThemeBrush());return TRUE;}return FALSE;
 }catch(...){auto state=reinterpret_cast<UiState*>(GetWindowLongPtrW(h,DWLP_USER));if(state){state->progress.Cancel();state->inspectionError=std::current_exception();FinishManager(h,*state);}return TRUE;}
 }
-void Show(HWND owner,const std::vector<std::wstring>& add,const std::function<void(HWND)>& inspect,bool createSelected,bool embeddedTest){if(manager){GuiShellSelect(2);SetForegroundWindow(manager);return;}if(!inspect)GuiShellSelect(2);UiState state;state.embedded=!inspect||embeddedTest;state.restoreListVisible=IsWindowVisible(app.list)!=FALSE;state.restoreSideVisible=IsWindowVisible(app.side)!=FALSE;state.createSelected=createSelected;state.selected=add;state.inspect=inspect;state.store=std::make_shared<Store>(AppDirectory(),LoadConfig(AppDirectory()));activeStore=state.store;UpdateRamBudget(uint64_t(app.cacheMB)*1000000,app.imageBytes,app.memoryCache);WNDCLASSW wc{};wc.lpfnWndProc=CanvasProc;wc.hInstance=GetModuleHandleW(nullptr);wc.lpszClassName=L"KuniMyListCanvas";wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);RegisterClassW(&wc);struct Template{DLGTEMPLATE d;WORD menu,cls;wchar_t title[16];}t{{WS_POPUP|WS_CAPTION|WS_SYSMENU|WS_THICKFRAME|WS_CLIPCHILDREN|DS_MODALFRAME|DS_CENTER,0,0,0,0,500,350},0,0,L"マイリスト"};if(state.embedded){t.d.style=WS_CHILD|WS_VISIBLE|WS_CLIPCHILDREN|DS_CONTROL;auto panel=CreateDialogIndirectParamW(GetModuleHandleW(nullptr),&t.d,owner,Dialog,reinterpret_cast<LPARAM>(&state));winrt::check_bool(panel!=nullptr);LayoutEmbedded();MSG msg{};while(IsWindow(panel)){auto result=GetMessageW(&msg,nullptr,0,0);if(result<=0){if(!result)PostQuitMessage(int(msg.wParam));DestroyWindow(panel);break;}if(GuiShellInput(msg)||BrowserInput(msg))continue;if(!IsDialogMessageW(panel,&msg)){TranslateMessage(&msg);DispatchMessageW(&msg);}}}else DialogBoxIndirectParamW(GetModuleHandleW(nullptr),&t.d,owner,Dialog,reinterpret_cast<LPARAM>(&state));manager=nullptr;if(state.embedded){ShowWindow(app.list,state.restoreListVisible?SW_SHOW:SW_HIDE);ShowWindow(app.side,state.restoreSideVisible?SW_SHOW:SW_HIDE);::Layout();}Counts();state.progress.Cancel();state.StopDecoder();if(state.operation.valid()){state.progress.Cancel();state.operation.wait();}if(state.separate)DestroyWindow(state.separate);activeStore.reset();if(closeApplication){closeApplication=false;PostMessageW(app.window,WM_CLOSE,0,0);}if(state.inspectionError)std::rethrow_exception(state.inspectionError);}
+void Show(HWND owner,const std::vector<std::wstring>& add,const std::function<void(HWND)>& inspect,bool createSelected,bool embeddedTest){if(manager){GuiShellSelect(2);SetForegroundWindow(manager);return;}if(!inspect)GuiShellSelect(2);UiState state;state.embedded=!inspect||embeddedTest;state.restoreListVisible=IsWindowVisible(app.list)!=FALSE;state.restoreSideVisible=IsWindowVisible(app.side)!=FALSE;state.createSelected=createSelected;state.selected=add;state.inspect=inspect;state.store=std::make_shared<Store>(AppDirectory(),LoadConfig(AppDirectory()));activeStore=state.store;UpdateRamBudget(uint64_t(app.cacheMB)*1000000,app.imageBytes,app.memoryCache);RegisterCanvasClass();struct Template{DLGTEMPLATE d;WORD menu,cls;wchar_t title[16];}t{{WS_POPUP|WS_CAPTION|WS_SYSMENU|WS_THICKFRAME|WS_CLIPCHILDREN|DS_MODALFRAME|DS_CENTER,0,0,0,0,500,350},0,0,L"マイリスト"};if(state.embedded){t.d.style=WS_CHILD|WS_VISIBLE|WS_CLIPCHILDREN|DS_CONTROL;auto panel=CreateDialogIndirectParamW(GetModuleHandleW(nullptr),&t.d,owner,Dialog,reinterpret_cast<LPARAM>(&state));winrt::check_bool(panel!=nullptr);::Layout();Counts();MSG msg{};while(IsWindow(panel)){auto result=GetMessageW(&msg,nullptr,0,0);if(result<=0){if(!result)PostQuitMessage(int(msg.wParam));DestroyWindow(panel);break;}if(GuiShellInput(msg)||BrowserInput(msg))continue;if(!IsDialogMessageW(panel,&msg)){TranslateMessage(&msg);DispatchMessageW(&msg);}}}else DialogBoxIndirectParamW(GetModuleHandleW(nullptr),&t.d,owner,Dialog,reinterpret_cast<LPARAM>(&state));manager=nullptr;if(state.embedded){ShowWindow(app.list,state.restoreListVisible?SW_SHOW:SW_HIDE);ShowWindow(app.side,state.restoreSideVisible?SW_SHOW:SW_HIDE);::Layout();}Counts();state.progress.Cancel();state.StopDecoder();if(state.operation.valid()){state.progress.Cancel();state.operation.wait();}if(state.separate)DestroyWindow(state.separate);activeStore.reset();if(closeApplication){closeApplication=false;PostMessageW(app.window,WM_CLOSE,0,0);}if(state.inspectionError)std::rethrow_exception(state.inspectionError);}
 bool DrawManagementGrid(NMHDR* hdr,LRESULT& result){if(!manager||!IsWindow(manager)||hdr->code!=NM_CUSTOMDRAW)return false;auto s=reinterpret_cast<UiState*>(GetWindowLongPtrW(manager,DWLP_USER));if(!s||!s->grid||hdr->hwndFrom!=s->grid->Window())return false;result=s->grid->Draw(reinterpret_cast<NMLVCUSTOMDRAW*>(hdr));return true;}
 std::wstring ManagementStatus(){
- if(!manager||!IsWindow(manager))return {};auto s=reinterpret_cast<UiState*>(GetWindowLongPtrW(manager,DWLP_USER));if(!s||!s->embedded)return {};
+ if(!manager||!IsWindow(manager)||(app.shellPane&&app.shellCategory!=2))return {};auto s=reinterpret_cast<UiState*>(GetWindowLongPtrW(manager,DWLP_USER));if(!s||!s->embedded)return {};
  return L"マイリスト登録: "+std::to_wstring(s->items.size())+L"画像 | 選択: "+std::to_wstring(ListView_GetSelectedCount(GetDlgItem(manager,Entries)))+L"画像 | "+Text(GetDlgItem(manager,Info));
 }
-void LayoutEmbedded(){if(!manager||(GetWindowLongPtrW(manager,GWL_STYLE)&WS_CHILD)==0)return;auto state=reinterpret_cast<UiState*>(GetWindowLongPtrW(manager,DWLP_USER));if(app.shellPane&&state){RECT r{};GetClientRect(app.window,&r);SetWindowPos(manager,HWND_TOP,0,0,r.right,r.bottom,SWP_NOACTIVATE);Layout(manager,*state);ShowWindow(app.list,SW_HIDE);return;}RECT r{};GetClientRect(app.list,&r);MapWindowPoints(app.list,app.window,reinterpret_cast<POINT*>(&r),2);RECT parent{};GetClientRect(app.window,&parent);SetWindowPos(manager,HWND_TOP,r.left,r.top,std::max(1L,parent.right-r.left-8),std::max(1L,r.bottom-r.top),SWP_NOACTIVATE);ShowWindow(app.list,SW_HIDE);ShowWindow(app.side,SW_HIDE);}
+void LayoutEmbedded(){if(!manager||(GetWindowLongPtrW(manager,GWL_STYLE)&WS_CHILD)==0)return;auto state=reinterpret_cast<UiState*>(GetWindowLongPtrW(manager,DWLP_USER));if(app.shellPane&&state){const bool visible=app.shellCategory==2;ShowWindow(manager,visible?SW_SHOWNA:SW_HIDE);ShowWindow(app.list,visible?SW_HIDE:SW_SHOWNA);if(!visible)return;RECT r{};GetClientRect(app.window,&r);SetWindowPos(manager,HWND_TOP,0,0,r.right,r.bottom,SWP_NOACTIVATE);Layout(manager,*state);ShowWindow(app.list,SW_HIDE);return;}RECT r{};GetClientRect(app.list,&r);MapWindowPoints(app.list,app.window,reinterpret_cast<POINT*>(&r),2);RECT parent{};GetClientRect(app.window,&parent);SetWindowPos(manager,HWND_TOP,r.left,r.top,std::max(1L,parent.right-r.left-8),std::max(1L,r.bottom-r.top),SWP_NOACTIVATE);ShowWindow(app.list,SW_HIDE);ShowWindow(app.side,SW_HIDE);}
 bool EnsureMemory(HWND h,uint64_t required,const std::function<bool()>& decision){
  bool accept=false;if(decision)accept=decision();else{TASKDIALOG_BUTTON buttons[]{{IDYES,L"承認"},{IDNO,L"却下"}};TASKDIALOGCONFIG c{sizeof(c)};c.hwndParent=h;c.pszWindowTitle=L"設定メモリ不足";c.pszMainInstruction=L"設定メモリが不足しています。割当を増やしますか？";c.cButtons=2;c.pButtons=buttons;c.nDefaultButton=IDNO;c.dwFlags=TDF_ALLOW_DIALOG_CANCELLATION;int answer=IDNO;TaskDialogIndirect(&c,&answer,nullptr,nullptr);accept=answer==IDYES;}if(!accept)return false;
  auto bytes=uint64_t(app.imageBytes)+ReservedRam()+required+16*MiB;auto mb=std::max<uint64_t>(app.cacheMB+1,(bytes+999999)/1000000);MEMORYSTATUSEX memory{sizeof(memory)};GlobalMemoryStatusEx(&memory);
@@ -252,6 +327,50 @@ void RegisterSelected(HWND owner,Id list,const std::vector<std::wstring>& files,
  state.progress.Cancel();if(state.worker.valid())state.worker.wait();
  if(state.error){if(inspect)std::rethrow_exception(state.error);try{std::rethrow_exception(state.error);}catch(const std::exception& e){state.message=winrt::to_hstring(e.what()).c_str();}catch(...){state.message=L"登録に失敗しました。登録済みの項目は保持します。";}}
  Counts(state.message);if(!inspect&&!closeApplication&&(state.error||state.message.find(L"\r\n")!=std::wstring::npos))MessageBoxW(owner,state.message.c_str(),L"マイリスト登録結果",MB_OK|MB_ICONINFORMATION);if(closeApplication){closeApplication=false;PostMessageW(app.window,WM_CLOSE,0,0);}
+}
+void CloseFolderSlideshow(WPARAM expected){
+    if(expected&&(!folderPlayer||expected!=reinterpret_cast<WPARAM>(folderPlayer->separate)))return;
+    auto player=std::move(folderPlayer);
+    if(player&&player->separate)DestroyWindow(player->separate);
+}
+void FolderSlideshowSettings(HWND owner){
+    bool accepted=false;auto value=EditPlayback(owner,LoadFolderPlayback(),true,&accepted);
+    if(!accepted)return;
+    JsonObject config;
+    config.Insert(L"seconds",JsonValue::CreateNumberValue(value.seconds));
+    config.Insert(L"effect",JsonValue::CreateNumberValue(value.effect));
+    config.Insert(L"milliseconds",JsonValue::CreateNumberValue(value.milliseconds));
+    config.Insert(L"fps",JsonValue::CreateNumberValue(value.fps));
+    config.Insert(L"random",JsonValue::CreateBooleanValue(value.random));
+    config.Insert(L"repeat",JsonValue::CreateBooleanValue(value.repeat));
+    config.Insert(L"presentation",JsonValue::CreateBooleanValue(value.presentation));
+    WriteSettingsSection(AppDirectory(),L"folderSlideshow",winrt::to_string(config.Stringify()),L"");
+}
+void StartFolderSlideshow(HWND owner,const std::vector<std::wstring>& files){
+    Need(!files.empty(),"表示できる画像がありません。");
+    auto player=std::make_unique<UiState>();
+    player->folderPlayback=true;player->playback=LoadFolderPlayback();
+    player->folderVramMiB=LoadConfig(AppDirectory()).vramMiB;
+    for(const auto& file:files){Item item;item.id=Id(player->playlist.size()+1);item.path=file;player->playlist.push_back(std::move(item));}
+    if(player->playback.random)std::shuffle(player->playlist.begin(),player->playlist.end(),std::mt19937(std::random_device{}()));
+    RegisterCanvasClass();CloseFolderSlideshow();
+    player->separate=CreateWindowExW(0,L"KuniMyListCanvas",L"スライドショウ",
+        WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,CW_USEDEFAULT,CW_USEDEFAULT,960,640,
+        owner,nullptr,GetModuleHandleW(nullptr),player.get());
+    winrt::check_bool(player->separate!=nullptr);
+    player->h=player->separate;
+    folderPlayer=std::move(player);
+    try{
+        auto& state=*folderPlayer;
+        ShowWindow(state.h,SW_SHOW);state.resizeDue=0;Decoder(state);state.playing=true;Request(state,state.playlist.front());
+        winrt::check_bool(SetTimer(state.h,1,16,nullptr)!=0);
+    }catch(...){CloseFolderSlideshow();throw;}
+}
+bool FolderSlideshowShowing(const std::wstring& path){
+    if(!folderPlayer||!folderPlayer->current)return false;
+    auto& frame=*folderPlayer->current;
+    if(!frame.error.empty())throw std::runtime_error(winrt::to_string(frame.error));
+    return frame.item.path==path&&!frame.pixels.data.empty();
 }
 void EndEditing(){if(manager)SendMessageW(manager,WM_COMMAND,IDCANCEL,0);}
 bool Close(){auto h=registrationWindow?registrationWindow:manager;if(!h)return true;closeApplication=true;SendMessageW(h,WM_CLOSE,0,0);return false;}

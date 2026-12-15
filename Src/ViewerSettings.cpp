@@ -25,6 +25,11 @@ bool SameFolderAddress(const std::wstring& a, const std::wstring& b) {
     std::error_code error; bool same = std::filesystem::equivalent(a, b, error);
     return error ? NormalizeFolderAddress(a) == NormalizeFolderAddress(b) : same;
 }
+UiColors DefaultUiColors(){
+    constexpr auto rgb=[](uint32_t r,uint32_t g,uint32_t b){return r|(g<<8)|(b<<16);};
+    return {{{rgb(65,132,230),rgb(255,255,255),rgb(0,120,215),rgb(255,255,255),rgb(25,34,48),rgb(255,255,255),rgb(110,134,161)},
+             {rgb(32,32,32),rgb(235,235,235),rgb(65,75,85),rgb(255,255,255),rgb(235,235,235),rgb(255,255,255),rgb(145,145,145)}}};
+}
 uint32_t ParseObservationRgb(const std::wstring& text){
     if(text.size()!=7||text[0]!=L'#'||text.substr(1).find_first_not_of(L"0123456789abcdefABCDEF")!=std::wstring::npos)throw std::runtime_error("RGB code must be #RRGGBB");
     auto rgb=std::stoul(text.substr(1),nullptr,16);
@@ -44,6 +49,8 @@ ViewerSettings ParseViewerSettings(const std::string& json) {
         return static_cast<int>(n);
     };
     settings.shellCategory=number(L"shellCategory",0,0,4,1);
+    settings.folderRefreshEnabled=object.GetNamedBoolean(L"folderRefreshEnabled",true);
+    settings.folderRefreshMinutes=number(L"folderRefreshMinutes",1,1,ViewerSettings::MaxFolderRefreshMinutes,1);
     settings.settingsSections=number(L"settingsSections",63,0,63,1);
     settings.shellCollapsed=object.GetNamedBoolean(L"shellCollapsed",false);
     settings.shellEdge=object.GetNamedString(L"shellEdge",L"right");
@@ -66,6 +73,15 @@ ViewerSettings ParseViewerSettings(const std::string& json) {
     settings.residentMode=object.GetNamedBoolean(L"residentMode",false);settings.residentOcr=object.GetNamedBoolean(L"residentOcr",false);
     settings.reuseThumbnailNames=object.GetNamedBoolean(L"reuseThumbnailNames",false);
     settings.diskCache=object.GetNamedBoolean(L"diskCache",settings.diskCache);
+    if(object.HasKey(L"uiColors")){
+        auto modes=object.GetNamedArray(L"uiColors");
+        if(modes.Size()!=2)throw std::runtime_error("UI palette");
+        for(unsigned mode=0;mode<2;++mode){
+            auto entries=modes.GetAt(mode).GetArray();
+            if(entries.Size()!=UiColorCount)throw std::runtime_error("UI palette size");
+            for(unsigned row=0;row<UiColorCount;++row)settings.uiColors[mode][row]=ParseObservationRgb(std::wstring(entries.GetAt(row).GetString()));
+        }
+    }
     if(object.HasKey(L"observationColors")){
         auto modes=object.GetNamedArray(L"observationColors");
         if(modes.Size()!=2)throw std::runtime_error("observation palette modes");
@@ -137,6 +153,8 @@ std::string SerializeViewerSettings(const ViewerSettings& settings) {
     object.Insert(L"lastFolder", JsonValue::CreateStringValue(settings.saveHistory ? settings.last : L""));
     object.Insert(L"sideView", JsonValue::CreateStringValue(settings.layout));
     object.Insert(L"shellCategory",JsonValue::CreateNumberValue(settings.shellCategory));
+    object.Insert(L"folderRefreshEnabled",JsonValue::CreateBooleanValue(settings.folderRefreshEnabled));
+    object.Insert(L"folderRefreshMinutes",JsonValue::CreateNumberValue(settings.folderRefreshMinutes));
     object.Insert(L"shellCollapsed",JsonValue::CreateBooleanValue(settings.shellCollapsed));
     object.Insert(L"shellEdge",JsonValue::CreateStringValue(settings.shellEdge));
     object.Insert(L"settingsSections",JsonValue::CreateNumberValue(settings.settingsSections));
@@ -155,6 +173,13 @@ std::string SerializeViewerSettings(const ViewerSettings& settings) {
         modes.Append(entries);
     }
     object.Insert(L"observationColors",modes);
+    JsonArray uiModes;
+    for(const auto& palette:settings.uiColors){
+        JsonArray entries;
+        for(auto color:palette)entries.Append(JsonValue::CreateStringValue(FormatObservationRgb(color)));
+        uiModes.Append(entries);
+    }
+    object.Insert(L"uiColors",uiModes);
     object.Insert(L"observationWrap",JsonValue::CreateBooleanValue(settings.observationWrap));
     object.Insert(L"observationAuto",JsonValue::CreateBooleanValue(settings.observationAuto));
     object.Insert(L"observationAutoFrequency",JsonValue::CreateNumberValue(settings.observationAutoFrequency));

@@ -1,8 +1,144 @@
 #include "ViewerRuntime.h"
+#include <unordered_map>
 #include <unordered_set>
 namespace {
-bool Active(const Job& j){return !app.stopping&&j.generation==app.currentGeneration&&((j.kind!=6&&j.kind!=12&&j.kind!=13)||j.searchGeneration==app.currentSearchGeneration)&&(j.kind!=10||j.selection==app.currentSelection)&&(j.kind!=14||MdbApplyCurrent(j));}
-void Deliver(Result result){if(!Active(result.job))return;std::unique_lock<std::mutex> lock(app.mutex);app.wake.wait(lock,[&]{return app.stopping||app.results.size()<32;});if(!Active(result.job))return;bool notify=app.results.empty();app.results.push_back(std::move(result));if(notify)PostMessageW(app.window,WM_RESULTS,0,0);}
+bool Active(const Job& j){return !app.stopping&&j.generation==app.currentGeneration&&((j.kind!=6&&j.kind!=12&&j.kind!=13&&j.kind!=FolderRefreshJob)||j.searchGeneration==app.currentSearchGeneration)&&(j.kind!=10||j.selection==app.currentSelection)&&(j.kind!=14||MdbApplyCurrent(j))&&(j.kind!=FolderRefreshJob||j.folderRefreshRevision==app.folderRefreshRevision);}
+void Deliver(Result result){
+    auto deliverable=[&]{return !app.stopping&&(result.job.kind==FolderRefreshJob||Active(result.job));};
+    if(!deliverable())return;
+    std::unique_lock<std::mutex> lock(app.mutex);
+    app.wake.wait(lock,[&]{return app.stopping||app.results.size()<32;});
+    if(!deliverable())return;
+    bool notify=app.results.empty();
+    app.results.push_back(std::move(result));
+    if(notify)PostMessageW(app.window,WM_RESULTS,0,0);
+}
+
+bool MatchesSearch(const Job& job,const std::wstring& file,IWICImagingFactory* factory){
+    if(SearchContains(fs::path(file).filename().wstring(),job.query))return true;
+    if(!job.metadataSearch)return false;
+    if(job.useMdb)return SearchContains(app.mdb.Read(file,-1,true,false,[&]{return Active(job);}).text,job.query);
+
+    auto revision=ThumbnailCache::Key(file);
+    auto summary=ReadPhotoSummary(file);
+    std::wstring metadata=summary.xmpDetail;
+    for(size_t i=3;i<summary.values.size();++i){metadata+=L"\n";metadata+=summary.values[i];}
+    if(factory&&!Same(fs::path(file).extension().wstring(),L".webp")){
+        ComPtr<IWICBitmapDecoder> decoder;
+        if(SUCCEEDED(factory->CreateDecoderFromFilename(file.c_str(),nullptr,GENERIC_READ,WICDecodeMetadataCacheOnDemand,&decoder))){
+            ComPtr<IWICMetadataQueryReader> reader;
+            if(SUCCEEDED(decoder->GetMetadataQueryReader(&reader))){
+                int count=0;bool unsupported=false,failed=false;
+                Metadata(reader.Get(),L"",metadata,0,count,unsupported,failed);
+            }
+        }
+    }
+    if(revision!=ThumbnailCache::Key(file))throw std::runtime_error("Search input changed");
+    return SearchContains(metadata,job.query);
+}
+
+bool ReadyForFolderRefresh(const fs::path& path){
+    // A writer holding the file open conflicts with this read-only share mode.
+    HANDLE file=CreateFileW(path.c_str(),GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
+    if(file==INVALID_HANDLE_VALUE)return false;
+    LARGE_INTEGER size{};
+    bool ready=GetFileSizeEx(file,&size)&&size.QuadPart>0;
+    CloseHandle(file);
+    return ready;
+}
+
+void MergeRefreshedCategories(Job& job,Result& result,const std::vector<std::wstring>& previousMatches,
+        std::vector<std::wstring> visibleAdded){
+    auto active=[&]{return Active(job);};
+    std::unordered_map<std::wstring,size_t> rank;
+    for(size_t i=0;i<job.files.size();++i)rank.emplace(job.files[i],i);
+    auto indexOf=[&](const std::wstring& path){
+        auto found=rank.find(path);
+        return found==rank.end()?job.files.size():found->second;
+    };
+
+    Job category{FolderRefreshJob,job.generation};
+    category.searchGeneration=job.searchGeneration;
+    category.folderRefreshRevision=job.folderRefreshRevision;
+    category.categoryMode=job.categoryMode;
+    category.files=std::move(visibleAdded);
+    RunCategory(category,result);
+    if(!active())return;
+
+    if(job.categoryMode==2){
+        auto records=std::move(job.existingPersonRecords);
+        for(auto& record:result.personRecords)records.push_back(std::move(record));
+        std::stable_sort(records.begin(),records.end(),[&](const auto& a,const auto& b){return indexOf(a.path)<indexOf(b.path);});
+        BuildPersonView(records,app.idNames.Snapshot(),L"",result,active);
+        result.personRecords=std::move(records);
+        return;
+    }
+
+    if(previousMatches.size()!=job.existingCategoryRows.size()||result.files.size()!=result.mdbRows.size())
+        throw std::runtime_error("Inconsistent folder category rows");
+    std::vector<std::pair<std::wstring,MdbRow>> rows;
+    std::unordered_map<std::wstring,std::wstring> labels;
+    rows.reserve(previousMatches.size()+result.files.size());
+    for(size_t i=0;i<previousMatches.size();++i){
+        auto& row=job.existingCategoryRows[i];
+        labels.try_emplace(row.key,row.label);
+        rows.emplace_back(previousMatches[i],std::move(row));
+    }
+    for(size_t i=0;i<result.files.size();++i){
+        auto& row=result.mdbRows[i];
+        labels.insert_or_assign(row.key,row.label);
+        rows.emplace_back(std::move(result.files[i]),std::move(row));
+    }
+    std::stable_sort(rows.begin(),rows.end(),[&](const auto& a,const auto& b){
+        if(a.second.key==b.second.key)return indexOf(a.first)<indexOf(b.first);
+        return CategoryGroupBefore(a.second.key,labels.at(a.second.key),b.second.key,labels.at(b.second.key));
+    });
+    result.files.clear();
+    result.mdbRows.clear();
+    for(auto& [path,row]:rows){
+        row.label=labels.at(row.key);
+        result.files.push_back(std::move(path));
+        result.mdbRows.push_back(std::move(row));
+    }
+}
+
+void ScanFolderRefresh(Job& job,Result& result,IWICImagingFactory* factory){
+    auto active=[&]{return Active(job);};
+    auto previousMatches=std::move(job.destinations);
+    job.destinations.clear();
+    std::unordered_set<std::wstring> known;
+    for(const auto& path:job.files)known.insert(PathKeyForMdb(path));
+    std::vector<std::wstring> added,visibleAdded;
+    for(const auto& item:fs::directory_iterator(job.path)){
+        if(!active())return;
+        if(!BrowserImageExtension(item.path())||!known.insert(PathKeyForMdb(item.path().wstring())).second)continue;
+        std::error_code error;
+        if(!item.is_regular_file(error)||!ReadyForFolderRefresh(item.path()))continue;
+        auto path=item.path().wstring();
+        bool visible=job.showBackupImages||!SearchContains(item.path().filename().wstring(),L"AB_");
+        try{if(visible&&!job.query.empty())visible=MatchesSearch(job,path,factory);}
+        catch(const MdbReadCancelled&){throw;}
+        catch(...){continue;} // Retry a temporarily unreadable search input on the next scan.
+        added.push_back(path);
+        if(visible)visibleAdded.push_back(std::move(path));
+    }
+    if(added.empty()||!active())return;
+    job.files.insert(job.files.end(),added.begin(),added.end());
+    SortFiles(job.files,job.sortMode,active);
+    if(!active())return;
+    if(!visibleAdded.empty()){
+        if(job.categoryMode)MergeRefreshedCategories(job,result,previousMatches,std::move(visibleAdded));
+        else if(job.query.empty()){
+            for(const auto& path:job.files)if(job.showBackupImages||!SearchContains(fs::path(path).filename().wstring(),L"AB_"))result.files.push_back(path);
+        }else{
+            std::unordered_set<std::wstring> visible;
+            for(const auto& path:previousMatches)visible.insert(PathKeyForMdb(path));
+            for(const auto& path:visibleAdded)visible.insert(PathKeyForMdb(path));
+            for(const auto& path:job.files)if(visible.count(PathKeyForMdb(path)))result.files.push_back(path);
+        }
+    }
+    job.destinations=std::move(added);
+}
 }
 bool SearchContains(const std::wstring& text,const std::wstring& query){if(query.empty())return true;return FindNLSStringEx(LOCALE_NAME_INVARIANT,FIND_FROMSTART|NORM_IGNORECASE,text.c_str(),static_cast<int>(text.size()),query.c_str(),static_cast<int>(query.size()),nullptr,nullptr,nullptr,0)>=0;}
 void CancelSearch(){
@@ -12,31 +148,79 @@ void CancelSearch(){
     SetWindowTextW(app.searchButton,L"検索");EnableWindow(app.list,TRUE);if(busy){SaveSettings(false);StopActivity();}UpdateEditorControls();UpdateMdbDisplayPriority();app.wake.notify_all();
 }
 void StartSearch(const std::wstring& query,const std::wstring& preserve){FlushSelectionUpdate();if(app.folder.empty()||app.folderPending||app.saving||app.backupBusy)return;if(!GuardTransition([query,preserve]{StartSearch(query,preserve);}))return;auto category=app.categoryMode;CancelSearch();app.categoryMode=category;Job job{6,app.generation};job.query=query;job.metadataSearch=app.metadataSearch;job.useMdb=app.mdbEnabled;for(auto& file:app.allFiles)if(ShowImage(file))job.files.push_back(file);job.searchGeneration=app.searchGeneration;job.preserve=!preserve.empty()?preserve:app.selected>=0?app.files[app.selected]:L"";app.searchQuery=query;app.searching=true;app.mdb.SetDisplayBusy(true);UpdateEditorControls();SetWindowTextW(app.searchButton,L"中止");Queue(std::move(job));Counts(L"検索中…");}
-void CommitDisplay(std::vector<std::wstring> files,const std::wstring& preserve){
+void CommitDisplay(std::vector<std::wstring> files,const std::wstring& preserve,bool keepView){
     CaptureCategoryState();
     if(app.categoryMode&&app.mdbEnabled&&!app.categoryCommitting&&!files.empty()){app.categoryCommitting=true;app.mdbRows.clear();CommitDisplay(files,preserve);app.categoryCommitting=false;app.restoreSelection=SelectedFiles();StartCategory(files,preserve);return;}
     if(!app.categoryCommitting)app.mdbRows.clear();app.mdbSelectionChanges.clear();
     files.erase(std::remove_if(files.begin(),files.end(),[](auto& path){return app.folderItems.count(path)||!ShowImage(path);}),files.end());
     if(!app.mylistView&&!app.folder.empty())files.insert(files.begin(),app.directories.begin(),app.directories.end());
+    std::wstring anchor;
+    int anchorY=0;
+    std::unordered_multimap<std::wstring,std::pair<int,std::wstring>> retained;
+    size_t slotCount=0;
+    if(keepView){
+        RECT client{};GetClientRect(app.list,&client);
+        int closest=INT_MAX;
+        for(int i=ListView_GetNextItem(app.list,-1,LVNI_VISIBLEONLY);i>=0&&i<int(app.files.size());i=ListView_GetNextItem(app.list,i,LVNI_VISIBLEONLY)){
+            RECT bounds{},intersection{};
+            if(!ListView_GetItemRect(app.list,i,&bounds,LVIR_BOUNDS)||!IntersectRect(&intersection,&client,&bounds)||bounds.top>=closest)continue;
+            closest=bounds.top;anchor=app.files[i];anchorY=bounds.top;
+        }
+        slotCount=app.slotOwners.size();
+        for(int slot=0;slot<int(slotCount);++slot){
+            int owner=app.slotOwners[slot];
+            if(owner>=0&&owner<int(app.files.size()))retained.emplace(app.files[owner],std::make_pair(slot,app.thumbnailKeys[owner]));
+        }
+    }
     ++app.thumbnailGeneration;app.currentThumbnailGeneration=app.thumbnailGeneration;
     app.updatingSelection=true;
+    if(keepView)SendMessageW(app.list,WM_SETREDRAW,FALSE,0);
     ListView_EnableGroupView(app.list,FALSE);ListView_RemoveAllGroups(app.list);ListView_DeleteAllItems(app.list);Select(-1);app.files=std::move(files);app.loaded=0;ResetThumbnailTracking();
+    if(keepView)app.slotOwners.resize(slotCount,-1);
     auto placeholder=Thumbnail({},app.activeThumbnailWidth);ImageList_Replace(app.thumbs,0,placeholder,nullptr);DeleteObject(placeholder);
     int selected=-1;SendMessageW(app.list,WM_SETREDRAW,FALSE,0);
-    for(int i=0;i<static_cast<int>(app.files.size());++i){auto name=fs::path(app.files[i]).filename().wstring();LVITEMW item{};item.mask=LVIF_TEXT|LVIF_IMAGE;item.iItem=i;item.iImage=0;item.pszText=name.data();ListView_InsertItem(app.list,&item);if(Same(app.files[i],preserve))selected=i;}
-    SetupMdbGroups();SendMessageW(app.list,WM_SETREDRAW,TRUE,0);ArrangeImages();InvalidateRect(app.list,nullptr,TRUE);Counts(app.files.empty()?L"該当する画像がありません":L"サムネイル読込み中");if(selected>=0){ListView_SetItemState(app.list,selected,LVIS_SELECTED|LVIS_FOCUSED,LVIS_SELECTED|LVIS_FOCUSED);if(!app.categoryMode)ListView_EnsureVisible(app.list,selected,FALSE);}if(!app.restoreSelection.empty()){auto restore=std::move(app.restoreSelection);app.restoreSelection.clear();app.updatingSelection=true;int focus=-1;auto key=[](std::wstring path){if(!path.empty())CharLowerBuffW(path.data(),static_cast<DWORD>(path.size()));return path;};std::unordered_set<std::wstring> selectedPaths;for(auto& path:restore)selectedPaths.insert(key(path));for(int i=0;i<static_cast<int>(app.files.size());++i)if(selectedPaths.count(key(app.files[i]))){ListView_SetItemState(app.list,i,LVIS_SELECTED,LVIS_SELECTED);if(focus<0||Same(app.files[i],preserve))focus=i;}app.updatingSelection=false;if(focus>=0){ListView_SetItemState(app.list,focus,LVIS_FOCUSED,LVIS_FOCUSED);ListView_SetSelectionMark(app.list,focus);Select(focus,false);}}app.updatingSelection=false;app.mdbSelectionChanges.clear();app.selectionPending=false;app.selectionCountsDirty=true;
+    int anchorIndex=-1;
+    for(int i=0;i<static_cast<int>(app.files.size());++i){
+        const auto& path=app.files[i];
+        auto name=fs::path(path).filename().wstring();
+        auto saved=retained.find(path);
+        LVITEMW item{};item.mask=LVIF_TEXT|LVIF_IMAGE;item.iItem=i;item.iImage=saved==retained.end()?0:saved->second.first+1;item.pszText=name.data();
+        if(ListView_InsertItem(app.list,&item)>=0&&saved!=retained.end()){
+            int slot=saved->second.first;app.itemSlots[i]=slot;app.slotOwners[slot]=i;
+            app.thumbnailKeys[i]=std::move(saved->second.second);app.thumbnailDone[i]=true;++app.loaded;
+            retained.erase(saved);
+        }
+        if(Same(path,preserve))selected=i;
+        if(anchorIndex<0&&!anchor.empty()&&path==anchor)anchorIndex=i;
+    }
+    SetupMdbGroups();SendMessageW(app.list,WM_SETREDRAW,TRUE,0);ArrangeImages();InvalidateRect(app.list,nullptr,TRUE);Counts(app.files.empty()?L"該当する画像がありません":L"サムネイル読込み中");if(selected>=0){ListView_SetItemState(app.list,selected,LVIS_SELECTED|LVIS_FOCUSED,LVIS_SELECTED|LVIS_FOCUSED);if(!keepView&&!app.categoryMode)ListView_EnsureVisible(app.list,selected,FALSE);}if(!app.restoreSelection.empty()){auto restore=std::move(app.restoreSelection);app.restoreSelection.clear();app.updatingSelection=true;int focus=-1;auto key=[](std::wstring path){if(!path.empty())CharLowerBuffW(path.data(),static_cast<DWORD>(path.size()));return path;};std::unordered_set<std::wstring> selectedPaths;for(auto& path:restore)selectedPaths.insert(key(path));for(int i=0;i<static_cast<int>(app.files.size());++i)if(selectedPaths.count(key(app.files[i]))){ListView_SetItemState(app.list,i,LVIS_SELECTED,LVIS_SELECTED);if(focus<0||Same(app.files[i],preserve))focus=i;}app.updatingSelection=false;if(focus>=0){ListView_SetItemState(app.list,focus,LVIS_FOCUSED,LVIS_FOCUSED);ListView_SetSelectionMark(app.list,focus);Select(focus,false);}}app.updatingSelection=false;app.mdbSelectionChanges.clear();app.selectionPending=false;app.selectionCountsDirty=true;
+    if(anchorIndex>=0){
+        ListView_EnsureVisible(app.list,anchorIndex,FALSE);
+        RECT bounds{};
+        if(ListView_GetItemRect(app.list,anchorIndex,&bounds,LVIR_BOUNDS))ListView_Scroll(app.list,0,bounds.top-anchorY);
+    }
     int focus=ListView_GetNextItem(app.list,-1,LVNI_FOCUSED);if(focus>=0&&app.selected!=focus)Select(focus,false);ScheduleThumbnails();
 }
 void SearchWorker(){WorkerLifetime lifetime;auto initialized=RoInitialize(RO_INIT_MULTITHREADED);ComPtr<IWICImagingFactory> factory;CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&factory));
-    while(!app.stopping){Job job;{std::unique_lock<std::mutex> lock(app.mutex);auto next=[&]{return std::find_if(app.jobs.begin(),app.jobs.end(),[](auto& j){return j.kind>=6;});};app.wake.wait(lock,[&]{return app.stopping||next()!=app.jobs.end();});if(app.stopping)break;auto it=next();job=std::move(*it);app.jobs.erase(it);}if(!Active(job))continue;Result result;result.job=job;
+    while(!app.stopping){Job job;{std::unique_lock<std::mutex> lock(app.mutex);auto next=[&]{
+        auto foreground=std::find_if(app.jobs.begin(),app.jobs.end(),[](const Job& j){return j.kind>=6&&j.kind!=FolderRefreshJob;});
+        return foreground!=app.jobs.end()?foreground:std::find_if(app.jobs.begin(),app.jobs.end(),[](const Job& j){return j.kind==FolderRefreshJob;});
+    };app.wake.wait(lock,[&]{return app.stopping||next()!=app.jobs.end();});if(app.stopping)break;auto it=next();job=std::move(*it);app.jobs.erase(it);}
+        if(job.kind==FolderRefreshJob){
+            Result refresh;
+            try{if(Active(job))ScanFolderRefresh(job,refresh,factory.Get());}
+            catch(...){refresh.error=L"フォルダーの自動更新を保留しました。";}
+            refresh.job=std::move(job);
+            Deliver(std::move(refresh));
+            continue;
+        }
+        if(!Active(job))continue;Result result;result.job=job;
         try{if(job.kind==10||job.kind==11){RunBatchJob(job,result);}
         else if(job.kind==14){ReadMdbApply(job,result);}
         else if(job.kind==13){RunCategory(job,result);}
         else if(job.kind==12){result.files=job.files;SortFiles(result.files,job.sortMode,[&]{return Active(job);});}
-        else if(job.kind==6){int examined=0;for(auto& file:job.files){if(!Active(job))break;bool hit=SearchContains(fs::path(file).filename().wstring(),job.query);if(!hit&&job.metadataSearch){try{if(job.useMdb){hit=SearchContains(app.mdb.Read(file,-1,true,false,[&]{return Active(job);}).text,job.query);}else{auto revision=ThumbnailCache::Key(file);auto summary=ReadPhotoSummary(file);std::wstring metadata=summary.xmpDetail;for(size_t i=3;i<summary.values.size();++i)metadata+=L"\n"+summary.values[i];
-                    if(factory&&!Same(fs::path(file).extension().wstring(),L".webp")){ComPtr<IWICBitmapDecoder> decoder;if(SUCCEEDED(factory->CreateDecoderFromFilename(file.c_str(),nullptr,GENERIC_READ,WICDecodeMetadataCacheOnDemand,&decoder))){ComPtr<IWICBitmapFrameDecode> frame;if(SUCCEEDED(decoder->GetFrame(0,&frame))){ComPtr<IWICMetadataQueryReader> reader;if(SUCCEEDED(frame->GetMetadataQueryReader(&reader))){int count=0;bool unsupported=false,failed=false;Metadata(reader.Get(),L"",metadata,0,count,unsupported,failed);}}}}
-                    if(revision!=ThumbnailCache::Key(file))throw std::runtime_error("Search input changed");hit=SearchContains(metadata,job.query);}}catch(...){++result.failures;}}
-                if(!Active(job))break;if(job.useMdb)app.mdb.Queue(file);if(hit)result.files.push_back(file);if(++examined%25==0){Result progress;progress.job.kind=job.kind;progress.job.generation=job.generation;progress.job.selection=job.selection;progress.job.searchGeneration=job.searchGeneration;progress.progress=true;progress.text=L"検索中: "+std::to_wstring(examined)+L" / "+std::to_wstring(job.files.size());if(Active(job))QueueProgress(std::move(progress));}}
+        else if(job.kind==6){int examined=0;for(auto& file:job.files){if(!Active(job))break;bool hit=false;try{hit=MatchesSearch(job,file,factory.Get());}catch(...){++result.failures;}
+                if(!Active(job))break;if(hit)result.files.push_back(file);if(++examined%25==0){Result progress;progress.job.kind=job.kind;progress.job.generation=job.generation;progress.job.selection=job.selection;progress.job.searchGeneration=job.searchGeneration;progress.progress=true;progress.text=L"検索中: "+std::to_wstring(examined)+L" / "+std::to_wstring(job.files.size());if(Active(job))QueueProgress(std::move(progress));}}
                 SortFiles(result.files,job.sortMode,[&]{return Active(job);});
             }else if(job.kind==7)result.backups=FindBackups(job.path,job.destination);
             else if(job.kind==8){std::lock_guard<std::recursive_mutex> budgetLock(BackupStorageMutex());auto records=ReadBackupLedger(job.destination);for(auto& path:job.files){if(app.stopping)break;auto candidate=std::find_if(job.backups.begin(),job.backups.end(),[&](auto& c){return c.path==path;});bool unchanged=false;try{unchanged=candidate!=job.backups.end()&&candidate->sourceKey==ThumbnailCache::Key(path)&&(SameFolderAddress(fs::path(path).parent_path().wstring(),job.path)||fs::path(path).parent_path()==BackupStorageFolder(job.destination));}catch(...){}

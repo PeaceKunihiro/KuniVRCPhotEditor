@@ -1,4 +1,4 @@
-﻿#include "ViewerRuntime.h"
+#include "ViewerRuntime.h"
 #include "MyList.h"
 #include "ImageExport.h"
 #include "SevenZip.h"
@@ -213,8 +213,23 @@ void ShowImageContextMenu(POINT point){
     AppendMenuW(menu,MF_POPUP|((flags&MF_GRAYED)?MF_GRAYED:0),reinterpret_cast<UINT_PTR>(registration),L"マイリストに登録");
     AppendMenuW(menu,flags,51,L"新しいリスト…");AppendMenuW(menu,MF_STRING,50,L"マイリスト管理…");
     AppendMenuW(menu,MF_SEPARATOR,0,nullptr);auto singleFlags=MF_STRING|((files.size()==1&&SingleImageReady())?0:MF_GRAYED);
+    constexpr int playFolder=54,playFolderSettings=55;
+    const bool folderView=!app.mylistView&&!GuiShellManaging()&&!app.folderPending&&!app.folder.empty();
+    if(folderView){
+        auto playFlags=MF_STRING|((app.files.size()==app.directories.size()||app.searching||app.sorting)?MF_GRAYED:0);
+        AppendMenuW(menu,playFlags,playFolder,L"スライドショウ");
+        AppendMenuW(menu,MF_STRING,playFolderSettings,L"スライドショウ設定…");
+        AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
+    }
     AppendMenuW(menu,singleFlags,SetBackground,L"背景に設定");AppendMenuW(menu,singleFlags,OpenExplorer,L"エクスプローラーで開く");
-    int action=0;if(menuFixture){try{action=menuFixture(menu);}catch(...){menuFixtureError=std::current_exception();}}else if(app.settings.filename()!=L"ui-settings.json")action=TrackUiMenu(menu,TPM_RETURNCMD|TPM_RIGHTBUTTON,point.x,point.y,app.window,nullptr);DestroyMenu(menu);if(action==1||action==2)StartExport(action==1);else if(action==50||action==51||(action>=mylistFirst&&size_t(action-mylistFirst)<mylists.size())){try{if(action>=mylistFirst)mylist::RegisterSelected(app.window,mylists[size_t(action-mylistFirst)].id,files);else mylist::Show(app.window,files,{},action==51);}catch(const std::exception& e){MessageBoxW(app.window,winrt::to_hstring(e.what()).c_str(),L"マイリスト",MB_OK|MB_ICONERROR);}}else RunImageAction(action,files);
+    int action=0;if(menuFixture){try{action=menuFixture(menu);}catch(...){menuFixtureError=std::current_exception();}}else if(app.settings.filename()!=L"ui-settings.json")action=TrackUiMenu(menu,TPM_RETURNCMD|TPM_RIGHTBUTTON,point.x,point.y,app.window,nullptr);DestroyMenu(menu);if(action==1||action==2)StartExport(action==1);else if(action==50||action==51||(action>=mylistFirst&&size_t(action-mylistFirst)<mylists.size())){try{if(action>=mylistFirst)mylist::RegisterSelected(app.window,mylists[size_t(action-mylistFirst)].id,files);else mylist::Show(app.window,files,{},action==51);}catch(const std::exception& e){MessageBoxW(app.window,winrt::to_hstring(e.what()).c_str(),L"マイリスト",MB_OK|MB_ICONERROR);}}else if(action==playFolder||action==playFolderSettings){
+        try{
+            if(action==playFolderSettings)mylist::FolderSlideshowSettings(app.window);
+            else mylist::StartFolderSlideshow(app.window,files.empty()?VisibleImages():files);
+        }catch(const std::exception& e){
+            MessageBoxW(app.window,winrt::to_hstring(e.what()).c_str(),L"スライドショウ",MB_OK|MB_ICONERROR);
+        }catch(...){MessageBoxW(app.window,L"スライドショウを開始できません。",L"スライドショウ",MB_OK|MB_ICONERROR);}
+    }else RunImageAction(action,files);
 }
 void PollImageExport(){
     if(!busy)return;
