@@ -41,6 +41,7 @@ struct Config {std::wstring logFolder,photoFolder,outputFolder,selectedLog;bool 
 struct Item {std::wstring path,state,reason,output;};
 bool SeparateFolders(const std::filesystem::path& input,const std::filesystem::path& output);
 void EvaluateReferences(const std::filesystem::path& log,const std::filesystem::path& photos,const std::filesystem::path& samples,std::ostream& report);
+void RunJournalTests(const std::filesystem::path& directory,std::ostream& report);
 void RunMonitorTests(const std::filesystem::path& directory,std::ostream& report);
 void ShowMonitorDialog();std::wstring MonitorStatus();void Shutdown();void RunTests(const std::filesystem::path& directory,std::ostream& report);
 bool RecordingOcr();bool Stopping();void RequestStop();

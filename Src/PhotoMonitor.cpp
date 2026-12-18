@@ -8,6 +8,8 @@
 #include <set>
 #include <chrono>
 #include <regex>
+#include <winsqlite/winsqlite3.h>
+#include <string_view>
 namespace stage3 {
 namespace { const std::wregex photoHintPattern(LR"(^VRChat[_-]([0-9]{4}-[0-9]{2}-[0-9]{2})[_-]([0-9]{2}-[0-9]{2}-[0-9]{2})(\.[0-9]{1,7})_[0-9]+x[0-9]+\.(png|jpg|jpeg)$)",std::regex::icase); }
 std::filesystem::path LatestLog(const std::filesystem::path& folder){
@@ -20,14 +22,21 @@ std::filesystem::path LatestLog(const std::filesystem::path& folder){
 }
 namespace {
 std::mutex mutex;std::condition_variable wake;std::thread thread;bool stop=false,running=false,recordingOcr=false;std::wstring state=L"停止";std::vector<Item> items;
-bool recordingVrchatPresent=false;
+bool recordingVrchatPresent=false,journalBlocked=false;
 struct Pending {Item item;std::wstring logPath;Time detected=0,retryAt=0;std::wstring revision,session;int stable=0;bool slotKnown=false,followup=false,ocrSubmitted=false;Time photoStamp=0;std::wstring slotInstance;};
 bool Within(const std::wstring& folder,const std::wstring& path){if(folder.empty())return false;auto r=fs::path(path).lexically_normal().lexically_relative(fs::path(folder).lexically_normal());return !r.empty()&&*r.begin()!=L".."&&!r.is_absolute();}
 fs::path testDataRoot;bool monitorDialogOpen=false,manualStopped=false,autoManaged=false;DWORD autoProcess=0;ULONGLONG autoChecked=0;
-fs::path Data(const wchar_t* name){auto folder=testDataRoot.empty()?AppDirectory():testDataRoot;return wcscmp(name,L"stage3-settings.json")==0?folder/name:AppDataFile(folder,name);}
+fs::path JournalLocation(const fs::path& base);
+fs::path JournalDataDirectory(const fs::path& base);
+fs::path MonitorDataRoot(){return testDataRoot.empty()?AppDirectory():testDataRoot;}
+fs::path Data(const wchar_t* name){
+    auto folder=MonitorDataRoot();
+    if(wcscmp(name,L"stage3-settings.json")==0)return folder/name;
+    if(wcscmp(name,L"stage3-journal.json")==0)return JournalLocation(folder);
+    return AppDataFile(folder,name);
+}
 void AtomicBytes(const fs::path& path,const std::string& bytes){auto temp=path;temp+=L".tmp";{std::ofstream out(temp,std::ios::binary|std::ios::trunc);out.write(bytes.data(),bytes.size());out.flush();if(!out)throw std::runtime_error("Stage3 record write failed");}HANDLE flushed=CreateFileW(temp.c_str(),GENERIC_WRITE,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);if(flushed==INVALID_HANDLE_VALUE)winrt::throw_last_error();auto ok=FlushFileBuffers(flushed);auto code=GetLastError();CloseHandle(flushed);if(!ok)winrt::throw_hresult(HRESULT_FROM_WIN32(code));if(!MoveFileExW(temp.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH))winrt::throw_last_error();}
 void AtomicJson(const fs::path& path,const JsonObject& value){AtomicBytes(path,winrt::to_string(value.Stringify()));}
-JsonObject ReadJson(const fs::path& path){if(!fs::exists(path))return nullptr;if(fs::file_size(path)>8*1024*1024)throw std::runtime_error("Stage3 record limit");std::ifstream file(path,std::ios::binary);if(!file)throw std::runtime_error("Stage3 record unreadable");auto object=JsonObject::Parse(winrt::to_hstring(std::string((std::istreambuf_iterator<char>(file)),{})));if(object.GetNamedNumber(L"version")!=1)throw std::runtime_error("Unsupported Stage3 record version");return object;}
 Config LoadConfig(){Config c;wchar_t folder[32768]{};auto count=ExpandEnvironmentStringsW(L"%AppData%\\..\\LocalLow\\VRChat\\VRChat",folder,32768);if(count&&count<=32768)c.logFolder=fs::path(folder).lexically_normal().wstring();PWSTR pictures{};if(SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Pictures,0,nullptr,&pictures))){c.photoFolder=(fs::path(pictures)/L"VRChat").wstring();CoTaskMemFree(pictures);}auto folderPath=Data(L"stage3-settings.json").parent_path();bool legacy=false;auto bytes=ReadSettingsSection(folderPath,L"recording",L"stage3-settings.json",legacy);if(bytes.empty())return c;auto o=JsonObject::Parse(winrt::to_hstring(bytes));if(o.GetNamedNumber(L"version")!=1)throw std::runtime_error("recording settings version");auto savedLog=o.GetNamedString(L"logFolder",L"");auto savedPhotos=o.GetNamedString(L"photoFolder",L"");if(!savedLog.empty())c.logFolder=savedLog;if(!savedPhotos.empty())c.photoFolder=savedPhotos;c.outputFolder=o.GetNamedString(L"outputFolder",L"");c.selectedLog=o.GetNamedString(L"selectedLog",L"");c.autoRecord=o.GetNamedBoolean(L"autoRecord",false);c.autoStart=false; // Legacy auto-start is intentionally not migrated.
 c.mdbAutomatic=o.GetNamedBoolean(L"mdbAutomatic",true);c.saveUserIds=o.GetNamedBoolean(L"saveUserIds",false);c.saveGroupIds=o.GetNamedBoolean(L"saveGroupIds",true);c.steamFolder=o.GetNamedString(L"steamFolder",L"");auto pid=o.GetNamedNumber(L"processId",0);if(!std::isfinite(pid)||pid<0||pid>MAXDWORD||std::floor(pid)!=pid)throw std::runtime_error("Invalid process ID");c.processId=static_cast<DWORD>(pid);if(legacy)WriteSettingsSection(folderPath,L"recording",bytes,L"stage3-settings.json");return c;}
 std::string SerializeConfig(const Config& c){JsonObject o;o.Insert(L"version",JsonValue::CreateNumberValue(1));o.Insert(L"logFolder",JsonValue::CreateStringValue(c.logFolder));o.Insert(L"photoFolder",JsonValue::CreateStringValue(c.photoFolder));o.Insert(L"outputFolder",JsonValue::CreateStringValue(c.outputFolder));o.Insert(L"selectedLog",JsonValue::CreateStringValue(c.selectedLog));o.Insert(L"processId",JsonValue::CreateNumberValue(c.processId));o.Insert(L"autoRecord",JsonValue::CreateBooleanValue(c.autoRecord));o.Insert(L"steamFolder",JsonValue::CreateStringValue(c.steamFolder));o.Insert(L"mdbAutomatic",JsonValue::CreateBooleanValue(c.mdbAutomatic));o.Insert(L"saveUserIds",JsonValue::CreateBooleanValue(c.saveUserIds));o.Insert(L"saveGroupIds",JsonValue::CreateBooleanValue(c.saveGroupIds));return winrt::to_string(o.Stringify());}
@@ -35,15 +44,68 @@ void SaveConfig(const Config& c){WriteSettingsSection(Data(L"stage3-settings.jso
 std::set<std::wstring> Photos(const std::wstring& folder){std::set<std::wstring> found;for(fs::recursive_directory_iterator it(folder),end;it!=end;++it){auto attr=GetFileAttributesW(it->path().c_str());if(attr==INVALID_FILE_ATTRIBUTES)continue;if(attr&FILE_ATTRIBUTE_REPARSE_POINT){if(it->is_directory())it.disable_recursion_pending();continue;}if(!it->is_regular_file())continue;if(it->path().filename().wstring().size()>=3&&_wcsnicmp(it->path().filename().c_str(),L"AB_",3)==0)continue;auto ext=it->path().extension().wstring();if(Same(ext,L".png")||Same(ext,L".jpg")||Same(ext,L".jpeg")||Same(ext,L".webp")){found.insert(it->path().wstring());if(found.size()>20000)throw std::runtime_error("Photo monitoring limit: 20000 files");}}return found;}
 std::function<std::vector<DWORD>()> processFixture;
 std::vector<DWORD> Processes(){if(processFixture)return processFixture();std::vector<DWORD> ids;HANDLE h=CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS,0);if(h==INVALID_HANDLE_VALUE)return ids;PROCESSENTRY32W p{sizeof(p)};if(Process32FirstW(h,&p))do{if(_wcsicmp(p.szExeFile,L"VRChat.exe")==0)ids.push_back(p.th32ProcessID);}while(Process32NextW(h,&p));CloseHandle(h);return ids;}
-struct JournalState {std::string bytes;std::wstring revision;};
-void Journal(const std::map<std::wstring,Pending>& pending,JournalState* previous=nullptr,bool force=false){JsonObject root;root.Insert(L"version",JsonValue::CreateNumberValue(1));JsonArray entries;for(auto& pair:pending){auto& p=pair.second;JsonObject e;e.Insert(L"slotKnown",JsonValue::CreateBooleanValue(p.slotKnown));e.Insert(L"followup",JsonValue::CreateBooleanValue(p.followup));e.Insert(L"photoStamp",JsonValue::CreateStringValue(std::to_wstring(p.photoStamp)));e.Insert(L"slotInstance",JsonValue::CreateStringValue(p.slotInstance));e.Insert(L"path",JsonValue::CreateStringValue(p.item.path));e.Insert(L"state",JsonValue::CreateStringValue(p.item.state));e.Insert(L"reason",JsonValue::CreateStringValue(p.item.reason));e.Insert(L"output",JsonValue::CreateStringValue(p.item.output));e.Insert(L"session",JsonValue::CreateStringValue(p.session));e.Insert(L"logPath",JsonValue::CreateStringValue(p.logPath));e.Insert(L"retryAt",JsonValue::CreateStringValue(std::to_wstring(p.retryAt)));e.Insert(L"detected",JsonValue::CreateStringValue(std::to_wstring(p.detected)));e.Insert(L"revision",JsonValue::CreateStringValue(p.revision));entries.Append(e);}root.Insert(L"items",entries);auto path=Data(L"stage3-journal.json");auto bytes=winrt::to_string(root.Stringify());
-    if(previous&&!force&&previous->bytes==bytes){try{if(previous->revision==ThumbnailCache::Key(path.wstring()))return;}catch(...){}}
-    AtomicBytes(path,bytes);if(previous){previous->bytes=std::move(bytes);previous->revision=ThumbnailCache::Key(path.wstring());}}
-std::map<std::wstring,Pending> Restore(){std::map<std::wstring,Pending> restored;auto root=ReadJson(Data(L"stage3-journal.json"));if(!root)return restored;auto array=root.GetNamedArray(L"items");if(array.Size()>20000)throw std::runtime_error("Journal item limit");for(auto v:array){auto o=v.GetObject();Pending p;p.slotKnown=o.GetNamedBoolean(L"slotKnown",false);p.followup=o.GetNamedBoolean(L"followup",false);p.photoStamp=std::stoll(o.GetNamedString(L"photoStamp",L"0").c_str());p.slotInstance=o.GetNamedString(L"slotInstance",L"");p.item.path=o.GetNamedString(L"path");p.item.state=o.GetNamedString(L"state");p.item.reason=o.GetNamedString(L"reason");p.item.output=o.GetNamedString(L"output");p.session=o.GetNamedString(L"session");p.logPath=o.GetNamedString(L"logPath",L"");p.detected=std::stoll(o.GetNamedString(L"detected").c_str());p.retryAt=std::stoll(o.GetNamedString(L"retryAt",o.GetNamedString(L"detected")).c_str());p.revision=o.GetNamedString(L"revision");restored.emplace(p.item.path,std::move(p));}return restored;}
+std::string EncodeJournalRow(const Pending& p){
+    JsonObject e;
+    e.Insert(L"slotKnown",JsonValue::CreateBooleanValue(p.slotKnown));
+    e.Insert(L"followup",JsonValue::CreateBooleanValue(p.followup));
+    e.Insert(L"photoStamp",JsonValue::CreateStringValue(std::to_wstring(p.photoStamp)));
+    e.Insert(L"slotInstance",JsonValue::CreateStringValue(p.slotInstance));
+    e.Insert(L"path",JsonValue::CreateStringValue(p.item.path));
+    e.Insert(L"state",JsonValue::CreateStringValue(p.item.state));
+    e.Insert(L"reason",JsonValue::CreateStringValue(p.item.reason));
+    e.Insert(L"output",JsonValue::CreateStringValue(p.item.output));
+    e.Insert(L"session",JsonValue::CreateStringValue(p.session));
+    e.Insert(L"logPath",JsonValue::CreateStringValue(p.logPath));
+    e.Insert(L"retryAt",JsonValue::CreateStringValue(std::to_wstring(p.retryAt)));
+    e.Insert(L"detected",JsonValue::CreateStringValue(std::to_wstring(p.detected)));
+    e.Insert(L"revision",JsonValue::CreateStringValue(p.revision));
+    return winrt::to_string(e.Stringify());
+}
+Pending DecodeJournalRow(const std::string& bytes){
+    auto o=JsonObject::Parse(winrt::to_hstring(bytes));
+    auto time=[](winrt::hstring text){
+        std::wstring value(text);
+        size_t length=0;auto parsed=std::stoll(value,&length);
+        if(length!=value.size())throw std::runtime_error("Invalid journal timestamp");
+        return parsed;
+    };
+    Pending p;
+    p.slotKnown=o.GetNamedBoolean(L"slotKnown",false);
+    p.followup=o.GetNamedBoolean(L"followup",false);
+    p.photoStamp=time(o.GetNamedString(L"photoStamp",L"0"));
+    p.slotInstance=o.GetNamedString(L"slotInstance",L"");
+    p.item.path=o.GetNamedString(L"path");
+    p.item.state=o.GetNamedString(L"state");
+    if(p.item.state!=L"待機"&&p.item.state!=L"保留"&&p.item.state!=L"失敗"&&p.item.state!=L"完了"&&p.item.state!=L"対象外")
+        throw std::runtime_error("Unknown journal item state");
+    p.item.reason=o.GetNamedString(L"reason");
+    p.item.output=o.GetNamedString(L"output");
+    p.session=o.GetNamedString(L"session");
+    p.logPath=o.GetNamedString(L"logPath",L"");
+    p.detected=time(o.GetNamedString(L"detected"));
+    p.retryAt=time(o.GetNamedString(L"retryAt",o.GetNamedString(L"detected")));
+    p.revision=o.GetNamedString(L"revision");
+    return p;
+}
+#include "PhotoJournal.inl"
 void Publish(const std::wstring& text,const std::map<std::wstring,Pending>& pending){std::vector<Item> next;next.reserve(pending.size());for(auto& pair:pending)next.push_back(pair.second.item);std::lock_guard<std::mutex> lock(mutex);state=text;items=std::move(next);if(app.window)PostMessageW(app.window,WM_APP+3,0,0);}
 void Monitor(Config config,bool synthetic=false){
-    auto initialized=RoInitialize(RO_INIT_MULTITHREADED);std::map<std::wstring,Pending> pending;JournalState journal;auto persist=[&](bool force=false){Journal(pending,&journal,force);};
-    try{winrt::check_hresult(initialized);if(!synthetic&&config.ocrEnabled)person_ocr::LoadSettings(Data(L"ocr-settings.json").parent_path());pending=Restore();person_ocr::BurstGate burstGate;std::vector<const Pending*> prior;for(auto& pair:pending)if(pair.second.slotKnown)prior.push_back(&pair.second);std::sort(prior.begin(),prior.end(),[](auto a,auto b){return a->photoStamp<b->photoStamp;});for(auto p:prior)burstGate.Followup(p->session+L"|"+p->slotInstance,p->photoStamp,person_ocr::GetSettings().seconds);
+    auto initialized=RoInitialize(RO_INIT_MULTITHREADED);std::map<std::wstring,Pending> pending;JournalState journal;auto persist=[&](bool force=false){
+        try{Journal(pending,&journal,force);}
+        catch(const JournalFailure&){throw;}
+        catch(const std::exception& error){throw JournalFailure(std::string("Cannot save journal: ")+error.what());}
+        catch(const winrt::hresult_error& error){throw JournalFailure("Cannot save journal: "+winrt::to_string(error.message()));}
+    };
+    try{
+        winrt::check_hresult(initialized);
+        auto lockPath=JournalDataDirectory(MonitorDataRoot())/L"stage3-journal.lock";
+        CheckJournalPath(lockPath);
+        JournalHandle journalLock;
+        journalLock.value=CreateFileW(lockPath.c_str(),GENERIC_READ|GENERIC_WRITE,0,nullptr,OPEN_ALWAYS,0,nullptr);
+        if(journalLock.value==INVALID_HANDLE_VALUE)throw JournalFailure("Journal is in use or its lock cannot be opened");
+        JournalArchive archive(Data(L"stage3-journal.json"));
+        if(fs::exists(archive.path))archive.Open();
+        if(!synthetic&&config.ocrEnabled)person_ocr::LoadSettings(Data(L"ocr-settings.json").parent_path());pending=Restore();person_ocr::BurstGate burstGate;std::vector<const Pending*> prior;for(auto& pair:pending)if(pair.second.slotKnown)prior.push_back(&pair.second);std::sort(prior.begin(),prior.end(),[](auto a,auto b){return a->photoStamp<b->photoStamp;});for(auto p:prior)burstGate.Followup(p->session+L"|"+p->slotInstance,p->photoStamp,person_ocr::GetSettings().seconds);
         if(config.ocrEnabled&&(!synthetic||!config.steamFolder.empty())){person_ocr::Start(synthetic?nullptr:app.window);}bool samePhotoFolder=!config.steamFolder.empty()&&Same(NormalizeFolderAddress(config.photoFolder),NormalizeFolderAddress(config.steamFolder));auto ScanPhotos=[&]{auto found=Photos(config.photoFolder);if(!config.steamFolder.empty()&&!samePhotoFolder){auto extra=Photos(config.steamFolder);found.insert(extra.begin(),extra.end());}return found;};auto baseline=ScanPhotos();std::map<std::wstring,LogMonitor> logs;std::wstring selected;DWORD process=0;bool clockInvalid=false;Time previousWall=Now();ULONGLONG previousMono=GetTickCount64();
         for(;;){ {std::lock_guard<std::mutex> lock(mutex);if(stop)break;}
             Time now=Now();auto monotonic=GetTickCount64();if(std::abs((now-previousWall)-static_cast<Time>(monotonic-previousMono))>2000){clockInvalid=true;for(auto& entry:logs)entry.second.timeline.Invalidate();for(auto& pair:pending)if(pair.second.item.state==L"待機"){pair.second.item.state=L"保留";pair.second.item.reason=L"システム時刻変更：時刻対応を無効化";}persist();}previousWall=now;previousMono=monotonic;
@@ -66,7 +128,7 @@ void Monitor(Config config,bool synthetic=false){
             }catch(const std::exception& e){message=L"ログ未取得・無効："+std::wstring(winrt::to_hstring(e.what()).c_str());observing=false;}catch(...){message=L"ログ未取得・無効";observing=false;}
             if(clockInvalid){observing=false;message=L"時刻対応無効：監視を停止・再開始して再同期してください";}
             if(config.ocrEnabled&&(!synthetic||!config.steamFolder.empty())){auto snapshot=observing&&!selected.empty()?logs[selected].timeline.At(now):Snapshot{};person_ocr::Context(synthetic?GetCurrentProcessId():process,observing&&!selected.empty()?logs[selected].Session():L"",snapshot.instance,snapshot.members);}
-            if(observing){auto current=ScanPhotos();for(auto& path:current)if(baseline.insert(path).second){Pending p;p.item.path=path;p.item.state=L"待機";p.item.reason=L"書込み安定・遅延ログ待ち";p.detected=now;p.retryAt=now;p.logPath=selected;p.session=logs[selected].Session();pending.emplace(path,std::move(p));}persist();}
+            if(observing){auto current=ScanPhotos();for(auto& path:current)if(baseline.insert(path).second&&!pending.count(path)&&!archive.Contains(path)){Pending p;p.item.path=path;p.item.state=L"待機";p.item.reason=L"書込み安定・遅延ログ待ち";p.detected=now;p.retryAt=now;p.logPath=selected;p.session=logs[selected].Session();pending.emplace(path,std::move(p));}persist();}
             bool changed=false;
             // Reserve first/follow-up slots before waiting for file stability or OCR.
             std::vector<Pending*> unclassified;for(auto& pair:pending){auto& p=pair.second;if(p.item.state!=L"待機"||p.slotKnown||p.logPath.empty())continue;auto& source=logs[p.logPath];auto times=source.timeline.PhotoTimes(p.item.path);if(times.size()!=1){if(!config.steamFolder.empty()&&Within(config.steamFolder,fs::path(p.item.path).parent_path().wstring())){if(now-p.detected<config.graceSeconds*1000LL)continue;try{if(!InspectEditable(p.item.path).values[0].empty())continue;}catch(...){continue;}auto d=CorrelateSteam(p.item.path,p.detected,source);if(d.ready)times.push_back(d.record.reference);}if(times.size()!=1)continue;}p.photoStamp=times[0];std::wsmatch stamp;auto filename=fs::path(p.item.path).filename().wstring();if(std::regex_match(filename,stamp,photoHintPattern)){auto hint=ParseTime(stamp[1].str()+L" "+stamp[2].str()+stamp[3].str());if(hint&&std::abs(hint-times[0])<=5000)p.photoStamp=hint;}p.slotInstance=source.timeline.At(p.photoStamp).instance;if(!p.slotInstance.empty())unclassified.push_back(&p);}
@@ -77,7 +139,11 @@ void Monitor(Config config,bool synthetic=false){
                 try{auto relative=fs::path(p.item.path).lexically_relative(fs::path(config.photoFolder));bool steamInput=!config.steamFolder.empty()&&Within(config.steamFolder,fs::path(p.item.path).parent_path().wstring());if((relative.empty()||*relative.begin()==L"..")&&!steamInput){p.item.state=L"保留";p.item.reason=L"監視入力外の復旧項目";changed=true;continue;}
                     if(p.logPath.empty()||!SameFolderAddress(fs::path(p.logPath).parent_path().wstring(),config.logFolder)){p.item.state=L"保留";p.item.reason=L"元ログ不明／設定外の復旧項目";changed=true;continue;}
                     auto& log=logs[p.logPath];if(p.session!=log.Session()){p.item.state=L"保留";p.item.reason=L"セッション変更：一覧を転用しません";changed=true;continue;}
-                    auto key=ThumbnailCache::Key(p.item.path);if(key!=p.revision){if(p.stable>=2){p.item.state=L"保留";p.item.reason=L"安定確認後に外部変更を検出";changed=true;continue;}p.revision=key;p.stable=0;}else ++p.stable;
+                    auto key=ThumbnailCache::Key(p.item.path);
+                    if(!p.item.output.empty()&&key!=p.revision){
+                        p.item.state=L"保留";p.item.reason=L"保存開始後の画像が変化：記録結果を確認してください";changed=true;continue;
+                    }
+                    if(key!=p.revision){if(p.stable>=2){p.item.state=L"保留";p.item.reason=L"安定確認後に外部変更を検出";changed=true;continue;}p.revision=key;p.stable=0;}else ++p.stable;
                     if(now-p.retryAt>config.retrySeconds*1000LL){person_ocr::Forget(p.item.path);p.item.state=L"保留";p.item.reason=L"書込み・ログ・時刻照合の期限超過："+p.item.reason;changed=true;continue;}
                     if(p.stable<2||now-p.detected<config.graceSeconds*1000LL)continue;
                     auto extension=fs::path(p.item.path).extension().wstring();if(Same(extension,L".webp")){p.item.state=L"対象外";p.item.reason=L"Stage3A自動保存はPNG/JPEGのみ";changed=true;continue;}
@@ -95,7 +161,7 @@ void Monitor(Config config,bool synthetic=false){
                     auto edit=BuildAutomaticEdit(editable,decision.record,config);
                     auto warning=SaveMetadataOverwrite(p.item.path,editable.fingerprint,edit,true,config.backupLimit,Data(L"backups.json"));
                     person_ocr::Forget(p.item.path);p.item.state=L"完了";p.item.reason=std::wstring(L"AB_バックアップを作成し、撮影画像へ参加者情報を保存（被写体確定ではありません）")+(decision.record.timeSource==L"screenshot-filename"?L"／日時はファイル名から推測":L"")+warning;changed=true;
-                }catch(const std::exception& e){p.item.reason=winrt::to_hstring(e.what()).c_str();if(now-p.retryAt>config.retrySeconds*1000LL){p.item.state=L"失敗";changed=true;}}
+                }catch(const JournalFailure&){throw;}catch(const std::exception& e){p.item.reason=winrt::to_hstring(e.what()).c_str();if(now-p.retryAt>config.retrySeconds*1000LL){p.item.state=L"失敗";changed=true;}}
                 catch(const winrt::hresult_error& e){p.item.reason=ErrorText(e.code());if(now-p.retryAt>config.retrySeconds*1000LL){p.item.state=L"失敗";changed=true;}}
             }
             for(auto it=logs.begin();it!=logs.end();){bool needed=it->first==selected||std::any_of(pending.begin(),pending.end(),[&](const auto& pair){return pair.second.item.state==L"待機"&&pair.second.logPath==it->first;});if(!needed)it=logs.erase(it);else ++it;}
@@ -103,11 +169,15 @@ void Monitor(Config config,bool synthetic=false){
             std::unique_lock<std::mutex> lock(mutex);wake.wait_for(lock,std::chrono::seconds(1),[]{return stop;});if(stop)break;
         }
     for(auto& pair:pending)if(pair.second.item.state==L"待機"){pair.second.item.state=L"保留";pair.second.item.reason=L"記録停止：未開始項目を保全";}persist(true);
+    }catch(const JournalFailure& error){
+        {std::lock_guard<std::mutex> lock(mutex);journalBlocked=true;}
+        Publish(L"監視失敗：ジャーナルを確認し、記録開始で再試行してください。"+
+            std::wstring(winrt::to_hstring(error.what()).c_str()),pending);
     }catch(const std::exception& e){Publish(L"監視失敗："+std::wstring(winrt::to_hstring(e.what()).c_str()),pending);}catch(...){Publish(L"監視失敗：設定・記録・アクセス権を確認してください",pending);}
     if(config.ocrEnabled&&(!synthetic||!config.steamFolder.empty()))person_ocr::Stop();
     {std::lock_guard<std::mutex> lock(mutex);running=false;recordingOcr=false;if(state.find(L"失敗")==state.npos)state=L"停止";}if(app.window)PostMessageW(app.window,WM_APP+3,0,0);if(SUCCEEDED(initialized))RoUninitialize();
 }
-void Start(const Config& c){Shutdown();if(c.logFolder.empty()||!fs::is_directory(c.photoFolder))throw std::runtime_error("Select log path and an existing photo folder");SaveConfig(c);{std::lock_guard<std::mutex> lock(mutex);stop=false;running=true;recordingVrchatPresent=false;state=L"記録開始：基準一覧とログを読込み中";}auto activeConfig=c;activeConfig.ocrEnabled=app.residentOcr;{std::lock_guard<std::mutex> lock(mutex);recordingOcr=activeConfig.ocrEnabled;}activeConfig.autoRecord=true;activeConfig.backupLimit=app.backupLimit;try{thread=std::thread(Monitor,activeConfig,false);}catch(...){std::lock_guard<std::mutex> lock(mutex);running=false;recordingOcr=false;throw;}}
+void Start(const Config& c){Shutdown();if(c.logFolder.empty()||!fs::is_directory(c.photoFolder))throw std::runtime_error("Select log path and an existing photo folder");SaveConfig(c);{std::lock_guard<std::mutex> lock(mutex);stop=false;running=true;journalBlocked=false;recordingVrchatPresent=false;state=L"記録開始：基準一覧とログを読込み中";}auto activeConfig=c;activeConfig.ocrEnabled=app.residentOcr;{std::lock_guard<std::mutex> lock(mutex);recordingOcr=activeConfig.ocrEnabled;}activeConfig.autoRecord=true;activeConfig.backupLimit=app.backupLimit;try{thread=std::thread(Monitor,activeConfig,false);}catch(...){std::lock_guard<std::mutex> lock(mutex);running=false;recordingOcr=false;throw;}}
 struct DialogState {bool fixture=false,fixtureOk=false;std::function<void(HWND)> capture;Config config;HWND automatic{},steam{},users{},groups{},highDisplay{},mdbAutomatic{};HWND edits[5]{},record{},status{},list{},toggle{};};
 std::wstring Choose(HWND owner,bool file){ComPtr<IFileOpenDialog> dialog;winrt::check_hresult(CoCreateInstance(CLSID_FileOpenDialog,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&dialog)));DWORD options{};dialog->GetOptions(&options);dialog->SetOptions(options|FOS_FORCEFILESYSTEM|FOS_PATHMUSTEXIST|(file?FOS_FILEMUSTEXIST:FOS_PICKFOLDERS));if(FAILED(dialog->Show(owner)))return {};ComPtr<IShellItem> item;dialog->GetResult(&item);PWSTR p{};winrt::check_hresult(item->GetDisplayName(SIGDN_FILESYSPATH,&p));std::wstring path(p);CoTaskMemFree(p);return path;}
 INT_PTR CALLBACK Dialog(HWND h,UINT message,WPARAM wp,LPARAM lp){auto d=reinterpret_cast<DialogState*>(GetWindowLongPtrW(h,DWLP_USER));
@@ -159,6 +229,7 @@ void ResidentTick(){
             if(!autoManaged&&!Stopping()&&processes.size()==1){auto config=LoadConfig();if(!config.processId||config.processId==processes[0]){autoProcess=processes[0];autoCreated=Creation(autoProcess);autoManaged=autoCreated!=0;}}
             return;
         }
+        {std::lock_guard<std::mutex> lock(mutex);if(journalBlocked)return;}
         if(manualStopped||processes.size()!=1)return;
         {std::lock_guard<std::mutex> lock(mutex);state=L"自動開始待機：VRChatと対応ログを確認中";}
         auto config=LoadConfig();if(!fs::is_directory(config.photoFolder))return;DWORD process=processes[0];if(config.processId&&config.processId!=process)return;
@@ -181,6 +252,7 @@ void RequestStop(){{std::lock_guard<std::mutex> lock(mutex);stop=true;if(running
 void ToggleRecording(){try{if(Recording()){if(Stopping())return;manualStopped=true;auto processes=Processes();if(processes.size()==1){suppressedProcess=processes[0];suppressedCreated=Creation(suppressedProcess);}autoManaged=false;RequestStop();return;}manualStopped=false;suppressedProcess=0;suppressedCreated=0;autoManaged=false;auto config=LoadConfig();Start(config);}catch(const std::exception& e){MessageBoxW(app.window,winrt::to_hstring(e.what()).c_str(),L"記録設定を確認してください",MB_OK|MB_ICONERROR);}catch(...){MessageBoxW(app.window,L"記録設定を確認してください。設定と記録は保全しています。",L"人物記録",MB_OK|MB_ICONERROR);}}
 std::wstring MonitorStatus(){std::lock_guard<std::mutex> lock(mutex);return running||state.find(L"失敗")!=std::wstring::npos||state.find(L"自動開始")!=std::wstring::npos?state:L"";}
 void Shutdown(){ {std::lock_guard<std::mutex> lock(mutex);stop=true;}wake.notify_all();if(app.window&&GetWindowThreadProcessId(app.window,nullptr)==GetCurrentThreadId()){while(Recording()){MsgWaitForMultipleObjectsEx(0,nullptr,20,QS_ALLINPUT,MWMO_INPUTAVAILABLE);MSG m{};while(PeekMessageW(&m,nullptr,0,0,PM_REMOVE))if(m.message!=WM_QUIT){TranslateMessage(&m);DispatchMessageW(&m);}}}if(thread.joinable())thread.join();std::lock_guard<std::mutex> lock(mutex);running=false;if(state.find(L"失敗")==std::wstring::npos)state=L"停止";}
+#include "PhotoJournalTests.inl"
 void RunMonitorTests(const fs::path& directory,std::ostream& report){
     auto require=[&](bool ok,const char* label){if(!ok)throw std::runtime_error(label);report<<"PASS: "<<label<<'\n';};
     Shutdown();auto folder=directory/L"monitor";auto input=folder/L"input",output=folder/L"output";fs::create_directories(input);fs::create_directories(output);testDataRoot=folder;
@@ -208,7 +280,7 @@ void RunMonitorTests(const fs::path& directory,std::ostream& report){
     auto ignored=input/L"existing.png";fs::copy_file(directory.parent_path()/L"xmp-日本語.png",ignored,fs::copy_options::overwrite_existing);
     auto switchedPhoto=input/L"sub"/L"new-session.png",burstPhoto=input/L"sub"/L"burst-session.png";fs::remove(switchedPhoto);fs::remove(burstPhoto);
     auto fresh=input/L"sub"/L"fresh.png",destination=fresh;fs::create_directories(fresh.parent_path());fs::remove(fresh);fs::remove(folder/L"stage3-journal.json");
-    {std::lock_guard<std::mutex> lock(mutex);stop=false;running=true;recordingVrchatPresent=false;state=L"初期化";}thread=std::thread(Monitor,config,true);
+    {std::lock_guard<std::mutex> lock(mutex);stop=false;running=true;journalBlocked=false;recordingVrchatPresent=false;state=L"初期化";}thread=std::thread(Monitor,config,true);
     auto wait=[&](auto complete){auto deadline=GetTickCount64()+20000;while(!complete()){if(GetTickCount64()>deadline)throw std::runtime_error("Stage3 monitor timeout");std::this_thread::sleep_for(std::chrono::milliseconds(20));}};
     wait([]{std::lock_guard<std::mutex> lock(mutex);return state.find(L"ログ・写真監視中")!=std::wstring::npos;});
     auto lineTime=[](Time t){ULARGE_INTEGER u{};u.QuadPart=t*10000;FILETIME f{u.LowPart,u.HighPart};SYSTEMTIME utc{},s{};FileTimeToSystemTime(&f,&utc);SystemTimeToTzSpecificLocalTime(nullptr,&utc,&s);wchar_t text[32]{};swprintf_s(text,L"%04u.%02u.%02u %02u:%02u:%02u",s.wYear,s.wMonth,s.wDay,s.wHour,s.wMinute,s.wSecond);return std::wstring(text);};
@@ -234,7 +306,7 @@ void RunMonitorTests(const fs::path& directory,std::ostream& report){
     require(ReadPhotoSummary(destination.wstring()).xmpDetail.find(L"InstanceMembers")!=std::wstring::npos,"Stage3 monitor output contains structured participant record");
     {
         auto f12Folder=folder/L"f12";fs::create_directories(f12Folder);auto f12Log=folder/L"steam-output-log.txt";auto time=Now()/1000*1000;{std::ofstream file(f12Log);file<<winrt::to_string(lineTime(time-10000)+L" Log - [Behaviour] Joining or Creating Room: F12 test world\n"+lineTime(time-10000)+L" Log - [Behaviour] Joining wrld_aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa:3~group(grp_aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa)~groupAccessType(public)\n"+lineTime(time-9000)+L" Log - [Behaviour] OnPlayerJoined F12Member (usr_33333333-3333-3333-3333-333333333333)\n");}
-        config.ocrEnabled=false;config.photoFolder=config.steamFolder=f12Folder.wstring();config.selectedLog=f12Log.wstring();fs::remove(Data(L"stage3-journal.json"));{std::lock_guard<std::mutex> lock(mutex);stop=false;running=true;recordingVrchatPresent=false;state=L"初期化";}thread=std::thread(Monitor,config,true);wait([]{std::lock_guard<std::mutex> lock(mutex);return state.find(L"ログ・写真監視中")!=state.npos;});
+        config.ocrEnabled=false;config.photoFolder=config.steamFolder=f12Folder.wstring();config.selectedLog=f12Log.wstring();fs::remove(Data(L"stage3-journal.json"));{std::lock_guard<std::mutex> lock(mutex);stop=false;running=true;journalBlocked=false;recordingVrchatPresent=false;state=L"初期化";}thread=std::thread(Monitor,config,true);wait([]{std::lock_guard<std::mutex> lock(mutex);return state.find(L"ログ・写真監視中")!=state.npos;});
         time=Now()/1000*1000;auto stampText=lineTime(time);std::replace(stampText.begin(),stampText.end(),L'.',L'-');std::replace(stampText.begin(),stampText.end(),L' ',L'_');std::replace(stampText.begin(),stampText.end(),L':',L'-');auto photo=f12Folder/(L"VRChat_"+stampText+L".000_640x240.png");fs::copy_file(directory.parent_path()/L"writer-alpha.png",photo,fs::copy_options::overwrite_existing);ULARGE_INTEGER stamp{};stamp.QuadPart=time*10000;FILETIME fileTime{stamp.LowPart,stamp.HighPart};auto h=CreateFileW(photo.c_str(),FILE_WRITE_ATTRIBUTES,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,0,nullptr);require(h!=INVALID_HANDLE_VALUE&&SetFileTime(h,nullptr,nullptr,&fileTime),"F12 monitor fixture timestamp");CloseHandle(h);auto original=MetadataFingerprint(photo.wstring());
         wait([&]{std::lock_guard<std::mutex> lock(mutex);return std::any_of(items.begin(),items.end(),[&](auto&i){return i.path==photo.wstring()&&i.state==L"完了";});});ToggleRecording();wait([]{return !Recording();});require(manualStopped&&!autoManaged&&!Recording(),"v0.4.5 manual stop suppresses automatic restart");manualStopped=false;auto summary=ReadPhotoSummary(photo.wstring());require(summary.xmpDetail.find(L"OCR無効")!=summary.xmpDetail.npos&&summary.values[10]==L"未観測","v0.4.13 OCR OFF saves F12 log information without recognition wait");require(summary.values[9]==L"F12Member"&&summary.xmpDetail.find(L"screenshot-filename")!=summary.xmpDetail.npos,"v0.4.5 F12 same-folder no-camera-log monitor saves inferred participants");require(summary.values[5]==L"F12 test world"&&summary.values[6]==L"wrld_aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"&&GroupIds(summary.values[8]).size()==1&&summary.xmpDetail.find(L"UserId")==summary.xmpDetail.npos,"v0.4.8 monitor fills world/group and omits IDs by default");auto ledger=ReadBackupLedger(Data(L"backups.json"));require(std::any_of(ledger.begin(),ledger.end(),[&](auto& b){return b.source==fs::absolute(photo).wstring()&&b.sourceFingerprint==original&&MetadataFingerprint(b.path)==b.fingerprint&&InspectEditable(b.path).values[5].find(L"【AutoBackup】")!=std::wstring::npos;}),"v0.4.5 F12 monitor mandatory backup matches original");
     }

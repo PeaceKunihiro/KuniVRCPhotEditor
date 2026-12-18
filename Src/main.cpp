@@ -20,6 +20,20 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command, int show) {
     if(!LoadLibraryW(L"Msftedit.dll"))return 1;
     int decoderResult=0;if(mylist::DispatchDecoder(command,decoderResult)){winrt::uninit_apartment();return decoderResult;}
     int updateResult=0;if(DispatchSelfUpdate(command,updateResult)){winrt::uninit_apartment();return updateResult;}
+    if(std::wstring(command)==L"--stage3-journal-test"){
+        wchar_t executable[32768]{};
+        if(!GetModuleFileNameW(nullptr,executable,ARRAYSIZE(executable)))return 1;
+        auto root=fs::path(executable).parent_path()/L"self-test-data"/
+            (L"stage3-journal-"+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(GetTickCount64()));
+        fs::create_directories(root);
+        std::ofstream report(root/L"stage3-journal-result.txt");
+        int code=0;
+        try{stage3::RunJournalTests(root,report);report<<"ALL PASSED"<<std::endl;}
+        catch(const std::exception& error){report<<"FAIL: "<<error.what()<<std::endl;code=1;}
+        catch(const winrt::hresult_error& error){report<<"FAIL: "<<winrt::to_string(error.message())<<std::endl;code=1;}
+        winrt::uninit_apartment();
+        return code;
+    }
     if(std::wstring(command)==L"--image-viewer-launch-test"){wchar_t exe[32768]{};if(!GetModuleFileNameW(nullptr,exe,ARRAYSIZE(exe)))return 1;auto root=fs::path(exe).parent_path()/L"self-test-data";fs::create_directories(root);std::ofstream report(root/L"image-viewer-launch-result.txt");int code=0;try{RunImageViewerLaunchTests(root,report);report<<"ALL PASSED"<<std::endl;}catch(const std::exception& e){report<<"FAIL: "<<e.what()<<std::endl;code=1;}catch(...){report<<"FAIL: unexpected exception"<<std::endl;code=1;}winrt::uninit_apartment();return code;}
     if(std::wstring(command)==L"--cache-capacity-test"){wchar_t exe[32768]{};if(!GetModuleFileNameW(nullptr,exe,ARRAYSIZE(exe)))return 1;auto root=fs::path(exe).parent_path()/L"self-test-data";fs::create_directories(root);std::ofstream report(root/L"cache-capacity-result.txt");int code=0;try{RunCacheCapacityTests(root,report);report<<"ALL PASSED"<<std::endl;}catch(const std::exception& e){report<<"FAIL: "<<e.what()<<std::endl;code=1;}catch(...){report<<"FAIL: unexpected exception"<<std::endl;code=1;}winrt::uninit_apartment();return code;}
     if(std::wstring(command)==L"--image-decode-test"){wchar_t exe[32768]{};if(!GetModuleFileNameW(nullptr,exe,ARRAYSIZE(exe)))return 1;auto root=fs::path(exe).parent_path()/L"self-test-data";fs::create_directories(root);std::ofstream report(root/L"image-decode-result.txt");int code=0;try{RunImageDecodeTests(root,report);report<<"ALL PASSED"<<std::endl;}catch(const std::exception& e){report<<"FAIL: "<<e.what()<<std::endl;code=1;}catch(...){report<<"FAIL: unexpected exception"<<std::endl;code=1;}winrt::uninit_apartment();return code;}

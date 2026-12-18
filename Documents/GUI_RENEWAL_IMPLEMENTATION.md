@@ -66,12 +66,12 @@ v0.18.1では、シンプルの余白、観測ログ文書、画像情報／観�
 
 ### 保存画面
 
-埋込み画像1枚を確認用に使用した画面。通常の写真は変更していない。
+以下は埋込み画像1枚を使用したv0.18.0の参考画面です。v0.25.0の実画面は未取得のため、差し替えは保留しています。
 
-- [ファイル・ライト](../Images/gui-v0.18.0-file-light.png)
-- [マイリスト編集・ライト](../Images/gui-v0.18.0-mylist-light.png)
-- [設定・ナイト](../Images/gui-v0.18.0-settings-night.png)
-- [下部配置・960×540](../Images/gui-v0.18.0-bottom-minimum.png)
+- [v0.18.0 ファイル・ライト](../Images/gui-v0.18.0-file-light.png)
+- [v0.18.0 マイリスト編集・ライト](../Images/gui-v0.18.0-mylist-light.png)
+- [v0.18.0 設定・ナイト](../Images/gui-v0.18.0-settings-night.png)
+- [v0.18.0 下部配置・960×540](../Images/gui-v0.18.0-bottom-minimum.png)
 
 
 v0.20.1確認：Debug／Release x64ビルド成功。Releaseの隔離したself-test-dataで右／左／下の境界中央・収納時の端配置・復帰を実操作確認した。境界の幅／高さ変更、F8復帰とウィンドウ最大化にも追従した。初回の確認用JSONのversion欠落を修正して確認を継続。本番設定・元画像・Stableは変更していない。詳細計測・全回帰・自動試験追加は行っていない。

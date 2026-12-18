@@ -6,11 +6,7 @@
 
 現行v0.25.0：[GUI刷新の操作・移設対応表・確認範囲](GUI_RENEWAL_IMPLEMENTATION.md)。変更対象の簡易確認は`--shell-ui-test`。詳細計測や全回帰は含みません。
 
-v0.25.0の変更範囲は `--viewer-polish-test` で確認できます。色設定の保存、狭幅時のシンプル表示、通常閲覧のスライドショウ、カテゴリ切替、MDBの自動登録率を確認します。
-
-フォルダー自動更新は `--folder-refresh-test` で、通常間隔の確定・保存、追加表示、検索・MDB分類、移動時の結果破棄を確認できます。試験用設定・画像・ログはEXE配下の `self-test-data/folder-refresh-*` に隔離します。[設計と運用条件](FOLDER_AUTO_REFRESH_PLAN.md)
-
-別途ユーザー指示による[最新版の動作・メモリ計測と過去比較（2026-12-12）](APP_RUNTIME_COMPARISON_2026-12-12.md)を実施。Release v0.23.1で実写真823枚と既存専用ベンチを確認した。823件のマイリスト登録時刻幅4.374→6.409秒、高／最高の直接デコード約16ms増などを追跡候補として記録。全体の一覧処理時間は標準・最高で短縮、高で同等。実操作の観察上限と内部計時、保持状態によるRAM差を区別し、全機能・長期負荷の保証にはしない。
+別途ユーザー指示による[v0.23.1の実測と過去比較（2026-12-12）](APP_RUNTIME_COMPARISON_2026-12-12.md)を実施。Release v0.23.1で実写真823枚と既存専用ベンチを確認した。823件のマイリスト登録時刻幅4.374→6.409秒、高／最高の直接デコード約16ms増などを追跡候補として記録。全体の一覧処理時間は標準・最高で短縮、高で同等。実操作の観察上限と内部計時、保持状態によるRAM差を区別し、全機能・長期負荷の保証にはしない。
 
 サムネイル空白修正の対象確認は`--thumbnail-recovery-test`。本番設定のLoadSettingsを通さず、EXE/self-test-data/thumbnail-recovery-*に隔離する。720枚のPNG／JPEG／WebP＋不正PNGでA／B各3往復、旧結果と新要求の競合、登録3段階の失敗・再試行・打切りを確認する。Debugで103項目ALL PASSED、ネイティブの選択状態を含む復帰と保存画面を確認。[実装・確認条件](THUMBNAIL_RECOVERY_IMPLEMENTATION.md)。全回帰・詳細性能計測ではない。
 
@@ -26,7 +22,18 @@ GUI整理前の資料：[v0.17.0の画面・ダイアログ機能一覧と呼出
 
 VS2022でリポジトリ直下の `KuniVRCPhotEditor.sln` を開き、Debug／x64を選びます。Ctrl＋Shift＋Bでビルド、Ctrl＋F5で起動します。
 
-`build.cmd Release` でRelease／x64を生成し、出力は `x64\Release\KuniVRCPhotEditor_vN.M.X.exe`（現在は `KuniVRCPhotEditor_v0.25.0.exe`）です。Debugも `x64\Debug` 配下に同じ版付き名称で生成します。build.cmdはこの開発PCのVS2022 Community配置を使用します。`build.cmd Debug Test`／`build.cmd Release Test` は自己・UI・終了試験を実行します。試験用書込み先はEXE配下self-test-dataで、本番設定・参照写真は変更しません。試験成功は全要件や実VRChat精度の保証ではありません。
+`build.cmd Release` でRelease／x64を生成し、出力は `x64\Release\KuniVRCPhotEditor_vN.M.X.exe`（現在は `KuniVRCPhotEditor_v0.25.0.exe`）です。Debugも `x64\Debug` 配下に同じ版付き名称で生成します。build.cmdはこの開発PCのVS2022 Community配置を使用します。
+
+`build.cmd Release Test` はRelease x64をビルドした後、`verify.cmd` を呼び出します。マイリスト（処理・UI）、サムネイルキャッシュ、キャッシュ交換（処理・UI）、自己試験、UI試験、即時終了試験（3回）を実行します。第3引数に `Photos` を指定した場合は、最後に `--photos-test` も実行します。Debugも同じ範囲です。
+
+次の対象限定試験は、ビルド済みEXEに引数を付けて個別に実行します。
+
+| 引数 | 既存のRelease x64確認結果 |
+| --- | --- |
+| `--viewer-polish-test` | v0.25.0で14項目成功。色設定の保存、狭幅時のシンプル表示、通常閲覧のスライドショウ、カテゴリ切替、MDB自動登録率を確認。 |
+| `--folder-refresh-test` | v0.24.0で18項目成功。通常間隔の確定・保存、追加表示、検索・MDB分類、移動時の結果破棄を確認。記録状態は模擬。 |
+
+`--viewer-polish-test` は専用の試験フォルダーに置いたEXEから実行し、その配下の `self-test-data` へ試験用データとログを保存します。`--folder-refresh-test` はEXE配下の `self-test-data/folder-refresh-*` に保存します。両試験の既存記録では、性能・実VRChat・全回帰は未確認です。[確認結果の履歴](../work_logs/KuniVRCPhotEditor_history.md) ｜ [フォルダー自動更新の設計と運用条件](FOLDER_AUTO_REFRESH_PLAN.md)
 
 統合キャッシュ設定の画面仕様、容量単位、無効化・再有効化の動作は[統合仕様](CACHE_SETTINGS_PLAN.md)を参照してください。v0.6.12の既存記録ではDebug／Releaseビルド、観測・設定移行・v062統合設定・キャッシュ・MDB対象試験、各3回終了試験が成功しています。全体UI・実環境の大量データ移行は未検証です。詳細は[引継ぎ履歴](../work_logs/KuniVRCPhotEditor_history.md)を参照してください。一覧サムネイルはメモリ、ディスク、原画像の順に取得します。通常のディスク追加条件と明示的な［キャッシュする］の条件は[利用ガイド](USER_GUIDE.md#オプション注意点)に記載しています。
 
