@@ -27,7 +27,7 @@ bool SameFolderAddress(const std::wstring& a, const std::wstring& b) {
 }
 UiColors DefaultUiColors(){
     constexpr auto rgb=[](uint32_t r,uint32_t g,uint32_t b){return r|(g<<8)|(b<<16);};
-    return {{{rgb(65,132,230),rgb(255,255,255),rgb(0,120,215),rgb(255,255,255),rgb(25,34,48),rgb(255,255,255),rgb(110,134,161)},
+    return {{{rgb(232,238,245),rgb(23,42,67),rgb(0,120,215),rgb(255,255,255),rgb(25,34,48),rgb(255,255,255),rgb(110,134,161)},
              {rgb(32,32,32),rgb(235,235,235),rgb(65,75,85),rgb(255,255,255),rgb(235,235,235),rgb(255,255,255),rgb(145,145,145)}}};
 }
 uint32_t ParseObservationRgb(const std::wstring& text){

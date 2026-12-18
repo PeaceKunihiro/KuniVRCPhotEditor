@@ -69,7 +69,9 @@ bool DrawBrowserButton(DRAWITEMSTRUCT* draw){
     if(!resource)return false;auto r=draw->rcItem;
     bool selected=(draw->itemState&ODS_SELECTED)||(index&&int(draw->CtlID)-7000==app.shellCategory);
     auto brush=CreateSolidBrush(selected?ThemeSelection():ThemeBackground());if(UsesBackdrop(draw->hwndItem))PaintBackdrop(draw->hwndItem,draw->hDC,r);else FillRect(draw->hDC,&r,brush);DeleteObject(brush);auto selectedBorder=selected?CreateSolidBrush(ThemeSelectionText()):nullptr;
-    FrameRect(draw->hDC,&r,selectedBorder?selectedBorder:GetSysColorBrush(COLOR_GRAYTEXT));
+    auto idleBorder=CreateSolidBrush(ThemeButtonBorder(GetSysColor(COLOR_GRAYTEXT)));
+    FrameRect(draw->hDC,&r,selectedBorder?selectedBorder:idleBorder);
+    DeleteObject(idleBorder);
     if(index&&selectedBorder){auto inside=r;InflateRect(&inside,-2,-2);FrameRect(draw->hDC,&inside,selectedBorder);}
     if(selectedBorder)DeleteObject(selectedBorder);InflateRect(&r,-4,-4);PaintArt(draw->hDC,r,resource,draw->itemState&ODS_DISABLED?2:selected?1:0);if(draw->itemState&ODS_FOCUS)DrawFocusRect(draw->hDC,&r);return true;
 }

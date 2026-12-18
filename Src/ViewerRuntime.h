@@ -326,6 +326,8 @@ void ApplyDialogTheme(HWND);
 int SideRefreshTest();
 void RunV0421ThemeTests(std::ostream&,const std::function<void(const wchar_t*)>& capture = {});
 COLORREF ThemeBackground();
+COLORREF ThemeListBackground(HWND list);
+COLORREF ThemeButtonBorder(COLORREF fallback);
 COLORREF ThemeSelection();
 COLORREF ThemeSelectionText();
 COLORREF ThemeIconColor(bool selected,bool disabled);

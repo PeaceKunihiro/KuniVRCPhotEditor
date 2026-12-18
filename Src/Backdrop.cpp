@@ -44,7 +44,7 @@ void SyncList(HWND h,ListStamp& stamp){
     LVBKIMAGEW image{};ListView_SetBkImage(h,&image);
     ListView_SetExtendedListViewStyleEx(h,LVS_EX_TRANSPARENTBKGND|LVS_EX_DOUBLEBUFFER,
         LVS_EX_DOUBLEBUFFER|(enabled?LVS_EX_TRANSPARENTBKGND:0));
-    ListView_SetBkColor(h,enabled?CLR_NONE:ThemeBackground());ListView_SetTextBkColor(h,enabled?CLR_NONE:ThemeBackground());ListView_SetTextColor(h,ThemeForeground());
+    ListView_SetBkColor(h,enabled?CLR_NONE:ThemeListBackground(h));ListView_SetTextBkColor(h,enabled?CLR_NONE:ThemeListBackground(h));ListView_SetTextColor(h,ThemeForeground());
     stamp={canvasSerial,origin,{r.right,r.bottom},enabled};InvalidateRect(h,nullptr,TRUE);
 }
 void PaintCombo(HWND h,HDC dc){RECT r{};GetClientRect(h,&r);PaintBackdrop(h,dc,r);FrameRect(dc,&r,GetSysColorBrush(COLOR_GRAYTEXT));auto text=Text(h);auto label=r;label.left+=4;label.right-=22;int saved=SaveDC(dc);SelectObject(dc,UiFont());SetTextColor(dc,IsWindowEnabled(h)?ThemeForeground():GetSysColor(COLOR_GRAYTEXT));SetBkMode(dc,TRANSPARENT);DrawTextW(dc,text.c_str(),-1,&label,DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS);auto arrow=r;arrow.left=arrow.right-22;DrawTextW(dc,L"▼",1,&arrow,DT_SINGLELINE|DT_VCENTER|DT_CENTER);if(GetFocus()==h){InflateRect(&label,-2,-2);DrawFocusRect(dc,&label);}RestoreDC(dc,saved);}

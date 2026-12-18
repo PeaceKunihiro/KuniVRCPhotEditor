@@ -271,6 +271,43 @@ int GuiShellTest(){
         auto res=FindResourceW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(2001),RT_RCDATA);check(res!=nullptr,"embedded image fixture available");{std::ofstream out(photo,std::ios::binary);out.write(static_cast<const char*>(LockResource(LoadResource(GetModuleHandleW(nullptr),res))),SizeofResource(GetModuleHandleW(nullptr),res));}
         OpenFolder(photos.wstring());wait([&]{return !app.folderPending&&app.files.size()==1;});ListView_SetItemState(app.list,0,LVIS_SELECTED|LVIS_FOCUSED,LVIS_SELECTED|LVIS_FOCUSED);FlushSelectionUpdate();wait([&]{return app.metadataReady;});
         if(viewerPolishOnly){
+            GuiShellSelect(3);
+            check(ThemeBackground()==RGB(232,238,245)&&ThemeForeground()==RGB(23,42,67)&&
+                ListView_GetBkColor(app.list)==RGB(220,226,234),"normal theme separates panel and gallery surfaces");
+            auto dc=CreateCompatibleDC(nullptr);auto bitmap=CreateBitmap(80,32,1,32,nullptr);
+            auto oldBitmap=SelectObject(dc,bitmap);
+            auto paintShortcut=[&](int index,UINT state,int x,int y){
+                DRAWITEMSTRUCT draw{};draw.CtlType=ODT_BUTTON;draw.CtlID=ShellTab+index;
+                draw.hwndItem=shellTabs[index];draw.hDC=dc;draw.rcItem={0,0,80,32};draw.itemState=state;
+                DrawBrowserButton(&draw);
+                return GetPixel(dc,x,y);
+            };
+            auto idle=paintShortcut(0,ODS_DISABLED,4,4);
+            auto selected=paintShortcut(3,0,4,4);
+            auto border=paintShortcut(0,0,0,0);
+            auto focus=paintShortcut(0,ODS_FOCUS,4,4)!=idle||GetPixel(dc,5,4)!=idle;
+            NMCUSTOMDRAW button{};button.hdr.hwndFrom=GetDlgItem(app.shellPane,7418);
+            button.hdr.code=NM_CUSTOMDRAW;button.dwDrawStage=CDDS_PREPAINT;button.hdc=dc;button.rc={0,0,80,32};
+            const auto pushResult=ThemeNotify(&button.hdr);
+            const auto fill=GetPixel(dc,3,3);
+            SelectObject(dc,oldBitmap);DeleteObject(bitmap);DeleteDC(dc);
+            check(idle==RGB(232,238,245)&&selected==ThemeSelection()&&border==RGB(168,183,200)&&focus,
+                "normal shortcut retains selection and focus contrast");
+            check(pushResult==CDRF_SKIPDEFAULT&&fill==RGB(242,246,250),"normal setting button has the designated surface");
+            app.darkTheme=true;ApplyTheme();
+            check(ThemeBackground()==RGB(32,32,32)&&ThemeForeground()==RGB(235,235,235)&&
+                ListView_GetBkColor(app.list)==RGB(32,32,32),"night palette retains its existing surfaces");
+            app.darkTheme=false;ApplyTheme();
+            GuiShellSelect(0);
+            RequestBackdrop(photo.wstring());
+            wait([&]{return !app.backgroundLoading;});
+            check(UsesBackdrop(app.shellPane)&&UsesBackdrop(app.status)&&ListView_GetBkColor(app.list)==CLR_NONE,
+                "custom background takes precedence over normal panel, status and gallery fills");
+            app.darkTheme=true;ApplyTheme();
+            check(UsesBackdrop(app.shellPane)&&ListView_GetBkColor(app.list)==CLR_NONE,
+                "custom background remains active in night mode");
+            app.darkTheme=false;ClearBackdrop();
+            check(ListView_GetBkColor(app.list)==RGB(220,226,234),"clearing custom background restores normal gallery fill");
             ShowFontDialog([&](HWND h){
                 SetDlgItemTextW(h,2940,L"#294971");
                 SetDlgItemTextW(h,2951,L"#C0AA80");
@@ -279,7 +316,7 @@ int GuiShellTest(){
             std::ifstream saved(app.settings,std::ios::binary);
             auto settings=ParseViewerSettings(std::string(std::istreambuf_iterator<char>(saved),{}));
             saved.close();
-            check(ThemeBackground()==RGB(41,73,113)&&settings.uiColors[1][UiIcon]==RGB(192,170,128),"palette applies and persists both modes");
+            check(ThemeBackground()==RGB(41,73,113)&&ListView_GetBkColor(app.list)==RGB(41,73,113)&&settings.uiColors[1][UiIcon]==RGB(192,170,128),"palette applies and persists both modes");
             GuiShellSelect(4);
             TabCtrl_SetCurSel(app.metadataTabs,0);
             auto stacked=[&](int width){
