@@ -9,7 +9,7 @@ void RunViewAction(UINT);
 namespace {
 struct Artwork {HBITMAP bitmap=nullptr,tinted[3]{}; COLORREF colors[3]{CLR_INVALID,CLR_INVALID,CLR_INVALID}; const BYTE* rgba=nullptr;UINT width=0,height=0;RECT source{};~Artwork(){if(bitmap)DeleteObject(bitmap);for(auto image:tinted)if(image)DeleteObject(image);}};
 Artwork& Art(int resource){
-    static Artwork icons[10];auto& art=icons[resource-2001];if(art.bitmap)return art;
+    static Artwork icons[12];auto& art=icons[resource-2001];if(art.bitmap)return art;
     auto module=GetModuleHandleW(nullptr);auto found=FindResourceW(module,MAKEINTRESOURCEW(resource),RT_RCDATA);if(!found)return art;
     auto data=LockResource(LoadResource(module,found));auto length=SizeofResource(module,found);Pixels pixels;try{pixels=image::LoadMemory(static_cast<BYTE*>(data),length,256,256);}catch(...){return art;}BITMAPINFO info{};info.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);info.bmiHeader.biWidth=pixels.width;info.bmiHeader.biHeight=-LONG(pixels.height);info.bmiHeader.biPlanes=1;info.bmiHeader.biBitCount=32;void* bits=nullptr;
     art.bitmap=CreateDIBSection(nullptr,&info,DIB_RGB_COLORS,&bits,nullptr,0);if(art.bitmap){memcpy(bits,pixels.data.data(),pixels.data.size());art.rgba=static_cast<const BYTE*>(bits);art.width=pixels.width;art.height=pixels.height;art.source={0,0,LONG(art.width),LONG(art.height)};
@@ -65,7 +65,7 @@ void DrawFolderIcon(HDC dc,int index){RECT r{};if(ListView_GetItemRect(app.list,
 bool DrawBrowserButton(DRAWITEMSTRUCT* draw){
     int resource=draw->CtlID==OpenPath?2004:draw->CtlID==HistoryBack?2002:draw->CtlID==HistoryForward?2003:draw->CtlID==Bookmarks?2006:draw->CtlID==Options?2007:draw->CtlID==Help?2008:draw->CtlID==SortMenu?2009:draw->CtlID==Browse?2010:0;
     bool index=draw->CtlID>=7000&&draw->CtlID<7005;
-    if(index){const int resources[]{2010,2009,2006,2007,2008};resource=resources[draw->CtlID-7000];}
+    if(index){const int resources[]{2011,2009,2006,2007,2012};resource=resources[draw->CtlID-7000];}
     if(!resource)return false;auto r=draw->rcItem;
     bool selected=(draw->itemState&ODS_SELECTED)||(index&&int(draw->CtlID)-7000==app.shellCategory);
     auto brush=CreateSolidBrush(selected?ThemeSelection():ThemeBackground());if(UsesBackdrop(draw->hwndItem))PaintBackdrop(draw->hwndItem,draw->hDC,r);else FillRect(draw->hDC,&r,brush);DeleteObject(brush);auto selectedBorder=selected?CreateSolidBrush(ThemeSelectionText()):nullptr;

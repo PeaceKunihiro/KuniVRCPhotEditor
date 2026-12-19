@@ -257,11 +257,12 @@ bool GuiShellInput(const MSG& message){
 
 // Bounded smoke check for the changed UI only; no benchmarks or full regression.
 int GuiShellTest(){
+    bool captionOnly=std::wstring(GetCommandLineW()).find(L"--grid-caption-test")!=std::wstring::npos;
     bool viewerPolishOnly=std::wstring(GetCommandLineW()).find(L"--viewer-polish-test")!=std::wstring::npos;
     bool folderRefreshOnly=std::wstring(GetCommandLineW()).find(L"--folder-refresh-test")!=std::wstring::npos;
     bool informationThemeOnly=std::wstring(GetCommandLineW()).find(L"--information-theme-test")!=std::wstring::npos;
     bool bookmarkOnly=std::wstring(GetCommandLineW()).find(L"--bookmark-icon-test")!=std::wstring::npos;
-    auto root=AppDirectory();fs::create_directories(root);std::ofstream report(root/(viewerPolishOnly?L"viewer-polish-result.txt":folderRefreshOnly?L"folder-refresh-result.txt":bookmarkOnly?L"bookmark-icon-result.txt":informationThemeOnly?L"information-theme-result.txt":L"shell-ui-result.txt"));
+    auto root=AppDirectory();fs::create_directories(root);std::ofstream report(root/(captionOnly?L"grid-caption-result.txt":viewerPolishOnly?L"viewer-polish-result.txt":folderRefreshOnly?L"folder-refresh-result.txt":bookmarkOnly?L"bookmark-icon-result.txt":informationThemeOnly?L"information-theme-result.txt":L"shell-ui-result.txt"));
     auto check=[&](bool good,const char* label){report<<(good?"PASS: ":"FAIL: ")<<label<<std::endl;if(!good)throw std::runtime_error(label);};
     try{
         ShowWindow(app.window,SW_SHOWNOACTIVATE);app.darkTheme=false;ApplyTheme();
@@ -270,6 +271,57 @@ int GuiShellTest(){
         auto photos=root/L"shell-photos";fs::create_directories(photos);auto photo=photos/L"fixture.png";
         auto res=FindResourceW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(2001),RT_RCDATA);check(res!=nullptr,"embedded image fixture available");{std::ofstream out(photo,std::ios::binary);out.write(static_cast<const char*>(LockResource(LoadResource(GetModuleHandleW(nullptr),res))),SizeofResource(GetModuleHandleW(nullptr),res));}
         OpenFolder(photos.wstring());wait([&]{return !app.folderPending&&app.files.size()==1;});ListView_SetItemState(app.list,0,LVIS_SELECTED|LVIS_FOCUSED,LVIS_SELECTED|LVIS_FOCUSED);FlushSelectionUpdate();wait([&]{return app.metadataReady;});
+        if(captionOnly){
+            GuiShellSelect(0);app.hideFileNames=false;ApplyThumbnailSize(true);
+            auto verify=[&](HWND list){
+                SetFocus(list);
+                SendMessageW(list,WM_UPDATEUISTATE,MAKEWPARAM(UIS_CLEAR,UISF_HIDEFOCUS),0);
+                ListView_SetItemState(list,0,LVIS_FOCUSED,LVIS_FOCUSED|LVIS_SELECTED);
+                RECT label{},icon{},client{};
+                ListView_GetItemRect(list,0,&label,LVIR_LABEL);ListView_GetItemRect(list,0,&icon,LVIR_ICON);
+                GetClientRect(list,&client);
+                auto dc=CreateCompatibleDC(nullptr);auto screen=GetDC(list);
+                auto bitmap=CreateCompatibleBitmap(screen,std::max(1L,client.right),std::max(1L,client.bottom));
+                ReleaseDC(list,screen);auto old=SelectObject(dc,bitmap);
+                RECT background{0,0,client.right,client.bottom};
+                PaintBackdrop(list,dc,background);
+                COLORREF base;
+                if(UsesBackdrop(list))base=GetPixel(dc,icon.left+2,label.top+1);
+                else base=ThemeListBackground(list);
+                DrawImageGridCaption(dc,list,0);
+                auto idle=GetPixel(dc,icon.left+2,label.top+1);
+                ListView_SetItemState(list,0,LVIS_SELECTED|LVIS_FOCUSED,LVIS_SELECTED|LVIS_FOCUSED);
+                DrawImageGridCaption(dc,list,0);
+                auto selected=GetPixel(dc,icon.left+2,label.top+1);
+                DrawImageGridSelection(dc,list,0,false);
+                auto border=GetPixel(dc,icon.left+1,icon.top+1);
+                ListView_SetItemState(list,0,0,LVIS_SELECTED);
+                DrawImageGridCaption(dc,list,0);
+                auto cleared=GetPixel(dc,icon.left+2,label.top+1);
+                int focusChanges=0;
+                auto edgeY=icon.top+4;
+                std::vector<COLORREF> before;
+                for(int x=icon.left+4;x<icon.right-4;++x)before.push_back(GetPixel(dc,x,edgeY));
+                DrawImageGridSelection(dc,list,0,false);
+                for(int x=icon.left+4;x<icon.right-4;++x)focusChanges+=before[x-icon.left-4]!=GetPixel(dc,x,edgeY);
+                SelectObject(dc,old);DeleteObject(bitmap);DeleteDC(dc);
+                check(idle==base&&selected==ThemeSelection()&&cleared==base&&border==ThemeSelection()&&focusChanges>0,
+                    "caption selection and deselection restore the correct surface and thumbnail border");
+            };
+            for(bool dark:{false,true}){app.darkTheme=dark;ApplyTheme();verify(app.list);}
+            RequestBackdrop(photo.wstring());wait([&]{return !app.backgroundLoading;});
+            verify(app.list);ClearBackdrop();
+            ListView_SetItemState(app.list,0,LVIS_SELECTED|LVIS_FOCUSED,LVIS_SELECTED|LVIS_FOCUSED);FlushSelectionUpdate();
+            GuiShellSelect(2);
+            mylist::Show(app.window,{photo.wstring()},[&](HWND h){
+                SetDlgItemTextW(h,5102,L"表示A確認");SendMessageW(h,WM_COMMAND,5201,0);
+                SendMessageW(h,WM_COMMAND,5204,0);
+                wait([&]{return ListView_GetItemCount(GetDlgItem(h,5107))==1;});
+                for(bool dark:{false,true}){app.darkTheme=dark;ApplyTheme();verify(GetDlgItem(h,5107));}
+                mylist::EndEditing();
+            },false,true);
+            report<<"ALL PASSED"<<std::endl;return 0;
+        }
         if(viewerPolishOnly){
             GuiShellSelect(3);
             check(ThemeBackground()==RGB(232,238,245)&&ThemeForeground()==RGB(23,42,67)&&

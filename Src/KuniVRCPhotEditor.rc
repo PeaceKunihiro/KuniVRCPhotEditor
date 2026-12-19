@@ -16,11 +16,11 @@ BEGIN
   BLOCK "040904B0"
   BEGIN
    VALUE "FileDescription", "KuniVRCPhotEditor"
-   VALUE "FileVersion", "0.26.1.0"
+   VALUE "FileVersion", "0.27.1.0"
    VALUE "InternalName", "KuniVRCPhotEditor"
-   VALUE "OriginalFilename", "KuniVRCPhotEditor_v0.26.1.exe"
+   VALUE "OriginalFilename", "KuniVRCPhotEditor_v0.27.1.exe"
    VALUE "ProductName", "KuniVRCPhotEditor"
-   VALUE "ProductVersion", "0.26.1"
+   VALUE "ProductVersion", "0.27.1"
   END
  END
  BLOCK "VarFileInfo"
@@ -49,3 +49,5 @@ END
 2008 RCDATA "Images\\QUEST.png"
 2009 RCDATA "Images\\SORT.png"
 2010 RCDATA "Images\\FOLDER.png"
+2011 RCDATA "Images\\folder2.png"
+2012 RCDATA "Images\\camera.png"

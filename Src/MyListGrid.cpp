@@ -91,13 +91,12 @@ void Grid::Poll(){
 std::wstring Grid::State(size_t row)const{return row<states.size()?states[row]:L"";}
 LRESULT Grid::Draw(NMLVCUSTOMDRAW* draw){
  if(draw->nmcd.dwDrawStage==CDDS_PREPAINT)return CDRF_NOTIFYITEMDRAW|CDRF_NOTIFYPOSTPAINT;
- if(draw->nmcd.dwDrawStage==CDDS_ITEMPREPAINT){draw->clrText=ThemeForeground();draw->clrTextBk=UsesBackdrop(list)?ThemeBackground():ThemeListBackground(list);return CDRF_DODEFAULT;}
+ if(draw->nmcd.dwDrawStage==CDDS_ITEMPREPAINT){draw->clrText=ThemeForeground();draw->clrTextBk=CLR_NONE;draw->nmcd.uItemState&=~(CDIS_SELECTED|CDIS_FOCUS);return CDRF_DODEFAULT;}
  if(draw->nmcd.dwDrawStage==CDDS_POSTPAINT){
   RECT client{};GetClientRect(list,&client);auto dc=draw->nmcd.hdc;int saved=SaveDC(dc);SelectObject(dc,UiFont());SetBkMode(dc,TRANSPARENT);
   for(size_t i=0;i<rows.size();++i){RECT icon{};if(!ListView_GetItemRect(list,int(i),&icon,LVIR_ICON)||icon.bottom<0||icon.top>=client.bottom)continue;
-   bool selected=(ListView_GetItemState(list,int(i),LVIS_SELECTED)&LVIS_SELECTED)!=0;
-   if(images&&slots[i]>=0)ImageList_Draw(images,slots[i]+1,dc,icon.left,icon.top,selected?ILD_SELECTED:ILD_NORMAL);
-   if(!tile){RECT label{};if(ListView_GetItemRect(list,int(i),&label,LVIR_LABEL)){label.left=icon.left;label.right=icon.right;if(selected)FillRect(dc,&label,ThemeSelectionBrush());else{SetDCBrushColor(dc,UsesBackdrop(list)?ThemeBackground():ThemeListBackground(list));FillRect(dc,&label,static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));}SetTextColor(dc,selected?ThemeSelectionText():ThemeForeground());auto name=ImageGridLabel(dc,fs::path(rows[i].path).filename().wstring(),width,false);DrawTextW(dc,name.c_str(),-1,&label,DT_CENTER|DT_SINGLELINE|DT_NOPREFIX);if(GetFocus()==list&&(ListView_GetItemState(list,int(i),LVIS_FOCUSED)&LVIS_FOCUSED))DrawFocusRect(dc,&label);}}
+   if(images&&slots[i]>=0)ImageList_Draw(images,slots[i]+1,dc,icon.left,icon.top,ILD_NORMAL);
+   if(!tile)DrawImageGridCaption(dc,list,int(i));
    SetTextColor(dc,ThemeForeground());
    auto badge=[&](const std::wstring& text,bool bottom){SIZE size{};GetTextExtentPoint32W(dc,text.c_str(),int(text.size()),&size);int w=std::min<LONG>(size.cx+4,(icon.right-icon.left)/2),h=std::min<LONG>(size.cy+2,icon.bottom-icon.top-6);RECT r=bottom?RECT{icon.right-w-3,icon.bottom-h-3,icon.right-3,icon.bottom-3}:RECT{icon.left+3,icon.top+3,icon.left+w+3,icon.top+h+3};FillRect(dc,&r,ThemeBrush());DrawTextW(dc,text.c_str(),-1,&r,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS|DT_NOPREFIX);};
    auto state=State(i);auto status=slots[i]==-2?L"失":state.find(L"参照切れ")!=state.npos?L"切":state==L"参照確認中"?L"待":state.find(L"キャッシュ")!=state.npos?L"保":L"原";
