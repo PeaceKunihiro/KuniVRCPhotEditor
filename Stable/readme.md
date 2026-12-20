@@ -1,11 +1,11 @@
 # KuniVRCPhotEditor の使い方
 
-対象はStable収録版 **v0.23.1** です。Windows x64用。EXEとライセンス通知を、書込み可能な場所へ置いて起動します。
-[概要](../README.md) ｜ [開発版 v0.25.0の利用ガイド](../Documents/USER_GUIDE.md) ｜ [更新履歴](../Documents/UPDATELOG.md)
+対象はStable収録版 **v0.30.0** です。Windows x64用。[KuniVRCPhotEditor_v0.30.0.exe](KuniVRCPhotEditor_v0.30.0.exe)とライセンス通知を、書込み可能な場所へ置いて起動します。旧版EXEも残っている場合は、v0.30.0を選んでください。
+[概要](../README.md) ｜ [v0.30.0の利用ガイド](../Documents/USER_GUIDE.md) ｜ [更新履歴](../Documents/UPDATELOG.md) ｜ [GUIサンプル](../Documents/GUI_SAMPLES.md)
 
 ## 写真を見る・編集する
 
-［ファイル］→［フォルダー］で写真フォルダーを選び、更新アイコンの［ロード］で読み込みます。写真を選び、［画像情報］を開くと［シンプル］／［詳細］に情報を表示します。［詳細］の［編集］からPNG／JPEG／WebPを編集・保存できます。Ctrl／Shiftで複数選択、Ctrl＋ホイールで一覧を拡縮します。検索はボタンまたは検索欄のEnterで実行し、サブフォルダー内は検索しません。
+［ファイル］→［フォルダー］で写真フォルダーを開きます。手動で表示を更新する場合は［再読み込み］を押します。写真を選び、［画像情報］を開くと［シンプル］／［詳細］に情報を表示します。［詳細］の［編集］からPNG／JPEG／WebPを編集・保存できます。Ctrl／Shiftで複数選択、Ctrl＋ホイールで一覧を拡縮します。検索はボタンまたは検索欄のEnterで実行し、サブフォルダー内は検索しません。
 
 ## VRChatの記録・OCR
 
