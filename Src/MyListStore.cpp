@@ -41,12 +41,14 @@ Id Store::Create(const std::wstring& name,Playback p){std::lock_guard<std::recur
 void Store::Rename(Id id,const std::wstring& name){std::lock_guard<std::recursive_mutex> l(mutex);Query q(db,"UPDATE lists SET name=? WHERE id=?");q.T(1,NewName(name));q.I(2,id);q.Step();}
 void Store::RemoveList(Id id){std::lock_guard<std::recursive_mutex> l(mutex);Query q(db,"DELETE FROM lists WHERE id=?");q.I(1,id);q.Step();}
 void Store::Settings(Id id,const Playback& p){std::lock_guard<std::recursive_mutex> l(mutex);auto json=EncodePlayback(p);DecodePlayback(json);Query q(db,"UPDATE lists SET settings=? WHERE id=?");q.T(1,json);q.I(2,id);q.Step();}
-void Store::Add(Id list,const std::vector<std::wstring>& paths,Progress& p){
+size_t Store::Add(Id list,const std::vector<std::wstring>& paths,Progress& p){
+ size_t added=0;
  for(auto& path:paths){p.Check();Need(ImageExtension(path),"登録できる画像はPNG／JPEG／WebPです。");PlainAncestors(path);ThumbnailSource source(path);auto revision=MdbRevision(path),date=ImageDate(path);p.Check();Need(revision==MdbRevision(path),"登録中に原画像が変更されました。");
   std::lock_guard<std::recursive_mutex> l(mutex);Transaction tx(db);Query exists(db,"SELECT 1 FROM items WHERE list_id=? AND path=? COLLATE NOCASE");exists.I(1,list);exists.T(2,fs::absolute(path).lexically_normal().wstring());if(exists.Step()==SQLITE_ROW)continue;
   Query count(db,"SELECT COUNT(*),COALESCE(MAX(position),0) FROM items WHERE list_id=?");count.I(1,list);count.Step();Need(count.I(0)<1000,"リストは1,000件までです。");
-  Query q(db,"INSERT INTO items(list_id,position,registered,generation,path,revision,sha,date) VALUES(?,?,?,1,?,?,'',?)");q.I(1,list);q.I(2,count.I(1)+1);q.I(3,Now());q.T(4,fs::absolute(path).lexically_normal().wstring());q.T(5,revision);q.T(6,date);q.Step();tx.Commit();++p.done;
+  Query q(db,"INSERT INTO items(list_id,position,registered,generation,path,revision,sha,date) VALUES(?,?,?,1,?,?,'',?)");q.I(1,list);q.I(2,count.I(1)+1);q.I(3,Now());q.T(4,fs::absolute(path).lexically_normal().wstring());q.T(5,revision);q.T(6,date);q.Step();tx.Commit();++p.done;++added;
  }
+ return added;
 }
 void Store::RemoveItem(Id id){std::lock_guard<std::recursive_mutex> l(mutex);Query q(db,"DELETE FROM items WHERE id=?");q.I(1,id);q.Step();}
 void Store::Move(Id id,int delta){std::lock_guard<std::recursive_mutex> l(mutex);auto item=Get(id);auto rows=Items(item.list);auto at=std::find_if(rows.begin(),rows.end(),[&](auto& e){return e.id==id;});auto i=at-rows.begin(),j=i+delta;if(at==rows.end()||j<0||j>=int64_t(rows.size()))return;auto moved=rows[size_t(i)];rows.erase(rows.begin()+i);rows.insert(rows.begin()+j,moved);Transaction tx(db);for(size_t n=0;n<rows.size();++n){Query q(db,"UPDATE items SET position=? WHERE id=?");q.I(1,n+1);q.I(2,rows[n].id);q.Step();}tx.Commit();}

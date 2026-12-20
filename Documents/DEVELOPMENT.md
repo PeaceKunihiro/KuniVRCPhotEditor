@@ -4,7 +4,7 @@
 
 試験の対象選び、合格条件、計測する指標は[テスト項目一覧](TEST_CHECKLIST.md)を参照してください。
 
-現行v0.27.1：[GUI刷新の操作・移設対応表・確認範囲](GUI_RENEWAL_IMPLEMENTATION.md)。変更対象の簡易確認は`--shell-ui-test`。詳細計測や全回帰は含みません。
+現行v0.30.0：[GUI刷新の操作・移設対応表・確認範囲](GUI_RENEWAL_IMPLEMENTATION.md)。変更対象の簡易確認は`--shell-ui-test`。詳細計測や全回帰は含みません。
 
 別途ユーザー指示による[v0.23.1の実測と過去比較（2026-12-12）](APP_RUNTIME_COMPARISON_2026-12-12.md)を実施。Release v0.23.1で実写真823枚と既存専用ベンチを確認した。823件のマイリスト登録時刻幅4.374→6.409秒、高／最高の直接デコード約16ms増などを追跡候補として記録。全体の一覧処理時間は標準・最高で短縮、高で同等。実操作の観察上限と内部計時、保持状態によるRAM差を区別し、全機能・長期負荷の保証にはしない。
 
@@ -26,7 +26,7 @@ GUI整理前の資料：[v0.17.0の画面・ダイアログ機能一覧と呼出
 
 VS2022でリポジトリ直下の `KuniVRCPhotEditor.sln` を開き、Debug／x64を選びます。Ctrl＋Shift＋Bでビルド、Ctrl＋F5で起動します。
 
-`build.cmd Release` でRelease／x64を生成し、出力は `x64\Release\KuniVRCPhotEditor_vN.M.X.exe`（現在は `KuniVRCPhotEditor_v0.27.1.exe`）です。Debugも `x64\Debug` 配下に同じ版付き名称で生成します。build.cmdはこの開発PCのVS2022 Community配置を使用します。
+`build.cmd Release` でRelease／x64を生成し、出力は `x64\Release\KuniVRCPhotEditor_vN.M.X.exe`（現在は `KuniVRCPhotEditor_v0.30.0.exe`）です。Debugも `x64\Debug` 配下に同じ版付き名称で生成します。build.cmdはこの開発PCのVS2022 Community配置を使用します。
 
 全体テストの指示がある場合に使用する `build.cmd Release Test` は、Release x64をビルドした後、`verify.cmd` を呼び出します。マイリスト（処理・UI）、サムネイルキャッシュ、キャッシュ交換（処理・UI）、自己試験、UI試験、即時終了試験（3回）を実行します。第3引数に `Photos` を指定した場合は、最後に `--photos-test` も実行します。Debugも同じ範囲です。
 
@@ -237,3 +237,9 @@ Debug／Release x64のビルド、製品版0.15.0／ファイル版0.15.0.0を�
 ### 実写真による全体計測の追補（2026-12-04午後）
 
 Release v0.15.0を独立配置し、実写真PNG823枚・画像メモリ100MBで約30分の実操作を実施した。表示範囲の再読込み3回中央値は標準5.412／高4.138／最高4.904秒（入力・状態取得を含む観測上限）。8Kプレビュー・6枚再生、マイリスト823件登録、MDB初回分類、明示キャッシュ、正常終了を確認。本体＋子WS最大205.3MiB／Private最大203.3MiB。初回MDB待ち、待機CPU、最大化スライドの画質は調査候補。全件処理・物理I/O・連続リサイズ・長時間リーク・全機能負荷の検証とは区別する。[報告書・条件・raw](APP_RUNTIME_MEASUREMENT_2026-12-04.md)参照。
+
+`--mylist-registration-test`は登録進捗の対象限定確認です。合成画像を使い、通常／ナイトのダイアログ、登録・重複・失敗の件数と100%到達、自動キャッシュの別段階表示、中止時の既登録保持を確認します。結果はEXE配下self-test-data/mylist-registration-result.txtへ出力します。全体試験・性能計測は含みません。
+
+`--mylist-category-test`はカテゴリ操作の対象限定確認です。OFF時の共通操作ボタンと選択対応・再生、ON時の名前変更、通常／ナイトの点滅、カテゴリ移動／折り畳みでの点滅停止、新規リスト下書きと取消、ファイルカテゴリへの通常一覧復帰を合成データで確認します。結果はEXE配下self-test-data/mylist-category-result.txtへ出力します。全回帰・ZIP全経路・詳細計測は含みません。
+
+`--mylist-title-test`はマイリスト名のタイトル表示だけを確認します。未選択・OFF／ON・200文字名・リスト切替・名前変更・削除・新規下書き・カテゴリ往復を合成データで確認し、EXE配下self-test-data/mylist-title-result.txtへ記録します。Windowsの幅別見切れの目視確認や全体試験は含みません。

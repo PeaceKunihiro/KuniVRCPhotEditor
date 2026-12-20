@@ -1,5 +1,5 @@
-// Operation panels reuse the existing commands and controls; switching a panel
-// changes visibility only, never the image selection or worker generation.
+// Operation panels reuse existing commands and controls. The File category also
+// restores normal directory browsing when leaving a MyList.
 void CaptureV0412Ui(const fs::path&,HWND);
 namespace {
 constexpr int ShellTab=7000,ShellToggle=7010,ShellManage=7020;
@@ -10,7 +10,15 @@ std::array<HWND,5> shellTabs{};
 std::array<int,5> shellScroll{};
 RECT shellContent{},shellPanel{};
 int shellExtent=0,shellViewport=1;
-bool shellLaying=false;
+bool shellLaying=false,editBlink=false,editBlinkRunning=false;
+constexpr UINT_PTR EditBlinkTimer=19;
+bool ShellDrawEditing(DRAWITEMSTRUCT* draw){
+ if(draw->CtlID!=ShellManage)return false;auto r=draw->rcItem;int saved=SaveDC(draw->hDC);
+ bool red=editBlinkRunning&&editBlink;SetDCBrushColor(draw->hDC,red?RGB(255,0,0):ThemeBackground());FillRect(draw->hDC,&r,static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+ FrameRect(draw->hDC,&r,GetSysColorBrush(COLOR_GRAYTEXT));SetBkMode(draw->hDC,TRANSPARENT);SelectObject(draw->hDC,UiFont());SetTextColor(draw->hDC,red?RGB(255,255,255):ThemeForeground());
+ auto text=Text(draw->hwndItem);DrawTextW(draw->hDC,text.c_str(),-1,&r,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS);
+ if(draw->itemState&ODS_FOCUS){InflateRect(&r,-3,-3);DrawFocusRect(draw->hDC,&r);}RestoreDC(draw->hDC,saved);return true;
+}
 const wchar_t* shellNames[]{L"ファイル",L"表示",L"マイリスト",L"設定",L"画像情報"};
 std::function<void(HMENU,HWND)> bookmarkMenuProbe;
 bool ShellBookmarkReady(){return !app.folder.empty()&&!app.folderPending&&!app.mylistView&&!GuiShellManaging()&&!app.closing;}
@@ -80,7 +88,8 @@ LRESULT CALLBACK FolderRefreshEditProc(HWND h,UINT m,WPARAM w,LPARAM l,UINT_PTR 
     return DefSubclassProc(h,m,w,l);
 }
 LRESULT CALLBACK ShellPaneProc(HWND h,UINT m,WPARAM w,LPARAM l){
-    if(m==WM_DRAWITEM&&ShellDrawBookmark(reinterpret_cast<DRAWITEMSTRUCT*>(l)))return TRUE;
+    if(m==WM_DRAWITEM&&(ShellDrawBookmark(reinterpret_cast<DRAWITEMSTRUCT*>(l))||ShellDrawEditing(reinterpret_cast<DRAWITEMSTRUCT*>(l))))return TRUE;
+    if(m==WM_TIMER&&w==EditBlinkTimer){editBlink=!editBlink;InvalidateRect(GetDlgItem(h,ShellManage),nullptr,FALSE);return 0;}
     if(m==WM_VSCROLL){SCROLLINFO si{sizeof(si),SIF_ALL};GetScrollInfo(h,SB_VERT,&si);auto& pos=shellScroll[app.shellCategory];switch(LOWORD(w)){case SB_THUMBTRACK:pos=si.nTrackPos;break;case SB_LINEUP:pos-=UiControlHeight();break;case SB_LINEDOWN:pos+=UiControlHeight();break;case SB_PAGEUP:pos-=si.nPage;break;case SB_PAGEDOWN:pos+=si.nPage;break;case SB_TOP:pos=0;break;case SB_BOTTOM:pos=si.nMax;break;}Layout();return 0;}
     if(m==WM_MOUSEWHEEL){GuiShellWheel(GET_WHEEL_DELTA_WPARAM(w));return 0;}
     if(m==WM_COMMAND||m==WM_NOTIFY||m==WM_DRAWITEM||m==WM_MEASUREITEM)return SendMessageW(app.window,m,w,l);
@@ -92,9 +101,10 @@ LRESULT CALLBACK ShellPaneProc(HWND h,UINT m,WPARAM w,LPARAM l){
 RECT GuiShellContent(){return shellContent;}
 RECT GuiShellPanel(){return shellPanel;}
 int GuiShellScroll(){return shellScroll[app.shellCategory];}
-bool GuiShellManaging(){return !mylist::ManagementStatus().empty();}
+bool GuiShellManaging(){return app.shellCategory==2&&mylist::Editing();}
 void GuiShellWheel(int delta){shellScroll[app.shellCategory]-=delta/WHEEL_DELTA*(UiControlHeight()+8)*2;Layout();}
 void GuiShellSelect(int category){
+    if(category==0&&(app.mylistView||mylist::Active())&&!mylist::LeaveForFiles())return;
     const bool wasManaging=GuiShellManaging();
     app.shellCategory=std::clamp(category,0,4);app.shellCollapsed=false;
     if(app.layout==L"none")app.layout=app.shellEdge;
@@ -130,7 +140,7 @@ void GuiShellCreate(){
     TOOLINFOW starTip{sizeof(starTip)};starTip.uFlags=TTF_IDISHWND|TTF_SUBCLASS;starTip.hwnd=app.window;starTip.uId=reinterpret_cast<UINT_PTR>(star);starTip.lpszText=const_cast<wchar_t*>(L"左クリック：表示フォルダーの登録／解除　右クリック：ブックマーク一覧");SendMessageW(tips,TTM_ADDTOOLW,0,reinterpret_cast<LPARAM>(&starTip));
     ShellAdd(1,7100,L"表示切替：A/B");ShellAdd(1,7101,L"サムネイルサイズ自動化",-1,BS_AUTOCHECKBOX);ShellAdd(1,7102,L"AB_を含む画像を表示",-1,BS_AUTOCHECKBOX);ShellAdd(1,7103,L"並べ替え ▼");
     const wchar_t* modes[]{L"分類なし",L"タグ別",L"人物別",L"ワールド別",L"グループ別",L"撮影者別"};for(int i=0;i<6;++i)ShellAdd(1,7110+i,modes[i],-1,BS_RADIOBUTTON|BS_PUSHLIKE);ShellAdd(1,7120,L"閲覧状態をリセット");
-    ShellAdd(2,ShellManage,L"編集モード：OFF");ShellAdd(2,7021,L"マイリスト一覧 ▼");ShellAdd(2,7022,L"新しいリストを作成…");
+    ShellAdd(2,ShellManage,L"編集モード：OFF",-1,BS_OWNERDRAW);ShellAdd(2,7021,L"マイリスト一覧 ▼");ShellAdd(2,7022,L"新しいリストを作成…");ShellAdd(2,7023,L"画像 ▼");ShellAdd(2,7024,L"再生 ▼");ShellAdd(2,7025,L"ZIP ▼");ShellAdd(2,7026,L"容量設定");
     const wchar_t* groups[]{L"外観設定",L"記録・OCR",L"保存・バックアップ",L"キャッシュ",L"パフォーマンス",L"ヘルプ・バージョン情報"};
     for(int i=0;i<6;++i)ShellAdd(3,7600+i,groups[i]);
     for(auto e:std::vector<std::tuple<int,int,const wchar_t*>>{{0,19,L"背景画像…"},{0,20,L"背景画像を解除"},{0,18,L"フォント…"},{0,6,L"ナイトモード"},{0,15,L"ページを開くボタン"},{1,8,L"記録設定…"},{1,13,L"常駐モード"},{1,14,L"常駐OCR（次回記録開始から）"},{2,25,L"画像アプリ起動設定…"},{2,22,L"エクスポート設定…"},{2,2,L"フォルダー履歴保存"},{2,3,L"自動バックアップ"},{2,4,L"バックアップ作成数上限…"},{2,5,L"バックアップ削除…"},{2,21,L"旧バックアップを移行…"},{3,1,L"キャッシュ設定…"},{4,24,L"パフォーマンス…"},{5,101,L"更新確認…"},{5,102,L"簡単な使い方…"},{5,103,L"ライセンス情報…"}}){int action=std::get<1>(e);bool toggle=action==2||action==3||action==6||action==13||action==14||action==15;ShellAdd(3,7400+action,std::get<2>(e),std::get<0>(e),toggle?BS_AUTOCHECKBOX:BS_PUSHBUTTON);}
@@ -158,7 +168,8 @@ bool GuiShellCommand(WPARAM w,LPARAM){
     }
     if(id>=ShellTab&&id<ShellTab+5){int cat=id-ShellTab;if(cat==app.shellCategory&&!app.shellCollapsed&&app.layout!=L"none"){app.shellCollapsed=true;SetFocus(app.shellToggle);Layout();SaveSettings();}else GuiShellSelect(cat);return true;}
     if(id==ShellToggle){if(app.layout==L"none"){app.layout=app.shellEdge;app.shellCollapsed=false;}else app.shellCollapsed=!app.shellCollapsed;SetFocus(app.shellToggle);Layout();SaveSettings();return true;}
-    if(id==ShellManage){if(GuiShellManaging())mylist::EndEditing();else mylist::Show(app.window,SelectedFiles());Layout();return true;}
+    if(id==ShellManage){mylist::ToggleEditing();Layout();return true;}
+    if(id>=7023&&id<=7026){mylist::CategoryAction(id-7023);return true;}
     if(id==7021){auto menu=CreatePopupMenu();try{auto lists=mylist::RegistrationLists();for(size_t i=0;i<lists.size();++i){auto name=lists[i].name;size_t at=0;while((at=name.find(L'&',at))!=name.npos){name.insert(at,L"&");at+=2;}AppendMenuW(menu,MF_STRING,1000+i,name.c_str());}if(lists.empty())AppendMenuW(menu,MF_STRING|MF_GRAYED,0,L"登録なし");ShellPopup(menu,GetDlgItem(app.shellPane,id),[&](UINT n){if(n>=1000&&n-1000<lists.size()){if(GuiShellManaging()){MessageBoxW(app.window,L"編集モードをOFFにしてから選択してください。",L"マイリスト",MB_OK);return;}mylist::ViewList(lists[n-1000].id);}});}catch(...){DestroyMenu(menu);}return true;}
     if(id==7022){mylist::Show(app.window,SelectedFiles(),{},true);return true;}
     if(id==7030){auto menu=CreatePopupMenu();for(size_t i=0;i<app.recent.size();++i)AppendMenuW(menu,MF_STRING,1000+i,app.recent[i].c_str());ShellPopup(menu,GetDlgItem(app.shellPane,id),[](UINT n){if(n>=1000&&n-1000<app.recent.size())LoadAddress(app.recent[n-1000]);});return true;}
@@ -207,7 +218,7 @@ void GuiShellLayout(){
     int pw=std::max(40L,area.right-area.left-GetSystemMetrics(SM_CXVSCROLL)-16),ph=std::max(1L,pane.bottom);
     shellViewport=ph;int& scroll=shellScroll[cat];int y=8;
     // Compute extent before placing controls, so scrolling cannot strand a row.
-    int desired=cat==0?22*(bh+gap)+40:cat==1?12*(bh+gap)+200:cat==2?(GuiShellManaging()?13*(bh+gap)+340:4*(bh+gap)):0;
+    int desired=cat==0?22*(bh+gap)+40:cat==1?12*(bh+gap)+200:cat==2?(mylist::Active()?(GuiShellManaging()?14*(bh+gap)+340:9*(bh+gap)+150):7*(bh+gap)):0;
     if(cat==3){for(auto state:std::vector<std::pair<int,bool>>{{2,app.saveHistory},{3,app.autoBackup},{6,app.darkTheme},{13,app.residentMode},{14,app.residentOcr},{15,app.idLinks}})SendDlgItemMessageW(app.shellPane,7400+state.first,BM_SETCHECK,state.second?BST_CHECKED:BST_UNCHECKED,0);for(int g=0;g<6;++g){desired+=bh+gap;for(auto& row:shellRows)if(row.category==3&&row.group==g&&(app.settingsSections&(1<<g)))desired+=bh+gap;}}
     shellExtent=desired;scroll=std::clamp(scroll,0,std::max(0,desired-ph));
     auto place=[&](HWND h,int hgt=0){if(!hgt)hgt=bh;ShellMove(h,8,y-scroll,pw,hgt);y+=hgt+gap;};
@@ -228,15 +239,17 @@ void GuiShellLayout(){
         }
         y+=bh+gap;
     }else if(cat==1){SetDlgItemTextW(app.shellPane,7100,app.hideFileNames?L"表示切替：B":L"表示切替：A");for(auto& row:shellRows)if(row.category==cat)place(row.h);SendDlgItemMessageW(app.shellPane,7101,BM_SETCHECK,app.autoThumbnails?BST_CHECKED:BST_UNCHECKED,0);SendDlgItemMessageW(app.shellPane,7102,BM_SETCHECK,app.showBackupImages?BST_CHECKED:BST_UNCHECKED,0);const int modes[]{0,1,2,4,5,6};for(int i=0;i<6;++i){SendDlgItemMessageW(app.shellPane,7110+i,BM_SETCHECK,app.categoryMode==modes[i]?BST_CHECKED:BST_UNCHECKED,0);EnableWindow(GetDlgItem(app.shellPane,7110+i),!i||app.mdbEnabled);}
-    }else if(cat==2){SetDlgItemTextW(app.shellPane,ShellManage,GuiShellManaging()?L"編集モード：ON":L"編集モード：OFF");for(auto& row:shellRows)if(row.category==cat)place(row.h);
+    }else if(cat==2){SetDlgItemTextW(app.shellPane,ShellManage,GuiShellManaging()?L"編集モード：ON":L"編集モード：OFF");for(auto& row:shellRows)if(row.category==cat&&!(row.id>=7023&&row.id<=7026&&mylist::Active()))place(row.h);
     }else if(cat==3){for(int g=0;g<6;++g){auto header=GetDlgItem(app.shellPane,7600+g);auto label=Text(header);if(label.size()>2&&label[1]==L' ')label=label.substr(2);SetWindowTextW(header,((app.settingsSections&(1<<g)?L"▼ ":L"▶ ")+label).c_str());place(header);if(app.settingsSections&(1<<g))for(auto& row:shellRows)if(row.category==cat&&row.group==g)place(row.h);}}
     auto bar=GetDlgItem(app.shellPane,3050);if(bar){if(cat==1&&!collapsed){RECT region{8,y-scroll,pw+8,y-scroll+200};LayoutCategoryBar(region);y=region.top+scroll+8;}else ShowWindow(bar,SW_HIDE);}
     ShowWindow(app.side,!collapsed&&cat==4?SW_SHOW:SW_HIDE);if(!collapsed&&cat==4){ShellMove(app.side,0,0,pane.right,pane.bottom);LayoutSideView();}
+    bool blink=GuiShellManaging()&&!collapsed;
+    if(blink!=editBlinkRunning){editBlinkRunning=blink;editBlink=blink;if(blink)SetTimer(app.shellPane,EditBlinkTimer,500,nullptr);else KillTimer(app.shellPane,EditBlinkTimer);InvalidateRect(GetDlgItem(app.shellPane,ShellManage),nullptr,FALSE);}
     desired=std::max(desired,y);SCROLLINFO si{sizeof(si),SIF_RANGE|SIF_PAGE|SIF_POS};si.nMax=std::max(0,desired-1);si.nPage=ph;si.nPos=scroll;SetScrollInfo(app.shellPane,SB_VERT,&si,TRUE);ShowScrollBar(app.shellPane,SB_VERT,cat!=4&&desired>ph);
     MoveWindow(app.list,shellContent.left,shellContent.top,std::max(1L,shellContent.right-shellContent.left),std::max(1L,shellContent.bottom-shellContent.top),FALSE);
     ShellMove(app.status,8,height-status-4,width-16,status);
     if(app.autoThumbnails){int available=std::max(64L,shellContent.right-shellContent.left-GetSystemMetrics(SM_CXVSCROLL)-4);int tileGap=app.hideFileNames?2:8,span=256+tileGap,columns=std::max(1,(available+span-1)/span),desiredWidth=std::clamp(available/columns-tileGap,64,256);if(desiredWidth!=app.thumbnailWidth){app.thumbnailWidth=desiredWidth;SetTimer(app.window,ZoomTimer,150,nullptr);}}
-    ArrangeImages();SyncBackdrop();mylist::LayoutEmbedded();SetWindowPos(app.shellToggle,HWND_TOP,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);shellLaying=false;
+    ArrangeImages();SyncBackdrop();mylist::LayoutEmbedded();mylist::UpdateWindowTitle();SetWindowPos(app.shellToggle,HWND_TOP,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);shellLaying=false;
 }
 
 bool GuiShellInput(const MSG& message){
@@ -257,12 +270,15 @@ bool GuiShellInput(const MSG& message){
 
 // Bounded smoke check for the changed UI only; no benchmarks or full regression.
 int GuiShellTest(){
+    bool titleOnly=std::wstring(GetCommandLineW()).find(L"--mylist-title-test")!=std::wstring::npos;
+    bool categoryOnly=std::wstring(GetCommandLineW()).find(L"--mylist-category-test")!=std::wstring::npos;
+    bool registrationOnly=std::wstring(GetCommandLineW()).find(L"--mylist-registration-test")!=std::wstring::npos;
     bool captionOnly=std::wstring(GetCommandLineW()).find(L"--grid-caption-test")!=std::wstring::npos;
     bool viewerPolishOnly=std::wstring(GetCommandLineW()).find(L"--viewer-polish-test")!=std::wstring::npos;
     bool folderRefreshOnly=std::wstring(GetCommandLineW()).find(L"--folder-refresh-test")!=std::wstring::npos;
     bool informationThemeOnly=std::wstring(GetCommandLineW()).find(L"--information-theme-test")!=std::wstring::npos;
     bool bookmarkOnly=std::wstring(GetCommandLineW()).find(L"--bookmark-icon-test")!=std::wstring::npos;
-    auto root=AppDirectory();fs::create_directories(root);std::ofstream report(root/(captionOnly?L"grid-caption-result.txt":viewerPolishOnly?L"viewer-polish-result.txt":folderRefreshOnly?L"folder-refresh-result.txt":bookmarkOnly?L"bookmark-icon-result.txt":informationThemeOnly?L"information-theme-result.txt":L"shell-ui-result.txt"));
+    auto root=AppDirectory();fs::create_directories(root);std::ofstream report(root/(titleOnly?L"mylist-title-result.txt":categoryOnly?L"mylist-category-result.txt":registrationOnly?L"mylist-registration-result.txt":captionOnly?L"grid-caption-result.txt":viewerPolishOnly?L"viewer-polish-result.txt":folderRefreshOnly?L"folder-refresh-result.txt":bookmarkOnly?L"bookmark-icon-result.txt":informationThemeOnly?L"information-theme-result.txt":L"shell-ui-result.txt"));
     auto check=[&](bool good,const char* label){report<<(good?"PASS: ":"FAIL: ")<<label<<std::endl;if(!good)throw std::runtime_error(label);};
     try{
         ShowWindow(app.window,SW_SHOWNOACTIVATE);app.darkTheme=false;ApplyTheme();
@@ -271,6 +287,9 @@ int GuiShellTest(){
         auto photos=root/L"shell-photos";fs::create_directories(photos);auto photo=photos/L"fixture.png";
         auto res=FindResourceW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(2001),RT_RCDATA);check(res!=nullptr,"embedded image fixture available");{std::ofstream out(photo,std::ios::binary);out.write(static_cast<const char*>(LockResource(LoadResource(GetModuleHandleW(nullptr),res))),SizeofResource(GetModuleHandleW(nullptr),res));}
         OpenFolder(photos.wstring());wait([&]{return !app.folderPending&&app.files.size()==1;});ListView_SetItemState(app.list,0,LVIS_SELECTED|LVIS_FOCUSED,LVIS_SELECTED|LVIS_FOCUSED);FlushSelectionUpdate();wait([&]{return app.metadataReady;});
+        if(titleOnly){mylist::TitleUiTest(report);report<<"ALL PASSED"<<std::endl;return 0;}
+        if(categoryOnly){mylist::CategoryUiTest(photo,report);report<<"ALL PASSED"<<std::endl;return 0;}
+        if(registrationOnly){mylist::RegistrationUiTest(photo,report);report<<"ALL PASSED"<<std::endl;return 0;}
         if(captionOnly){
             GuiShellSelect(0);app.hideFileNames=false;ApplyThumbnailSize(true);
             auto verify=[&](HWND list){
@@ -389,7 +408,7 @@ int GuiShellTest(){
                 GuiShellSelect(0);
                 check(!IsWindowVisible(h)&&IsWindowVisible(app.list)&&!GuiShellManaging(),"file category restores browsing");
                 GuiShellSelect(2);
-                check(IsWindowVisible(h)&&!IsWindowVisible(app.list)&&GuiShellManaging(),"mylist category restores the same editor");
+                check(!IsWindow(h)&&IsWindowVisible(app.list)&&!GuiShellManaging(),"returning to mylist category keeps editing OFF after File navigation");
                 mylist::EndEditing();
             },false,true);
             check(Text(GetDlgItem(app.shellPane,ShellManage))==L"編集モード：OFF"&&IsWindowVisible(app.list),"editing toggle restores OFF");

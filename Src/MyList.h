@@ -38,7 +38,7 @@ public:
     Store(const Store&)=delete;
     std::vector<List> Lists();std::vector<Item> Items(Id,int order=0);Item Get(Id);
     Id Create(const std::wstring&,Playback={});void Rename(Id,const std::wstring&);void RemoveList(Id);
-    void Settings(Id,const Playback&);void Add(Id,const std::vector<std::wstring>&,Progress&);
+    void Settings(Id,const Playback&);size_t Add(Id,const std::vector<std::wstring>&,Progress&);
     void RemoveItem(Id);void Move(Id,int);void Specify(Id,const std::filesystem::path&,Progress&);
     void SpecifyMany(const std::vector<std::pair<Id,std::wstring>>&,Progress&);
     bool Current(Id,Id);bool CacheItem(Id,Progress&);void DropCache(Id);void Restore(Id,const std::filesystem::path&,Progress&);
@@ -62,7 +62,10 @@ std::wstring ImageDate(const std::filesystem::path&);
 void ExportZip(Store&,Id,const std::filesystem::path&,const SevenZipOptions&,const std::wstring&,Progress&);
 Id ImportZip(Store&,const std::filesystem::path&,const std::filesystem::path&,const SevenZipOptions&,const std::wstring&,Progress&);
 bool ZipNeedsPassword(const std::filesystem::path&);
-void Show(HWND,const std::vector<std::wstring>& add={},const std::function<void(HWND)>& inspect={},bool createSelected=false,bool embeddedTest=false);
+void Show(HWND,const std::vector<std::wstring>& add={},const std::function<void(HWND)>& inspect={},bool createSelected=false,bool embeddedTest=false,bool browsing=false,int initialAction=0);
+bool Editing();bool Active();void ToggleEditing();void CategoryAction(int);bool LeaveForFiles();
+void UpdateWindowTitle();void TitleUiTest(std::ostream&);
+void CategoryUiTest(const std::filesystem::path&,std::ostream&);
 std::vector<List> RegistrationLists();
 void RegisterSelected(HWND,Id,const std::vector<std::wstring>&,const std::function<void(HWND)>& inspect={});
 void ToolbarMenu(HWND);void LayoutEmbedded();
@@ -76,6 +79,7 @@ bool EnsureMemory(HWND,uint64_t,const std::function<bool()>& decision={});
 bool Close();void ShowCacheConfiguration(HWND);std::wstring CacheUsage();
 std::wstring ManagementStatus();int GalleryUiTest();
 bool DrawManagementGrid(NMHDR*,LRESULT&);
+void RegistrationUiTest(const std::filesystem::path&,std::ostream&);
 bool EditBulk(HWND,const std::shared_ptr<Store>&,const std::vector<Item>&,const std::function<void(HWND)>& inspect={});
 void RunTests(const std::filesystem::path&,std::ostream&);int UiTest();
 }
