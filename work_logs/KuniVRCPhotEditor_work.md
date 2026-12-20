@@ -19,6 +19,8 @@
 
 ## 現在の実装・検証状況
 
+- v0.30.0 GUIサンプル：提供された実画面6点をImages/gui-v0.30.0へ掲載。READMEを更新し、[画面一覧](../Documents/GUI_SAMPLES.md)を追加。旧版画像は履歴資料として保持。アドレス欄のみぼかし、領域外の全画素一致、他5枚の共有元とのファイル一致、ローカルリンクとgit diff --checkを確認。文書・画像のみで版番号／製品コード／Stableは変更せず、ビルド・動作試験・commit／pushなし。
+
 - 現行v0.30.0：マイリストカテゴリで選択リスト名をタイトルへ追加し、ON／OFF・切替・名前変更・削除に追従。名前は全文をWindowsへ渡し、カテゴリ移動・未選択時は通常タイトルに戻す。Debugの対象限定 --mylist-title-test はALL PASSED。幅別の目視・全体試験・詳細計測なし。Stable変更・commit／pushなし。
 
 - v0.29.0の記録：マイリストカテゴリのOFF時に画像／再生／ZIP／容量設定を利用可能とし、通常一覧の選択を既存処理へ接続。ONの明示的名前変更と赤／テーマ背景色の点滅、Fileカテゴリへの通常ディレクトリ復帰を追加。Debugの対象限定 --mylist-category-test はALL PASSED。全体試験・詳細計測・ZIP全経路確認なし。Stable変更・commit／pushなし。

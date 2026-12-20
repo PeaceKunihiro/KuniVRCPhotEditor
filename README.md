@@ -25,13 +25,26 @@ VRChatの写真を閲覧・整理し、メタデータを編集するWindows用�
 
 写真やプレビューをダブルクリックすると、Windowsフォト、画像形式の既定アプリ、指定EXEの順に起動を試みます。Windowsフォトを開く際は、取得できた同じフォルダー内の近隣画像情報も渡します。前後移動の可否はWindowsフォト側に依存し、現行環境での動作は未確認です。必要に応じて本アプリの一覧で画像を選び直してください。
 
-## 参考画面
+## GUIサンプル（開発版 v0.30.0）
 
-以下は旧版の画面です。v0.27.0の実画面は未取得のため、差し替えは保留しています。[配置別の参考画面](Documents/GUI_RENEWAL_IMPLEMENTATION.md#保存画面)
+以下は開発版v0.30.0の実画面です。Stable収録版とは表示や機能が異なる場合があります。ファイル画面のアドレス欄はぼかしています。
 
-![v0.18.0 ファイルカテゴリ](Images/gui-v0.18.0-file-light.png)
+![v0.30.0 ファイルカテゴリ・通常表示（アドレス欄をぼかし処理）](Images/gui-v0.30.0/file-path-blurred.png)
 
-![v0.6.6 UIサンプル（パスをぼかし処理）](Images/KuniVRCPhotEditor_v0.6.6_UI.png)
+<details>
+<summary>マイリスト編集と画像情報の画面</summary>
+
+マイリスト編集：リスト名のタイトル表示、登録順、名前変更と各種操作。
+
+![v0.30.0 マイリスト編集](Images/gui-v0.30.0/mylist.webp)
+
+画像情報：ナイトモードのプレビューとシンプル表示。
+
+![v0.30.0 画像情報・ナイトモード](Images/gui-v0.30.0/image-information.webp)
+
+</details>
+
+[6種類の画面一覧（表示・設定・背景カスタマイズを含む）](Documents/GUI_SAMPLES.md) ｜ [旧版の参考画面](Documents/GUI_RENEWAL_IMPLEMENTATION.md#保存画面)
 
 ## 関連資料
 
