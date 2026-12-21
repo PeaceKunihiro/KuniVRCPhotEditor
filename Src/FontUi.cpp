@@ -1,17 +1,19 @@
 #include "ViewerRuntime.h"
 #include <set>
 #include <windowsx.h>
+bool ShowUiPresetManager(HWND,const UiColors&,const ObservationColors&);
 namespace {
-struct FontOwner {std::map<std::pair<std::wstring,int>,HFONT> fonts;~FontOwner(){for(auto& item:fonts)DeleteObject(item.second);}} owner;
+constexpr int Presets=2980;
+struct FontOwner {std::map<std::pair<std::wstring,int>,HFONT> fonts,bold;~FontOwner(){for(auto& item:fonts)DeleteObject(item.second);for(auto& item:bold)DeleteObject(item.second);}} owner;
 constexpr int Family=2701,Size=2702,Defaults=2703;
-const wchar_t* Warning=L"フォントやサイズの変更により、文字の欠けやレイアウトの崩れが生じる場合があります。表示確認は既定フォント・10ptのみです。";
+const wchar_t* Warning=L"フォントやサイズの変更により、文字の欠けやレイアウトの崩れが生じる場合があります。表示確認は既定フォント・12ptのみです。";
 constexpr int ObservationRows=10, ColorRows=ObservationRows+UiColorCount;
 int ColorCell(int mode,int row){return row<ObservationRows?mode*ObservationRows+row:20+mode*UiColorCount+row-ObservationRows;}
 int ColorEdit(int cell){return cell<20?2800+cell:2940+cell-20;}
 int ColorSwatch(int cell){return cell<20?2820+cell:2960+cell-20;}
 struct DialogState {
     std::function<void(HWND)> inspect;std::wstring name;int pt=12;std::exception_ptr error;ObservationColors colors=DefaultObservationColors();
-    UiColors uiColors=DefaultUiColors();
+    UiColors uiColors=DefaultUiColors();bool presetEditor=false;
     uint32_t& Color(int mode,int row){return row<ObservationRows?colors[mode][row]:uiColors[mode][row-ObservationRows];}
     int scroll=0,extent=0,viewport=0,wheel=0;bool layout=false,ready=false;
 };
@@ -23,7 +25,7 @@ void LayoutFontDialog(HWND h){
     int swatch=std::max(22,UiLineHeight()+2),edit=std::max(92,UiTextWidth(L"#FFFFFF")+14),column=swatch+gap+edit,label=std::max(160,UiTextWidth(L"コンテンツ ユーザーID")+8);
     bool stacked=width<pad*2+label+column*2+gap;
     int stride=stacked?line+2*(row+gap)+gap:row+gap;
-    int tableTop=3*(row+gap)+line+pad;
+    int tableTop=4*(row+gap)+line+pad;
     state->extent=tableTop+ColorRows*stride+line+gap+UiLineHeight()*3+pad;
     state->scroll=std::clamp(state->scroll,0,std::max(0,state->extent-state->viewport));
     SCROLLINFO info{sizeof(info),SIF_RANGE|SIF_PAGE|SIF_POS|SIF_DISABLENOSCROLL};info.nMax=state->extent-1;info.nPage=state->viewport;info.nPos=state->scroll;SetScrollInfo(h,SB_VERT,&info,TRUE);
@@ -35,6 +37,7 @@ void LayoutFontDialog(HWND h){
     };
     place(2740,pad,pad,width-pad*2,line);place(Family,pad,pad+row+gap,width-pad*2,row,true);
     place(2741,pad,pad+2*(row+gap),std::min(220,width/2),row);place(Size,width/2,pad+2*(row+gap),std::min(140,width/2-pad),row,true);
+    place(Presets,pad,pad+3*(row+gap),width-pad*2,row);
     place(2742,pad,tableTop-line,stacked?width-pad*2:label,line);
     for(int mode=0;mode<2;++mode){ShowWindow(GetDlgItem(h,2743+mode),stacked?SW_HIDE:SW_SHOW);if(!stacked)place(2743+mode,pad+label+mode*(column+gap),tableTop-line,column,line);}
     for(int rowIndex=0;rowIndex<ColorRows;++rowIndex){
@@ -74,7 +77,7 @@ void PaintSwatch(HWND dialog,DRAWITEMSTRUCT* draw){
 INT_PTR CALLBACK FontDialog(HWND h,UINT m,WPARAM wp,LPARAM lp){
     auto state=reinterpret_cast<DialogState*>(GetWindowLongPtrW(h,DWLP_USER));
     if(m==WM_INITDIALOG){
-        state=reinterpret_cast<DialogState*>(lp);SetWindowLongPtrW(h,DWLP_USER,lp);SetWindowTextW(h,L"フォント");
+        state=reinterpret_cast<DialogState*>(lp);SetWindowLongPtrW(h,DWLP_USER,lp);SetWindowTextW(h,state->presetEditor?L"プリセットの配色編集":L"フォント");
         auto control=[&](const wchar_t* type,const wchar_t* text,DWORD style,int id){auto child=CreateWindowExW(0,type,text,WS_CHILD|WS_VISIBLE|style,0,0,1,1,h,reinterpret_cast<HMENU>(INT_PTR(id)),GetModuleHandleW(nullptr),nullptr);SendMessageW(child,WM_SETFONT,reinterpret_cast<WPARAM>(UiFont()),FALSE);SetWindowSubclass(child,FontFocusProc,617,0);return child;};
         control(L"STATIC",L"アプリ内の文字表示に使用するフォントとサイズ",0,2740);
         auto fonts=control(L"COMBOBOX",L"",CBS_DROPDOWNLIST|CBS_OWNERDRAWFIXED|CBS_HASSTRINGS|WS_TABSTOP|WS_VSCROLL,Family);
@@ -83,6 +86,8 @@ INT_PTR CALLBACK FontDialog(HWND h,UINT m,WPARAM wp,LPARAM lp){
         int selected=0,i=1;for(auto& name:families){auto label=L"フォント："+name;SendMessageW(fonts,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(label.c_str()));if(_wcsicmp(name.c_str(),state->name.c_str())==0)selected=i;++i;}SendMessageW(fonts,CB_SETCURSEL,selected,0);
         control(L"STATIC",L"フォントサイズ（pt）",0,2741);
         auto sizes=control(L"COMBOBOX",L"",CBS_DROPDOWNLIST|CBS_OWNERDRAWFIXED|CBS_HASSTRINGS|WS_TABSTOP,Size);for(int n=10;n<=24;n+=2){auto text=std::to_wstring(n);SendMessageW(sizes,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(text.c_str()));}SendMessageW(sizes,CB_SETCURSEL,(state->pt-10)/2,0);
+        control(L"BUTTON",L"プリセット…",WS_TABSTOP,Presets);
+        if(state->presetEditor){EnableWindow(fonts,FALSE);EnableWindow(sizes,FALSE);EnableWindow(GetDlgItem(h,Presets),FALSE);}
         control(L"STATIC",L"色設定（#RRGGBB）",0,2742);control(L"STATIC",L"標準",0,2743);control(L"STATIC",L"ナイトモード",0,2744);
         const wchar_t* labels[]{L"日時（日付）",L"時刻",L"コンテンツ（通常）",L"コンテンツ URL",L"コンテンツ ユーザーID",L"タグ join",L"タグ leave",L"タグ world",L"タグ movie",L"タグ other",
             L"メインUI 背景",L"メインUI 文字",L"メインUI 選択背景",L"メインUI 選択文字",
@@ -115,6 +120,7 @@ INT_PTR CALLBACK FontDialog(HWND h,UINT m,WPARAM wp,LPARAM lp){
     if(m==WM_CTLCOLORSTATIC||m==WM_CTLCOLOREDIT||m==WM_CTLCOLORLISTBOX||m==WM_CTLCOLORBTN)return ThemeControlColor(reinterpret_cast<HDC>(wp),reinterpret_cast<HWND>(lp));
     if(m==WM_COMMAND){
         int id=LOWORD(wp);if(HIWORD(wp)==EN_CHANGE&&((id>=2800&&id<2820)||(id>=2940&&id<2940+2*UiColorCount))){InvalidateRect(GetDlgItem(h,ColorSwatch(id<2820?id-2800:id-2940+20)),nullptr,TRUE);return TRUE;}
+        if(id==Presets){try{DialogState values;for(int mode=0;mode<2;++mode)for(int row=0;row<ColorRows;++row)values.Color(mode,row)=ParseObservationRgb(Text(GetDlgItem(h,ColorEdit(ColorCell(mode,row)))));if(ShowUiPresetManager(h,values.uiColors,values.colors)){state->uiColors=app.uiColors;state->colors=app.observationColors;for(int mode=0;mode<2;++mode)for(int row=0;row<ColorRows;++row)SetDlgItemTextW(h,ColorEdit(ColorCell(mode,row)),FormatObservationRgb(state->Color(mode,row)).c_str());ApplyDialogTheme(h);}}catch(const winrt::hresult_error& e){SetDlgItemTextW(h,2899,e.message().c_str());}catch(const std::exception& e){SetDlgItemTextW(h,2899,winrt::to_hstring(e.what()).c_str());}return TRUE;}
         if(id==Defaults){SendDlgItemMessageW(h,Family,CB_SETCURSEL,0,0);SendDlgItemMessageW(h,Size,CB_SETCURSEL,1,0);
             DialogState defaults;for(int mode=0;mode<2;++mode)for(int row=0;row<ColorRows;++row)SetDlgItemTextW(h,ColorEdit(ColorCell(mode,row)),FormatObservationRgb(defaults.Color(mode,row)).c_str());SetDlgItemTextW(h,2899,L"");return TRUE;}
         if(id==IDCANCEL){EndDialog(h,IDCANCEL);return TRUE;}
@@ -129,6 +135,9 @@ INT_PTR CALLBACK FontDialog(HWND h,UINT m,WPARAM wp,LPARAM lp){
     if(m==WM_CLOSE){EndDialog(h,IDCANCEL);return TRUE;}return FALSE;
 }
 }
+#include "UiPresets.inl"
+
+HFONT UiBoldFont(){auto key=std::make_pair(app.fontName,app.fontPt);auto found=owner.bold.find(key);if(found!=owner.bold.end())return found->second;LOGFONTW lf{};GetObjectW(UiFont(),sizeof(lf),&lf);lf.lfWeight=FW_BOLD;auto font=CreateFontIndirectW(&lf);if(!font)return UiFont();owner.bold.emplace(key,font);return font;}
 HFONT UiFont(){
     auto key=std::make_pair(app.fontName,app.fontPt);auto found=owner.fonts.find(key);if(found!=owner.fonts.end())return found->second;
     LOGFONTW lf{};GetObjectW(GetStockObject(DEFAULT_GUI_FONT),sizeof(lf),&lf);auto dc=GetDC(nullptr);lf.lfHeight=-MulDiv(app.fontPt,GetDeviceCaps(dc,LOGPIXELSY),72);ReleaseDC(nullptr,dc);lf.lfWidth=0;

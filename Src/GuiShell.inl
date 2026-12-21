@@ -6,6 +6,7 @@ constexpr int ShellTab=7000,ShellToggle=7010,ShellManage=7020;
 constexpr int RefreshLabel=7041,RefreshMinutes=7042,RefreshUnit=7043,RefreshEnabled=7044;
 struct ShellRow {int category,id,group;HWND h;};
 std::vector<ShellRow> shellRows;
+struct ShellHeading{int category,id;HWND h;};std::vector<ShellHeading> shellHeadings;
 std::array<HWND,5> shellTabs{};
 std::array<int,5> shellScroll{};
 RECT shellContent{},shellPanel{};
@@ -141,6 +142,7 @@ void GuiShellCreate(){
     ShellAdd(1,7100,L"表示切替：A/B");ShellAdd(1,7101,L"サムネイルサイズ自動化",-1,BS_AUTOCHECKBOX);ShellAdd(1,7102,L"AB_を含む画像を表示",-1,BS_AUTOCHECKBOX);ShellAdd(1,7103,L"並べ替え ▼");
     const wchar_t* modes[]{L"分類なし",L"タグ別",L"人物別",L"ワールド別",L"グループ別",L"撮影者別"};for(int i=0;i<6;++i)ShellAdd(1,7110+i,modes[i],-1,BS_RADIOBUTTON|BS_PUSHLIKE);ShellAdd(1,7120,L"閲覧状態をリセット");
     ShellAdd(2,ShellManage,L"編集モード：OFF",-1,BS_OWNERDRAW);ShellAdd(2,7021,L"マイリスト一覧 ▼");ShellAdd(2,7022,L"新しいリストを作成…");ShellAdd(2,7023,L"画像 ▼");ShellAdd(2,7024,L"再生 ▼");ShellAdd(2,7025,L"ZIP ▼");ShellAdd(2,7026,L"容量設定");
+    for(auto group:std::vector<std::tuple<int,int,const wchar_t*>>{{0,7700,L"移動"},{0,7701,L"ブックマーク"},{0,7702,L"履歴・バックアップ"},{0,7703,L"検索"},{0,7704,L"配置・更新"},{1,7710,L"表示方法"},{1,7711,L"並べ替え"},{1,7712,L"分類"}}){auto c=CreateWindowExW(0,L"STATIC",std::get<2>(group),WS_CHILD|SS_NOPREFIX,0,0,1,1,app.shellPane,reinterpret_cast<HMENU>(INT_PTR(std::get<1>(group))),wc.hInstance,nullptr);SendMessageW(c,WM_SETFONT,reinterpret_cast<WPARAM>(UiBoldFont()),FALSE);shellHeadings.push_back({std::get<0>(group),std::get<1>(group),c});}
     const wchar_t* groups[]{L"外観設定",L"記録・OCR",L"保存・バックアップ",L"キャッシュ",L"パフォーマンス",L"ヘルプ・バージョン情報"};
     for(int i=0;i<6;++i)ShellAdd(3,7600+i,groups[i]);
     for(auto e:std::vector<std::tuple<int,int,const wchar_t*>>{{0,19,L"背景画像…"},{0,20,L"背景画像を解除"},{0,18,L"フォント…"},{0,6,L"ナイトモード"},{0,15,L"ページを開くボタン"},{1,8,L"記録設定…"},{1,13,L"常駐モード"},{1,14,L"常駐OCR（次回記録開始から）"},{2,25,L"画像アプリ起動設定…"},{2,22,L"エクスポート設定…"},{2,2,L"フォルダー履歴保存"},{2,3,L"自動バックアップ"},{2,4,L"バックアップ作成数上限…"},{2,5,L"バックアップ削除…"},{2,21,L"旧バックアップを移行…"},{3,1,L"キャッシュ設定…"},{4,24,L"パフォーマンス…"},{5,101,L"更新確認…"},{5,102,L"簡単な使い方…"},{5,103,L"ライセンス情報…"}}){int action=std::get<1>(e);bool toggle=action==2||action==3||action==6||action==13||action==14||action==15;ShellAdd(3,7400+action,std::get<2>(e),std::get<0>(e),toggle?BS_AUTOCHECKBOX:BS_PUSHBUTTON);}
@@ -188,26 +190,26 @@ bool GuiShellCommand(WPARAM w,LPARAM){
 }
 void GuiShellLayout(){
     if(!app.shellPane||!app.list||!app.status||shellLaying)return;
-    shellLaying=true;UiRepaintBatch repaint(app.window);
+    shellLaying=true;RefreshUiCaption();UiRepaintBatch repaint(app.window);
     RECT client{};GetClientRect(app.window,&client);int width=client.right,height=client.bottom,status=std::max(24,UiLineHeight()+4),bh=UiControlHeight(),gap=6;
     bool collapsed=app.shellCollapsed||app.layout==L"none";auto edge=app.layout==L"none"?app.shellEdge:app.layout;
     if(app.layout!=L"none")app.shellEdge=app.layout;
-    int rail=std::max(52,UiControlHeight()+16),tabH=std::max(24,std::min(std::max(52,bh*2),(height-status-16)/5)),toggle=32;
-    shellContent={8,8,width-8,height-status-8};RECT area=shellContent;
+    int rail=64,tabH=std::max(24,std::min(std::max(76,bh*2),(height-status-16)/5)),toggle=32;
+    int caption=UiCaptionHeight();shellContent={8,caption+8,width-8,height-status-8};RECT area=shellContent;
     if(!collapsed){if(edge==L"bottom"){int size=std::clamp(app.sideHeight,160,std::max(160,height-status-180));area.top=area.bottom-size;shellContent.bottom=area.top-8;area.top+=rail;}
         else{int size=std::clamp(app.sideWidth,280,std::max(280,width-360));if(edge==L"left"){area.right=area.left+size;shellContent.left=area.right+8;area.right-=rail;}else{area.left=area.right-size;shellContent.right=area.left-8;area.right-=rail;}}}
     shellPanel=area;
     ShellMove(app.shellPane,area.left,area.top,area.right-area.left,area.bottom-area.top,!collapsed);
-    int railStart=edge==L"bottom"?shellContent.bottom+8:8;
-    for(int i=0;i<5;++i){auto h=shellTabs[i];SendMessageW(h,BM_SETCHECK,i==app.shellCategory?BST_CHECKED:BST_UNCHECKED,0);if(edge==L"bottom")ShellMove(h,8+i*(width-16)/5,railStart,(width-16)/5,rail,!collapsed);else ShellMove(h,area.right,8+i*tabH,rail,tabH,!collapsed);}
+    int railStart=edge==L"bottom"?shellContent.bottom+8:caption+8;
+    for(int i=0;i<5;++i){auto h=shellTabs[i];SendMessageW(h,BM_SETCHECK,i==app.shellCategory?BST_CHECKED:BST_UNCHECKED,0);if(edge==L"bottom")ShellMove(h,8+i*(width-16)/5,railStart,(width-16)/5,rail,!collapsed);else ShellMove(h,area.right,caption+8+i*tabH,rail,tabH,!collapsed);}
     int tx=edge==L"left"?0:width-toggle,ty=(height-status-toggle)/2;
     if(edge==L"bottom"){tx=(width-toggle)/2;ty=height-status-toggle;}
-    app.splitter=collapsed?RECT{}:edge==L"bottom"?RECT{8,shellContent.bottom,width-8,shellContent.bottom+8}:edge==L"left"?RECT{shellContent.left-8,8,shellContent.left,height-status-8}:RECT{shellContent.right,8,shellContent.right+8,height-status-8};
+    app.splitter=collapsed?RECT{}:edge==L"bottom"?RECT{8,shellContent.bottom,width-8,shellContent.bottom+8}:edge==L"left"?RECT{shellContent.left-8,caption+8,shellContent.left,height-status-8}:RECT{shellContent.right,caption+8,shellContent.right+8,height-status-8};
     // Expanded: follow the shared boundary. Collapsed: keep the recovery control at the window edge.
     if(!collapsed){tx=(app.splitter.left+app.splitter.right-toggle)/2;ty=(app.splitter.top+app.splitter.bottom-toggle)/2;}
     SetWindowTextW(app.shellToggle,edge==L"bottom"?L"∨":edge==L"left"?L"＜":L"＞");ShellMove(app.shellToggle,tx,ty,toggle,toggle);
     for(int id:{Bookmarks,Options,Help,ViewMenu,CategoryMenu,SortMenu,MyListsMenu,ResetView})ShowWindow(AppControl(id),SW_HIDE);
-    for(auto& row:shellRows)ShowWindow(row.h,SW_HIDE);
+    for(auto& row:shellRows)ShowWindow(row.h,SW_HIDE);for(auto& heading:shellHeadings)ShowWindow(heading.h,SW_HIDE);
     if(app.shellCategory!=0)for(int id:{RefreshLabel,RefreshMinutes,RefreshUnit,RefreshEnabled})ShowWindow(GetDlgItem(app.shellPane,id),SW_HIDE);
     for(int id:{HistoryBack,HistoryForward,OpenPath,Browse,PathEdit,RecordToggle,RecordIndicator,SearchEdit,SearchMode,SearchButton,Placement})ShowWindow(AppControl(id),SW_HIDE);
     ShowWindow(app.history,SW_HIDE);
@@ -218,16 +220,19 @@ void GuiShellLayout(){
     int pw=std::max(40L,area.right-area.left-GetSystemMetrics(SM_CXVSCROLL)-16),ph=std::max(1L,pane.bottom);
     shellViewport=ph;int& scroll=shellScroll[cat];int y=8;
     // Compute extent before placing controls, so scrolling cannot strand a row.
-    int desired=cat==0?22*(bh+gap)+40:cat==1?12*(bh+gap)+200:cat==2?(mylist::Active()?(GuiShellManaging()?14*(bh+gap)+340:9*(bh+gap)+150):7*(bh+gap)):0;
+    int desired=cat==0?27*(bh+gap)+40:cat==1?15*(bh+gap)+200:cat==2?(mylist::Active()?(GuiShellManaging()?14*(bh+gap)+340:9*(bh+gap)+150):7*(bh+gap)):0;
     if(cat==3){for(auto state:std::vector<std::pair<int,bool>>{{2,app.saveHistory},{3,app.autoBackup},{6,app.darkTheme},{13,app.residentMode},{14,app.residentOcr},{15,app.idLinks}})SendDlgItemMessageW(app.shellPane,7400+state.first,BM_SETCHECK,state.second?BST_CHECKED:BST_UNCHECKED,0);for(int g=0;g<6;++g){desired+=bh+gap;for(auto& row:shellRows)if(row.category==3&&row.group==g&&(app.settingsSections&(1<<g)))desired+=bh+gap;}}
     shellExtent=desired;scroll=std::clamp(scroll,0,std::max(0,desired-ph));
     auto place=[&](HWND h,int hgt=0){if(!hgt)hgt=bh;ShellMove(h,8,y-scroll,pw,hgt);y+=hgt+gap;};
-    if(cat==0){int button=(pw-3*gap)/4;int ids[]{HistoryBack,HistoryForward,7037,OpenPath};for(int i=0;i<4;++i)ShellMove(i==2?GetDlgItem(app.shellPane,7037):AppControl(ids[i]),8+i*(button+gap),y-scroll,button,bh);y+=bh+gap;
+    auto heading=[&](int id){auto h=GetDlgItem(app.shellPane,id);SendMessageW(h,WM_SETFONT,reinterpret_cast<WPARAM>(UiBoldFont()),FALSE);y+=6;place(h,UiLineHeight()+8);};
+    auto grid=[&](const std::vector<HWND>& controls,int maximum){int minimum=90;for(auto h:controls)minimum=std::max(minimum,UiTextWidth(Text(h))+24);int columns=std::clamp((pw+gap)/(minimum+gap),1,maximum),cell=(pw-gap*(columns-1))/columns;int rowY=y;for(size_t i=0;i<controls.size();++i)ShellMove(controls[i],8+int(i%columns)*(cell+gap),rowY+int(i/columns)*(bh+gap)-scroll,cell,bh);y+=int((controls.size()+columns-1)/columns)*(bh+gap);};
+    if(cat==0){heading(7700);int button=(pw-3*gap)/4;int ids[]{HistoryBack,HistoryForward,7037,OpenPath};for(int i=0;i<4;++i)ShellMove(i==2?GetDlgItem(app.shellPane,7037):AppControl(ids[i]),8+i*(button+gap),y-scroll,button,bh);y+=bh+gap;
         place(app.path);place(AppControl(RecordToggle));place(AppControl(RecordIndicator));place(AppControl(Browse));
-        for(auto& row:shellRows)if(row.category==0&&row.id!=7037)place(row.h);
+        heading(7701);grid({GetDlgItem(app.shellPane,7032),GetDlgItem(app.shellPane,7033),GetDlgItem(app.shellPane,7034),GetDlgItem(app.shellPane,7035),GetDlgItem(app.shellPane,7036)},2);
+        heading(7702);grid({GetDlgItem(app.shellPane,7030),GetDlgItem(app.shellPane,7031),GetDlgItem(app.shellPane,7038),GetDlgItem(app.shellPane,7039),GetDlgItem(app.shellPane,7040)},2);
         SendDlgItemMessageW(app.shellPane,7035,BM_SETCHECK,app.bookmarkCache?BST_CHECKED:BST_UNCHECKED,0);
-        SetWindowTextW(AppControl(SearchMode),app.metadataSearch?L"検索モード：メタデータ":L"検索モード：ファイル名");place(app.searchEdit);place(AppControl(SearchMode));place(app.searchButton);
-        SendMessageW(app.placement,CB_SETCURSEL,app.layout==L"left"?1:app.layout==L"bottom"?2:app.layout==L"none"?3:0,0);ShellMove(app.placement,8,y-scroll,pw,bh+180);y+=bh+gap;
+        heading(7703);SetWindowTextW(AppControl(SearchMode),app.metadataSearch?L"検索モード：メタデータ":L"検索モード：ファイル名");place(app.searchEdit);place(AppControl(SearchMode));place(app.searchButton);
+        heading(7704);SendMessageW(app.placement,CB_SETCURSEL,app.layout==L"left"?1:app.layout==L"bottom"?2:app.layout==L"none"?3:0,0);ShellMove(app.placement,8,y-scroll,pw,bh+180);y+=bh+gap;
         const int refreshGap=4,unitWidth=std::max(14,UiLineHeight());
         const int inputWidth=std::min(pw/4,std::max(42,UiLineHeight()*3));
         const int checkWidth=std::min(pw/3,std::max(52,UiLineHeight()*2+GetSystemMetrics(SM_CXMENUCHECK)+8));
@@ -238,14 +243,14 @@ void GuiShellLayout(){
             x+=control.second+refreshGap;
         }
         y+=bh+gap;
-    }else if(cat==1){SetDlgItemTextW(app.shellPane,7100,app.hideFileNames?L"表示切替：B":L"表示切替：A");for(auto& row:shellRows)if(row.category==cat)place(row.h);SendDlgItemMessageW(app.shellPane,7101,BM_SETCHECK,app.autoThumbnails?BST_CHECKED:BST_UNCHECKED,0);SendDlgItemMessageW(app.shellPane,7102,BM_SETCHECK,app.showBackupImages?BST_CHECKED:BST_UNCHECKED,0);const int modes[]{0,1,2,4,5,6};for(int i=0;i<6;++i){SendDlgItemMessageW(app.shellPane,7110+i,BM_SETCHECK,app.categoryMode==modes[i]?BST_CHECKED:BST_UNCHECKED,0);EnableWindow(GetDlgItem(app.shellPane,7110+i),!i||app.mdbEnabled);}
-    }else if(cat==2){SetDlgItemTextW(app.shellPane,ShellManage,GuiShellManaging()?L"編集モード：ON":L"編集モード：OFF");for(auto& row:shellRows)if(row.category==cat&&!(row.id>=7023&&row.id<=7026&&mylist::Active()))place(row.h);
-    }else if(cat==3){for(int g=0;g<6;++g){auto header=GetDlgItem(app.shellPane,7600+g);auto label=Text(header);if(label.size()>2&&label[1]==L' ')label=label.substr(2);SetWindowTextW(header,((app.settingsSections&(1<<g)?L"▼ ":L"▶ ")+label).c_str());place(header);if(app.settingsSections&(1<<g))for(auto& row:shellRows)if(row.category==cat&&row.group==g)place(row.h);}}
+    }else if(cat==1){heading(7710);SetDlgItemTextW(app.shellPane,7100,app.hideFileNames?L"表示切替：B":L"表示切替：A");for(int id:{7100,7101,7102})place(GetDlgItem(app.shellPane,id));heading(7711);place(GetDlgItem(app.shellPane,7103));heading(7712);std::vector<HWND> choices;for(int id=7110;id<=7115;++id)choices.push_back(GetDlgItem(app.shellPane,id));grid(choices,3);y+=12;place(GetDlgItem(app.shellPane,7120));SendDlgItemMessageW(app.shellPane,7101,BM_SETCHECK,app.autoThumbnails?BST_CHECKED:BST_UNCHECKED,0);SendDlgItemMessageW(app.shellPane,7102,BM_SETCHECK,app.showBackupImages?BST_CHECKED:BST_UNCHECKED,0);const int modes[]{0,1,2,4,5,6};for(int i=0;i<6;++i){SendDlgItemMessageW(app.shellPane,7110+i,BM_SETCHECK,app.categoryMode==modes[i]?BST_CHECKED:BST_UNCHECKED,0);EnableWindow(GetDlgItem(app.shellPane,7110+i),!i||app.mdbEnabled);}
+    }else if(cat==2){SetDlgItemTextW(app.shellPane,ShellManage,GuiShellManaging()?L"編集モード：ON":L"編集モード：OFF");for(auto& row:shellRows)if(row.category==cat&&row.id<7023)place(row.h);if(!mylist::Active())grid({GetDlgItem(app.shellPane,7023),GetDlgItem(app.shellPane,7024),GetDlgItem(app.shellPane,7025),GetDlgItem(app.shellPane,7026)},2);
+    }else if(cat==3){for(int g=0;g<6;++g){auto header=GetDlgItem(app.shellPane,7600+g);auto label=Text(header);if(label.size()>2&&label[1]==L' ')label=label.substr(2);SetWindowTextW(header,((app.settingsSections&(1<<g)?L"▼ ":L"▶ ")+label).c_str());SendMessageW(header,WM_SETFONT,reinterpret_cast<WPARAM>(UiBoldFont()),FALSE);place(header);if(app.settingsSections&(1<<g)){std::vector<HWND> members;for(auto& row:shellRows)if(row.category==cat&&row.group==g)members.push_back(row.h);grid(members,2);}}}
     auto bar=GetDlgItem(app.shellPane,3050);if(bar){if(cat==1&&!collapsed){RECT region{8,y-scroll,pw+8,y-scroll+200};LayoutCategoryBar(region);y=region.top+scroll+8;}else ShowWindow(bar,SW_HIDE);}
     ShowWindow(app.side,!collapsed&&cat==4?SW_SHOW:SW_HIDE);if(!collapsed&&cat==4){ShellMove(app.side,0,0,pane.right,pane.bottom);LayoutSideView();}
     bool blink=GuiShellManaging()&&!collapsed;
-    if(blink!=editBlinkRunning){editBlinkRunning=blink;editBlink=blink;if(blink)SetTimer(app.shellPane,EditBlinkTimer,500,nullptr);else KillTimer(app.shellPane,EditBlinkTimer);InvalidateRect(GetDlgItem(app.shellPane,ShellManage),nullptr,FALSE);}
-    desired=std::max(desired,y);SCROLLINFO si{sizeof(si),SIF_RANGE|SIF_PAGE|SIF_POS};si.nMax=std::max(0,desired-1);si.nPage=ph;si.nPos=scroll;SetScrollInfo(app.shellPane,SB_VERT,&si,TRUE);ShowScrollBar(app.shellPane,SB_VERT,cat!=4&&desired>ph);
+    if(blink!=editBlinkRunning){editBlinkRunning=blink;editBlink=blink;if(blink)SetTimer(app.shellPane,EditBlinkTimer,1000,nullptr);else KillTimer(app.shellPane,EditBlinkTimer);InvalidateRect(GetDlgItem(app.shellPane,ShellManage),nullptr,FALSE);}
+    desired=cat==2&&mylist::Active()?std::max(desired,y):y;SCROLLINFO si{sizeof(si),SIF_RANGE|SIF_PAGE|SIF_POS};si.nMax=std::max(0,desired-1);si.nPage=ph;si.nPos=scroll;SetScrollInfo(app.shellPane,SB_VERT,&si,TRUE);ShowScrollBar(app.shellPane,SB_VERT,cat!=4&&desired>ph);SCROLLINFO actual{sizeof(actual),SIF_POS};GetScrollInfo(app.shellPane,SB_VERT,&actual);if(actual.nPos!=scroll){scroll=actual.nPos;PostMessageW(app.window,WM_SIZE,IsZoomed(app.window)?SIZE_MAXIMIZED:SIZE_RESTORED,0);}
     MoveWindow(app.list,shellContent.left,shellContent.top,std::max(1L,shellContent.right-shellContent.left),std::max(1L,shellContent.bottom-shellContent.top),FALSE);
     ShellMove(app.status,8,height-status-4,width-16,status);
     if(app.autoThumbnails){int available=std::max(64L,shellContent.right-shellContent.left-GetSystemMetrics(SM_CXVSCROLL)-4);int tileGap=app.hideFileNames?2:8,span=256+tileGap,columns=std::max(1,(available+span-1)/span),desiredWidth=std::clamp(available/columns-tileGap,64,256);if(desiredWidth!=app.thumbnailWidth){app.thumbnailWidth=desiredWidth;SetTimer(app.window,ZoomTimer,150,nullptr);}}
@@ -270,6 +275,8 @@ bool GuiShellInput(const MSG& message){
 
 // Bounded smoke check for the changed UI only; no benchmarks or full regression.
 int GuiShellTest(){
+    bool redesignOnly=std::wstring(GetCommandLineW()).find(L"--gui-redesign-test")!=std::wstring::npos;
+    bool sideRedrawOnly=std::wstring(GetCommandLineW()).find(L"--side-redraw-test")!=std::wstring::npos;
     bool titleOnly=std::wstring(GetCommandLineW()).find(L"--mylist-title-test")!=std::wstring::npos;
     bool categoryOnly=std::wstring(GetCommandLineW()).find(L"--mylist-category-test")!=std::wstring::npos;
     bool registrationOnly=std::wstring(GetCommandLineW()).find(L"--mylist-registration-test")!=std::wstring::npos;
@@ -278,7 +285,7 @@ int GuiShellTest(){
     bool folderRefreshOnly=std::wstring(GetCommandLineW()).find(L"--folder-refresh-test")!=std::wstring::npos;
     bool informationThemeOnly=std::wstring(GetCommandLineW()).find(L"--information-theme-test")!=std::wstring::npos;
     bool bookmarkOnly=std::wstring(GetCommandLineW()).find(L"--bookmark-icon-test")!=std::wstring::npos;
-    auto root=AppDirectory();fs::create_directories(root);std::ofstream report(root/(titleOnly?L"mylist-title-result.txt":categoryOnly?L"mylist-category-result.txt":registrationOnly?L"mylist-registration-result.txt":captionOnly?L"grid-caption-result.txt":viewerPolishOnly?L"viewer-polish-result.txt":folderRefreshOnly?L"folder-refresh-result.txt":bookmarkOnly?L"bookmark-icon-result.txt":informationThemeOnly?L"information-theme-result.txt":L"shell-ui-result.txt"));
+    auto root=AppDirectory();fs::create_directories(root);std::ofstream report(root/(redesignOnly?L"gui-redesign-result.txt":sideRedrawOnly?L"side-redraw-result.txt":titleOnly?L"mylist-title-result.txt":categoryOnly?L"mylist-category-result.txt":registrationOnly?L"mylist-registration-result.txt":captionOnly?L"grid-caption-result.txt":viewerPolishOnly?L"viewer-polish-result.txt":folderRefreshOnly?L"folder-refresh-result.txt":bookmarkOnly?L"bookmark-icon-result.txt":informationThemeOnly?L"information-theme-result.txt":L"shell-ui-result.txt"));
     auto check=[&](bool good,const char* label){report<<(good?"PASS: ":"FAIL: ")<<label<<std::endl;if(!good)throw std::runtime_error(label);};
     try{
         ShowWindow(app.window,SW_SHOWNOACTIVATE);app.darkTheme=false;ApplyTheme();
@@ -287,6 +294,8 @@ int GuiShellTest(){
         auto photos=root/L"shell-photos";fs::create_directories(photos);auto photo=photos/L"fixture.png";
         auto res=FindResourceW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(2001),RT_RCDATA);check(res!=nullptr,"embedded image fixture available");{std::ofstream out(photo,std::ios::binary);out.write(static_cast<const char*>(LockResource(LoadResource(GetModuleHandleW(nullptr),res))),SizeofResource(GetModuleHandleW(nullptr),res));}
         OpenFolder(photos.wstring());wait([&]{return !app.folderPending&&app.files.size()==1;});ListView_SetItemState(app.list,0,LVIS_SELECTED|LVIS_FOCUSED,LVIS_SELECTED|LVIS_FOCUSED);FlushSelectionUpdate();wait([&]{return app.metadataReady;});
+        if(redesignOnly){RunGuiRedesignTests(photo,report);report<<"ALL PASSED"<<std::endl;return 0;}
+        if(sideRedrawOnly){RunSideRedrawTests(report);report<<"ALL PASSED"<<std::endl;return 0;}
         if(titleOnly){mylist::TitleUiTest(report);report<<"ALL PASSED"<<std::endl;return 0;}
         if(categoryOnly){mylist::CategoryUiTest(photo,report);report<<"ALL PASSED"<<std::endl;return 0;}
         if(registrationOnly){mylist::RegistrationUiTest(photo,report);report<<"ALL PASSED"<<std::endl;return 0;}

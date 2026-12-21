@@ -24,18 +24,18 @@ public:
 void CheckSettingsProtection(const fs::path& file){
     if(app.settingsProtected&&file==app.settings)throw std::runtime_error("Settings are protected after a read failure");
 }
-std::string ReadBytes(const fs::path& path,size_t limit=1024*1024){std::ifstream in(path,std::ios::binary);if(!in)throw std::runtime_error("storage read failed");in.seekg(0,std::ios::end);auto size=in.tellg();if(size<0||uint64_t(size)>limit)throw std::runtime_error("storage size limit");std::string bytes(size_t(size),'\0');in.seekg(0);if(!bytes.empty()&&!in.read(bytes.data(),std::streamsize(bytes.size())))throw std::runtime_error("storage read failed");return bytes;}
+std::string ReadBytes(const fs::path& path,size_t limit=ViewerSettings::MaxSettingsBytes){std::ifstream in(path,std::ios::binary);if(!in)throw std::runtime_error("storage read failed");in.seekg(0,std::ios::end);auto size=in.tellg();if(size<0||uint64_t(size)>limit)throw std::runtime_error("storage size limit");std::string bytes(size_t(size),'\0');in.seekg(0);if(!bytes.empty()&&!in.read(bytes.data(),std::streamsize(bytes.size())))throw std::runtime_error("storage read failed");return bytes;}
 std::wstring Unique(){GUID g{};winrt::check_hresult(CoCreateGuid(&g));wchar_t s[40]{};StringFromGUID2(g,s,40);return s;}
 void SafeDirectory(const fs::path& path){fs::create_directories(path);auto a=GetFileAttributesW(path.c_str());if(a==INVALID_FILE_ATTRIBUTES||!(a&FILE_ATTRIBUTE_DIRECTORY)||(a&FILE_ATTRIBUTE_REPARSE_POINT))throw std::runtime_error("redirected data folder");}
 void NewBytes(const fs::path& path,const std::string& bytes){HANDLE h=CreateFileW(path.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);if(h==INVALID_HANDLE_VALUE)winrt::throw_last_error();bool ok=true;size_t at=0;while(at<bytes.size()){DWORD written=0;if(!WriteFile(h,bytes.data()+at,DWORD(std::min<size_t>(65536,bytes.size()-at)),&written,nullptr)||!written){ok=false;break;}at+=written;}if(ok)ok=FlushFileBuffers(h)!=FALSE;CloseHandle(h);if(!ok){DeleteFileW(path.c_str());throw std::runtime_error("storage write failed");}}
 void Atomic(const fs::path& path,const std::string& bytes,bool replace=true){auto temp=path;temp+=L"."+Unique()+L".tmp";bool created=false;try{NewBytes(temp,bytes);created=true;if(ReadBytes(temp,16*1024*1024)!=bytes)throw std::runtime_error("storage verification failed");if(!MoveFileExW(temp.c_str(),path.c_str(),MOVEFILE_WRITE_THROUGH|(replace?MOVEFILE_REPLACE_EXISTING:0)))winrt::throw_last_error();}catch(...){if(created)DeleteFileW(temp.c_str());throw;}}
 fs::path LegacyDirectory(const fs::path& folder){auto base=folder.filename()==L"Data"?folder.parent_path():folder;SafeDirectory(base/L"Data");SafeDirectory(base/L"Data"/L"Legacy");return base/L"Data"/L"Legacy";}
-void Archive(const fs::path& old,const std::string& expected){if(!fs::exists(old)||ReadBytes(old,8*1024*1024)!=expected)return;auto to=LegacyDirectory(old.parent_path())/(old.filename().wstring()+L"."+Unique()+L".legacy");if(!MoveFileExW(old.c_str(),to.c_str(),MOVEFILE_WRITE_THROUGH))winrt::throw_last_error();}
+void Archive(const fs::path& old,const std::string& expected){if(!fs::exists(old)||ReadBytes(old,ViewerSettings::MaxSettingsBytes)!=expected)return;auto to=LegacyDirectory(old.parent_path())/(old.filename().wstring()+L"."+Unique()+L".legacy");if(!MoveFileExW(old.c_str(),to.c_str(),MOVEFILE_WRITE_THROUGH))winrt::throw_last_error();}
 fs::path SettingsFile(const fs::path& folder){return !app.settings.empty()&&AppDirectory()==folder?app.settings:SettingsDataFile(folder);}
 JsonObject Root(const fs::path& file){if(!fs::exists(file)){auto root=JsonObject::Parse(winrt::to_hstring(SerializeViewerSettings(ViewerSettings{})));root.Remove(L"darkTheme");return root;}auto bytes=ReadBytes(file);ParseViewerSettings(bytes);return JsonObject::Parse(winrt::to_hstring(bytes));}
 void SaveRoot(const fs::path& file,const JsonObject& value){auto bytes=winrt::to_string(value.Stringify());ParseViewerSettings(bytes);if(fs::exists(file)){auto old=ReadBytes(file);auto json=JsonObject::Parse(winrt::to_hstring(old));if(json.GetNamedNumber(L"version")<4){auto archive=LegacyDirectory(file.parent_path())/(L"settings-before-v062-"+Unique()+L".legacy");NewBytes(archive,old);}}Atomic(file,bytes);}
 }
-std::string ReadSettingsSection(const fs::path& folder,const wchar_t* key,const wchar_t* legacy,bool& fromLegacy){std::lock_guard<std::recursive_mutex> lock(storageMutex);fromLegacy=false;auto file=SettingsFile(folder);SettingsLock guard(file);auto root=Root(file);if(root.HasKey(key))return winrt::to_string(root.GetNamedObject(key).Stringify());auto old=folder/legacy;if(legacy&&*legacy&&fs::exists(old)){fromLegacy=true;return ReadBytes(old,8*1024*1024);}return {};}
+std::string ReadSettingsSection(const fs::path& folder,const wchar_t* key,const wchar_t* legacy,bool& fromLegacy){std::lock_guard<std::recursive_mutex> lock(storageMutex);fromLegacy=false;auto file=SettingsFile(folder);SettingsLock guard(file);auto root=Root(file);if(root.HasKey(key))return winrt::to_string(root.GetNamedObject(key).Stringify());auto old=folder/legacy;if(legacy&&*legacy&&fs::exists(old)){fromLegacy=true;return ReadBytes(old,ViewerSettings::MaxSettingsBytes);}return {};}
 void WriteSettingsSections(const fs::path& folder,const std::vector<std::pair<std::wstring,std::string>>& sections){
     std::lock_guard<std::recursive_mutex> lock(storageMutex);
     auto file=SettingsFile(folder);CheckSettingsProtection(file);SettingsLock guard(file);
@@ -48,14 +48,14 @@ void WriteSettingsSection(const fs::path& folder,const wchar_t* key,const std::s
     std::lock_guard<std::recursive_mutex> lock(storageMutex);
     auto file=SettingsFile(folder);SettingsLock guard(file);
     WriteSettingsSections(folder,{{key,bytes}});
-    if(legacy&&*legacy){auto old=folder/legacy;if(fs::exists(old)&&ReadBytes(old,8*1024*1024)==bytes){try{Archive(old,bytes);}catch(...){}}}
+    if(legacy&&*legacy){auto old=folder/legacy;if(fs::exists(old)&&ReadBytes(old,ViewerSettings::MaxSettingsBytes)==bytes){try{Archive(old,bytes);}catch(...){}}}
 }
 void WriteViewerSettingsFile(const fs::path& file,const std::string& bytes){std::lock_guard<std::recursive_mutex> lock(storageMutex);CheckSettingsProtection(file);SettingsLock guard(file);auto root=Root(file),ui=JsonObject::Parse(winrt::to_hstring(bytes));for(auto pair:ui)root.Insert(pair.Key(),pair.Value());SaveRoot(file,root);}
 fs::path AppDataFile(const fs::path& folder,const wchar_t* name){
     std::lock_guard<std::recursive_mutex> lock(storageMutex);auto old=folder/name,now=folder/L"Data"/name;
     try{SafeDirectory(folder/L"Data");if(!fs::exists(old))return now;
-        if(fs::exists(now)){JsonObject::Parse(winrt::to_hstring(ReadBytes(now,8*1024*1024)));if(fs::exists(old)){auto bytes=ReadBytes(old,8*1024*1024);Archive(old,bytes);}return now;}
-        if(fs::exists(old)){auto bytes=ReadBytes(old,8*1024*1024);JsonObject::Parse(winrt::to_hstring(bytes));Atomic(now,bytes,false);if(ReadBytes(now,8*1024*1024)!=bytes)throw std::runtime_error("data migration mismatch");Archive(old,bytes);}
+        if(fs::exists(now)){JsonObject::Parse(winrt::to_hstring(ReadBytes(now,8*1024*1024)));if(fs::exists(old)){auto bytes=ReadBytes(old,ViewerSettings::MaxSettingsBytes);Archive(old,bytes);}return now;}
+        if(fs::exists(old)){auto bytes=ReadBytes(old,ViewerSettings::MaxSettingsBytes);JsonObject::Parse(winrt::to_hstring(bytes));Atomic(now,bytes,false);if(ReadBytes(now,8*1024*1024)!=bytes)throw std::runtime_error("data migration mismatch");Archive(old,bytes);}
         return now;
     }catch(...){if(fs::exists(now))return now;if(fs::exists(old))return old;return now;}
 }
@@ -154,7 +154,7 @@ void ImportLegacySettings(const fs::path& folder){
         if(!fs::exists(old))continue;
         try{
             auto root=Root(file);if(root.HasKey(entry.first))continue;
-            auto bytes=ReadBytes(old,8*1024*1024);
+            auto bytes=ReadBytes(old,ViewerSettings::MaxSettingsBytes);
             auto value=JsonObject::Parse(winrt::to_hstring(bytes));
             if(value.GetNamedNumber(L"version")!=1)throw std::runtime_error("legacy section version");
             if(wcscmp(entry.first,L"ocr")==0){

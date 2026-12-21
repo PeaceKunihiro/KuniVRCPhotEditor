@@ -19,6 +19,7 @@ using UiColors = std::array<std::array<uint32_t,UiColorCount>,2>;
 UiColors DefaultUiColors();
 
 struct ViewerSettings {
+    static constexpr size_t MaxSettingsBytes=10*1024*1024;
     static constexpr bool DefaultDiskCache=true,DefaultShowBackupImages=false;
     static constexpr int DefaultDiskCacheMiB=2048,DefaultDiskCacheMinutes=60,DefaultDiskCacheVisits=2;
     static constexpr int MaxFolderRefreshMinutes=1440;
@@ -29,7 +30,7 @@ struct ViewerSettings {
     std::vector<std::wstring> history, bookmarks;
     bool autoThumbnails=true; int sideWidth=400,sideHeight=300;
     bool residentMode=false,residentOcr=false;
-    bool hideFileNames=false; uint64_t updateAttemptUtc=0,updateSuccessUtc=0;
+    bool hideFileNames=true; uint64_t updateAttemptUtc=0,updateSuccessUtc=0;
     int sortMode=0; bool idLinks=true,showBackupImages=DefaultShowBackupImages;
     std::vector<std::wstring> navigation; int navigationIndex=-1;
     ObservationColors observationColors=DefaultObservationColors();

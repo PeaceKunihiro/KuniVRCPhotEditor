@@ -27,6 +27,7 @@ bool DetectWindowsDarkTheme(){
     return DarkThemeFromForeground(color.R,color.G,color.B);
 }
 bool ThemeIsDark(){return Night();}
+bool ThemeUsesSystemColors(){return SystemTheme();}
 namespace {
 COLORREF UiColor(UiColorRole role,int system){return SystemTheme()?GetSysColor(system):app.uiColors[app.darkTheme?1:0][role];}
 struct PaletteBrush {
@@ -96,7 +97,7 @@ void PaintDialogCombo(HWND h,HDC dc){
     RECT r{};GetClientRect(h,&r);int saved=SaveDC(dc);FillRect(dc,&r,ThemeBrush());
     bool enabled=IsWindowEnabled(h)!=FALSE,open=SendMessageW(h,CB_GETDROPPEDSTATE,0,0)!=0;POINT point{};GetCursorPos(&point);ScreenToClient(h,&point);bool hot=PtInRect(&r,point)!=FALSE;
     auto edge=CreateSolidBrush(open||GetFocus()==h?RGB(100,149,237):hot?RGB(170,170,170):RGB(100,100,100));FrameRect(dc,&r,edge);DeleteObject(edge);
-    auto arrow=r;arrow.left=std::max(arrow.left,arrow.right-UiControlHeight());auto brush=CreateSolidBrush(open?RGB(75,75,75):hot?RGB(60,60,60):RGB(45,45,45));InflateRect(&arrow,-1,-1);FillRect(dc,&arrow,brush);DeleteObject(brush);
+    auto arrow=r;arrow.left=std::max(arrow.left,arrow.right-UiControlHeight());auto brush=CreateSolidBrush(open?RGB(75,75,75):hot?RGB(60,60,60):ThemeBackground());InflateRect(&arrow,-1,-1);FillRect(dc,&arrow,brush);DeleteObject(brush);
     SetBkMode(dc,TRANSPARENT);SetTextColor(dc,enabled?ThemeForeground():RGB(145,145,145));SelectObject(dc,UiFont());DrawTextW(dc,L"▼",1,&arrow,DT_CENTER|DT_VCENTER|DT_SINGLELINE);
     auto textRect=r;textRect.left+=5;textRect.right=arrow.left-3;auto text=Text(h);DrawTextW(dc,text.c_str(),-1,&textRect,DT_LEFT|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS|DT_NOPREFIX);
     if(GetFocus()==h&&!open&&!(SendMessageW(h,WM_QUERYUISTATE,0,0)&UISF_HIDEFOCUS)){InflateRect(&textRect,-1,-3);DrawFocusRect(dc,&textRect);}RestoreDC(dc,saved);

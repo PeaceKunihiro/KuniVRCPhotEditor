@@ -54,7 +54,7 @@ void MetadataEditorUi::Load(const EditableMetadata& metadata,bool batchMode){loa
     SetWindowTextW(candidateLabel,candidatesEditable?(candidateOptions.empty()?L"同室者の記録なし（下の追加欄で候補を入力できます）":L"モデル候補を選択（チェックを外すと候補から除外）"):metadata.candidateError.c_str());
     scroll=0;const wchar_t* names[]{L"撮影日時（XMP）",L"撮影者",L"ワールド名",L"ワールドID",L"モデル（1行1名）",L"タグ（1行1タグ）"};for(size_t i=0;i<6;++i){SetWindowTextW(labels[i],names[i]);SetWindowTextW(inputs[i],metadata.values[i].c_str());SendMessageW(choices[i],CB_SETCURSEL,0,0);}loading=false;Enable(true);Layout();}
 void MetadataEditorUi::LoadBatch(const std::vector<EditableMetadata>& metadata){if(metadata.empty())return;Load(metadata.front(),true);batch=true;loading=true;for(size_t i=0;i<6;++i){for(auto& item:metadata)if(item.values[i]!=original[i])mixed[i]=true;if(mixed[i]){SetWindowTextW(inputs[i],L"");SetWindowTextW(labels[i],(Text(labels[i])+L"（複数の値）").c_str());}}if(std::any_of(metadata.begin(),metadata.end(),[&](auto& m){return m.recordReference!=metadata.front().recordReference;}))SetWindowTextW(reference,L"複数の記録があります。個別に選択して確認してください。");SetWindowTextW(labels[0],L"撮影日時（一括変更不可）");loading=false;Enable(true);Layout();}
-void MetadataEditorUi::Place(int x,int y,int w,int h,bool visible){MoveWindow(panel,x,y,std::max(1,w),std::max(1,h),TRUE);ShowWindow(panel,visible?SW_SHOW:SW_HIDE);}
+void MetadataEditorUi::Place(int x,int y,int w,int h,bool visible){if(!visible){ShowWindow(panel,SW_HIDE);return;}MoveWindow(panel,x,y,std::max(1,w),std::max(1,h),TRUE);ShowWindow(panel,visible?SW_SHOW:SW_HIDE);}
 void MetadataEditorUi::Layout(){
     if(!panel)return;RECT r{};GetClientRect(panel,&r);int w=std::max(140L,r.right);
     scroll=std::clamp(scroll,0,std::max(0,ContentHeight()-int(r.bottom)));

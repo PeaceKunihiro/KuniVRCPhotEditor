@@ -44,6 +44,7 @@ void CreateOcrUi(){
     SendMessageW(raw,EM_SETLIMITTEXT,65536,0);SendMessageW(fps,EM_SETLIMITTEXT,2,0);SendMessageW(seconds,EM_SETLIMITTEXT,2,0);FillTargets();
 }
 void LayoutOcrUi(RECT page,bool visible){
+    if(!visible){for(auto h:{mode,high,target,fpsLabel,secondsLabel,fps,seconds,apply,output,testRun,status,raw})ShowWindow(h,SW_HIDE);return;}
     int x=page.left,y=page.top,w=std::max(1L,page.right-page.left);
     int bh=UiControlHeight(),line=UiLineHeight()+4,gap=4,top=y;
     auto place=[&](HWND h,int left,int at,int width,int height){MoveWindow(h,left,at,std::max(1,width),height,TRUE);};

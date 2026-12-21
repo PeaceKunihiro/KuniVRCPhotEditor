@@ -19,3 +19,7 @@ void LoadBackdropJob(Result&);
 void ClearBackdrop(bool persist=true);
 void DrawBackdropPixels(HDC,const RECT&,const Pixels&);
 Pixels ReadBackdrop(const std::wstring&,unsigned maxWidth=4096,unsigned maxHeight=4096);
+
+void SwapUiBackdrop(Pixels&,const std::wstring&);
+
+int UiCaptionHeight();void RefreshUiCaption();void DrawUiCaption(HDC);bool UiCaptionMessage(HWND,UINT,WPARAM,LPARAM,LRESULT&);

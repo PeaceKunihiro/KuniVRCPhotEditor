@@ -39,7 +39,7 @@ std::wstring FormatObservationRgb(uint32_t color){
     wchar_t text[8]{};swprintf_s(text,L"#%02X%02X%02X",color&255,(color>>8)&255,(color>>16)&255);return text;
 }
 ViewerSettings ParseViewerSettings(const std::string& json) {
-    if (json.size() > 1024 * 1024) throw std::runtime_error("settings limit");
+    if (json.size() > ViewerSettings::MaxSettingsBytes) throw std::runtime_error("settings limit");
     auto object = JsonObject::Parse(winrt::to_hstring(json)); ViewerSettings settings;
     auto version = object.GetNamedNumber(L"version");
     if (version != 1 && version != 2 && version != 3 && version != 4) throw std::runtime_error("version");
@@ -63,7 +63,7 @@ ViewerSettings ParseViewerSettings(const std::string& json) {
     settings.idLinks=object.HasKey(L"pageButtons")?object.GetNamedBoolean(L"pageButtons"):object.GetNamedBoolean(L"idLinks",true);
     settings.sortMode=number(L"sortMode",0,0,3,1);
     settings.mdbEnabled=object.GetNamedBoolean(L"mdbEnabled",false);settings.mdbMode=number(L"mdbMode",0,0,2,1);settings.mdbCapacityMB=number(L"mdbCapacityMB",100,100,4000,1);settings.categoryMode=number(L"categoryMode",0,0,6,1);if(settings.categoryMode==3)settings.categoryMode=2;if(!settings.mdbEnabled)settings.categoryMode=0;
-    settings.hideFileNames=object.GetNamedBoolean(L"hideFileNames",false);
+    settings.hideFileNames=object.GetNamedBoolean(L"hideFileNames",true);
     auto timestamp=[&](const wchar_t* key){auto value=object.GetNamedValue(key,JsonValue::CreateNumberValue(0));if(value.ValueType()!=JsonValueType::Number)return uint64_t(0);double n=value.GetNumber();return std::isfinite(n)&&n>=0&&n<=253402300799.0&&std::floor(n)==n?uint64_t(n):uint64_t(0);};
     settings.updateAttemptUtc=timestamp(L"updateAttemptUtc");settings.updateSuccessUtc=timestamp(L"updateSuccessUtc");
     settings.showBackupImages=object.GetNamedBoolean(L"showBackupImages",settings.showBackupImages);
@@ -200,7 +200,7 @@ std::string SerializeViewerSettings(const ViewerSettings& settings) {
     object.Insert(L"history", history);
     JsonArray bookmarks; for (auto& p : settings.bookmarks) bookmarks.Append(JsonValue::CreateStringValue(p)); object.Insert(L"bookmarks", bookmarks);
     auto result = winrt::to_string(object.Stringify());
-    if (result.size() > 1024 * 1024) throw std::runtime_error("settings limit"); return result;
+    if (result.size() > ViewerSettings::MaxSettingsBytes) throw std::runtime_error("settings limit"); return result;
 }
 
 ViewerSettings InitialViewerSettings(const std::optional<std::string>& json,const std::function<bool()>& query){

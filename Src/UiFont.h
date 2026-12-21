@@ -4,7 +4,7 @@
 #endif
 #include <windows.h>
 #include <string>
-HFONT UiFont();
+HFONT UiFont();HFONT UiBoldFont();
 int UiLineHeight();
 int UiScale(int);
 int UiTextWidth(const std::wstring&);

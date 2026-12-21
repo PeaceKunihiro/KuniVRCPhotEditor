@@ -18,6 +18,20 @@ void ObservationAutoState(const std::vector<std::pair<DWORD,uint64_t>>& processe
     if(SendMessageW(observationMode,CB_GETCURSEL,0,0)==0){SendMessageW(observationMode,CB_SETCURSEL,app.observationAutoFrequency,0);observationAutoManaged=true;}
 }
 std::wstring observationDisplay;
+constexpr UINT_PTR ObservationFormatTimer=63;
+bool observationTextDirty=false,observationAppearanceDirty=false,observationLatest=false;
+HFONT observationFormattedFont=nullptr;
+struct ObservationParagraph {LONG start,end;int prefix;int applied=INT_MIN;};
+std::vector<ObservationParagraph> observationParagraphs;
+bool ObservationVisible(){return app.shellCategory==4&&!app.shellCollapsed&&app.layout!=L"none"&&app.metadataTabs&&TabCtrl_GetCurSel(app.metadataTabs)==(app.mdbEnabled?4:3);}
+void ApplyObservationParagraphs(){
+ RECT client{};GetClientRect(observationText,&client);auto dc=GetDC(observationText);int dpi=GetDeviceCaps(dc,LOGPIXELSX);ReleaseDC(observationText,dc);
+ for(auto& row:observationParagraphs){int offset=app.observationWrap?MulDiv(std::min<int>(row.prefix,std::max(0L,client.right/2)),1440,dpi):0;if(row.applied==offset)continue;
+  CHARRANGE range{row.start,row.end};SendMessageW(observationText,EM_EXSETSEL,0,reinterpret_cast<LPARAM>(&range));
+  PARAFORMAT2 format{};format.cbSize=sizeof(format);format.dwMask=PFM_STARTINDENT|PFM_OFFSET;format.dxStartIndent=0;format.dxOffset=offset;
+  SendMessageW(observationText,EM_SETPARAFORMAT,0,reinterpret_cast<LPARAM>(&format));row.applied=offset;
+ }
+}
 int observationFrequency=0;
 ULONGLONG observationNext=0;
 bool observationReset=true;
@@ -182,9 +196,7 @@ void ObservationColor(LONG start,LONG end,COLORREF color){
 void FormatObservation(const std::wstring& text){
     auto& colors=app.observationColors[app.darkTheme?1:0];
     ObservationColor(0,LONG(text.size()),colors[2]);
-    auto dc=GetDC(observationText);
-    int dpi=GetDeviceCaps(dc,LOGPIXELSX);ReleaseDC(observationText,dc);
-    RECT client{};GetClientRect(observationText,&client);
+    observationParagraphs.clear();
     static const std::wregex urls(LR"(https?://[^\s<>""]+)",std::regex::icase);
     static const std::wregex ids(LR"(usr_[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})");
     for(size_t start=0;start<text.size();){
@@ -200,18 +212,12 @@ void FormatObservation(const std::wstring& text){
             // Apply URLs last, so URL coloring also covers embedded user IDs.
             for(std::wsregex_iterator it(content.begin(),content.end(),urls),last;it!=last;++it)
                 ObservationColor(LONG(tagEnd+1+it->position()),LONG(tagEnd+1+it->position()+it->length()),colors[3]);
-            CHARRANGE paragraph{LONG(start),LONG(end)};
-            SendMessageW(observationText,EM_EXSETSEL,0,reinterpret_cast<LPARAM>(&paragraph));
-            PARAFORMAT2 format{};format.cbSize=sizeof(format);
-            format.dwMask=PFM_STARTINDENT|PFM_OFFSET;format.dxStartIndent=0;
-            int indent=std::min<int>(UiTextWidth(text.substr(start,tagEnd-start+1)),std::max(0L,client.right/2));
-            format.dxOffset=app.observationWrap?MulDiv(indent,1440,dpi):0;
-            SendMessageW(observationText,EM_SETPARAFORMAT,0,reinterpret_cast<LPARAM>(&format));
+            observationParagraphs.push_back({LONG(start),LONG(end),UiTextWidth(text.substr(start,tagEnd-start+1))});
         }
         start=end+1;
     }
 }
-void RenderObservation(const std::wstring& display,bool latest){
+void RenderObservationNow(const std::wstring& display,bool latest){
     POINT point{};LONG anchor=LONG(SendMessageW(observationText,EM_CHARFROMPOS,0,reinterpret_cast<LPARAM>(&point)));
     CHARRANGE selected{};SendMessageW(observationText,EM_EXGETSEL,0,reinterpret_cast<LPARAM>(&selected));
     observationDisplay=display;
@@ -220,7 +226,7 @@ void RenderObservation(const std::wstring& display,bool latest){
     SendMessageW(observationText,WM_SETREDRAW,FALSE,0);
     SETTEXTEX settings{ST_DEFAULT,1200};
     SendMessageW(observationText,EM_SETTEXTEX,reinterpret_cast<WPARAM>(&settings),reinterpret_cast<LPARAM>(text.c_str()));
-    FormatObservation(text);
+    FormatObservation(text);ApplyObservationParagraphs();observationFormattedFont=UiFont();
     CHARRANGE target{latest?0:std::min(anchor,LONG(text.size())),latest?0:std::min(anchor,LONG(text.size()))};
     SendMessageW(observationText,EM_EXSETSEL,0,reinterpret_cast<LPARAM>(&target));
     SendMessageW(observationText,EM_SCROLLCARET,0,0);
@@ -232,23 +238,30 @@ void RenderObservation(const std::wstring& display,bool latest){
     }
     SendMessageW(observationText,WM_SETREDRAW,TRUE,0);InvalidateRect(observationText,nullptr,TRUE);
 }
-void UpdateObservationWrap(){
-    CHARRANGE selected{};SendMessageW(observationText,EM_EXGETSEL,0,reinterpret_cast<LPARAM>(&selected));
-    POINT point{};LONG anchor=LONG(SendMessageW(observationText,EM_CHARFROMPOS,0,reinterpret_cast<LPARAM>(&point)));
-    SendMessageW(observationText,EM_SETTARGETDEVICE,0,app.observationWrap?0:1);
-    ShowScrollBar(observationText,SB_HORZ,app.observationWrap?FALSE:TRUE);
-    SetWindowTextW(observationWrapButton,L"折り返し");
-    SendMessageW(observationWrapButton,BM_SETCHECK,app.observationWrap?BST_CHECKED:BST_UNCHECKED,0);
-    auto text=observationDisplay;
-    for(size_t p=0;(p=text.find(L"\r\n",p))!=std::wstring::npos;)text.replace(p,2,L"\r");
-    SendMessageW(observationText,WM_SETREDRAW,FALSE,0);
-    FormatObservation(text);
-    auto line=SendMessageW(observationText,EM_EXLINEFROMCHAR,0,anchor);
-    auto first=SendMessageW(observationText,EM_GETFIRSTVISIBLELINE,0,0);
-    SendMessageW(observationText,EM_LINESCROLL,0,line-first);
-    SendMessageW(observationText,EM_EXSETSEL,0,reinterpret_cast<LPARAM>(&selected));
-    SendMessageW(observationText,WM_SETREDRAW,TRUE,0);InvalidateRect(observationText,nullptr,TRUE);
+void RenderObservation(const std::wstring& display,bool latest){
+ observationDisplay=display;observationTextDirty=true;observationLatest=observationLatest||latest;
+ if(!ObservationVisible())return;
+ RenderObservationNow(observationDisplay,observationLatest);observationTextDirty=observationAppearanceDirty=observationLatest=false;
 }
+void UpdateObservationWrap(bool final=false){
+ if(!ObservationVisible()){KillTimer(app.side,ObservationFormatTimer);return;}
+ if(!final&&(app.draggingSplitter||app.sizingWindow)){SetTimer(app.side,ObservationFormatTimer,120,nullptr);return;}
+ KillTimer(app.side,ObservationFormatTimer);
+ static int targetMode=-1;int mode=app.observationWrap?1:0;
+ RECT client{};GetClientRect(observationText,&client);auto dc=GetDC(observationText);int dpi=GetDeviceCaps(dc,LOGPIXELSX);ReleaseDC(observationText,dc);
+ bool paragraphsChanged=std::any_of(observationParagraphs.begin(),observationParagraphs.end(),[&](auto& row){return row.applied!=(mode?MulDiv(std::min<int>(row.prefix,std::max(0L,client.right/2)),1440,dpi):0);});
+ if(mode==targetMode&&!paragraphsChanged)return;
+ CHARRANGE selected{};SendMessageW(observationText,EM_EXGETSEL,0,reinterpret_cast<LPARAM>(&selected));
+ POINT point{};LONG anchor=LONG(SendMessageW(observationText,EM_CHARFROMPOS,0,reinterpret_cast<LPARAM>(&point)));
+ SendMessageW(observationText,WM_SETREDRAW,FALSE,0);
+ if(mode!=targetMode){SendMessageW(observationText,EM_SETTARGETDEVICE,0,mode?0:1);ShowScrollBar(observationText,SB_HORZ,mode?FALSE:TRUE);targetMode=mode;}
+ SetWindowTextW(observationWrapButton,L"折り返し");SendMessageW(observationWrapButton,BM_SETCHECK,app.observationWrap?BST_CHECKED:BST_UNCHECKED,0);
+ ApplyObservationParagraphs();
+ auto line=SendMessageW(observationText,EM_EXLINEFROMCHAR,0,anchor);auto first=SendMessageW(observationText,EM_GETFIRSTVISIBLELINE,0,0);
+ SendMessageW(observationText,EM_LINESCROLL,0,line-first);SendMessageW(observationText,EM_EXSETSEL,0,reinterpret_cast<LPARAM>(&selected));
+ SendMessageW(observationText,WM_SETREDRAW,TRUE,0);InvalidateRect(observationText,nullptr,FALSE);
+}
+
 }
 void CreateObservation(){
     TCITEMW tab{};tab.mask=TCIF_TEXT;tab.pszText=const_cast<wchar_t*>(L"観測");
@@ -267,6 +280,7 @@ void CreateObservation(){
     for(auto h:{observationMode,observationAutoButton,observationWrapButton,observationText,observationStatus})SendMessageW(h,WM_SETFONT,reinterpret_cast<WPARAM>(UiFont()),TRUE);
 }
 void LayoutObservation(RECT page,bool visible){
+    if(!visible){KillTimer(app.side,ObservationFormatTimer);for(auto h:{observationMode,observationAutoButton,observationWrapButton,observationText,observationStatus})ShowWindow(h,SW_HIDE);return;}
     int header=UiControlHeight(),width=std::max(1L,page.right-page.left),gap=4;
     int needed=std::max(130,UiTextWidth(L"標準（10秒）")+24)+std::max(130,UiTextWidth(L"VRChat起動時に観測")+16)+std::max(130,UiTextWidth(L"折り返し")+16)+8;
     bool narrow=width<needed;bool paired=width>=UiTextWidth(L"VRChat起動時に観測")+UiTextWidth(L"折り返し")+36;int rows=narrow?(paired?2:3):1;
@@ -276,8 +290,8 @@ void LayoutObservation(RECT page,bool visible){
     int statusHeight=UiLineHeight()+4;
     MoveWindow(observationStatus,page.left,statusTop,width,statusHeight,FALSE);
     MoveWindow(observationText,page.left,statusTop+statusHeight+3,width,std::max(1L,page.bottom-statusTop-statusHeight-3),FALSE);
-    static LONG formattedWidth=0;
-    if(formattedWidth!=page.right-page.left){formattedWidth=page.right-page.left;UpdateObservationWrap();}
+    if(observationTextDirty||observationAppearanceDirty||observationFormattedFont!=UiFont()){RenderObservationNow(observationDisplay,observationLatest);observationTextDirty=observationAppearanceDirty=observationLatest=false;}
+    UpdateObservationWrap();
     SendMessageW(observationAutoButton,BM_SETCHECK,app.observationAuto?BST_CHECKED:BST_UNCHECKED,0);
     for(auto h:{observationMode,observationAutoButton,observationWrapButton,observationText,observationStatus}){ShowWindow(h,visible?SW_SHOW:SW_HIDE);if(visible)SetWindowPos(h,HWND_TOP,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);}
 }
@@ -291,7 +305,8 @@ bool ObservationCommand(WPARAM command){
 void RefreshObservationAppearance(){
     if(!observationText)return;
     SendMessageW(observationText,EM_SETBKGNDCOLOR,0,ThemeBackground());
-    RenderObservation(observationDisplay,false);
+    observationAppearanceDirty=true;
+    if(ObservationVisible()){RenderObservationNow(observationDisplay,observationLatest);observationTextDirty=observationAppearanceDirty=observationLatest=false;}
 }
 void ObservationTick(){
     if(!observationMode||app.closing)return;

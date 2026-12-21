@@ -233,7 +233,7 @@ void Layout(HWND h,UiState& s){
     auto put=[&](int id,int height){MoveWindow(GetDlgItem(h,id),panel.left+8,y,width,height,FALSE);y+=height+6;};
     if(s.editing){put(Lists,bh*8);y-=bh*7;put(Name,bh);put(RenameList,bh);}
     SetDlgItemTextW(h,IDCANCEL,L"一覧に戻る／編集モード：OFF");
-    if(s.editing){put(IDCANCEL,bh);put(Actions,bh);}for(int id:{ImageActions,PlayActions,ZipActions,Settings})put(id,bh);
+    if(s.editing){put(IDCANCEL,bh);put(Actions,bh);}int columns=width>=UiTextWidth(L"容量設定")*2+36?2:1;int cell=(width-6*(columns-1))/columns;int action=0;for(int id:{ImageActions,PlayActions,ZipActions,Settings}){MoveWindow(GetDlgItem(h,id),panel.left+8+(action%columns)*(cell+6),y+(action/columns)*(bh+6),cell,bh,FALSE);++action;}y+=((4+columns-1)/columns)*(bh+6);
     MoveWindow(s.canvas,panel.left+8,y,width,150,FALSE);if(s.editing)y+=156;
     ShowWindow(s.canvas,s.separate&&IsWindowVisible(s.separate)?SW_HIDE:SW_SHOW);
     if(s.editing)put(ManagementInfo,100);put(Info,bh*2);put(Stop,bh);
