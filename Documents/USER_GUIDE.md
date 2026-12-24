@@ -1,6 +1,6 @@
 # KuniVRCPhotEditor 利用ガイド
 
-対象は開発版 **v0.31.0** です。Stable収録版は **v0.30.0** です。[v0.30.0のGUIサンプル一覧](GUI_SAMPLES.md)で各カテゴリの画面を確認できます。起動と基本操作は[Stableの簡易手順](../Stable/readme.md)を参照してください。
+対象は開発版 **v0.31.1** です。Stable収録版は **v0.30.0** です。[v0.30.0のGUIサンプル一覧](GUI_SAMPLES.md)で各カテゴリの画面を確認できます。起動と基本操作は[Stableの簡易手順](../Stable/readme.md)を参照してください。
 
 
 ## v0.31.0の外観・プリセット

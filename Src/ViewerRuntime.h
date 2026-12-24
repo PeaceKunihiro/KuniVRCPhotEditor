@@ -411,7 +411,7 @@ void RunOptionAction(UINT);
 void ShowViewMenu();
 void ShowCategoryMenu();
 void GuiShellCreate();
-void GuiShellLayout();
+void GuiShellLayout();void MoveSplitterAt(LPARAM);void FlushSplitterPaint();
 bool GuiShellCommand(WPARAM,LPARAM);
 RECT GuiShellContent();
 RECT GuiShellPanel();

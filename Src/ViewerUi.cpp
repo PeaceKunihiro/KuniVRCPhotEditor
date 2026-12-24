@@ -822,9 +822,9 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lpa
     case WM_DRAWITEM: if(DrawBrowserButton(reinterpret_cast<DRAWITEMSTRUCT*>(lparam)))return TRUE;if(DrawOcrButton(reinterpret_cast<DRAWITEMSTRUCT*>(lparam)))return TRUE;if(DrawRecording(reinterpret_cast<DRAWITEMSTRUCT*>(lparam)))return TRUE;if(ThemeDrawItem(reinterpret_cast<DRAWITEMSTRUCT*>(lparam)))return TRUE;break;
     case WM_SETCURSOR: {POINT p{};GetCursorPos(&p);ScreenToClient(window,&p);if(PtInRect(&app.splitter,p)){SetCursor(LoadCursorW(nullptr,app.layout==L"bottom"?IDC_SIZENS:IDC_SIZEWE));return TRUE;}break;}
     case WM_LBUTTONDOWN: {POINT p{GET_X_LPARAM(lparam),GET_Y_LPARAM(lparam)};if(PtInRect(&app.splitter,p)){app.draggingSplitter=true;SetCapture(window);return 0;}break;}
-    case WM_MOUSEMOVE: if(app.draggingSplitter){RECT r{};GetClientRect(window,&r);if(app.layout==L"bottom")app.sideHeight=std::clamp(int(r.bottom-std::max(24,UiLineHeight()+4)-12-GET_Y_LPARAM(lparam)),120,10000);else app.sideWidth=std::clamp(app.layout==L"left"?GET_X_LPARAM(lparam)-8:int(r.right-8-GET_X_LPARAM(lparam)),280,std::max(280,int(r.right)-176));Layout();return 0;}break;
-    case WM_LBUTTONUP: if(app.draggingSplitter){app.draggingSplitter=false;ReleaseCapture();LayoutSideView(true);SaveSettings();return 0;}break;
-    case WM_CAPTURECHANGED: if(app.draggingSplitter){app.draggingSplitter=false;LayoutSideView(true);SaveSettings();}break;
+    case WM_MOUSEMOVE: if(app.draggingSplitter){MoveSplitterAt(lparam);return 0;}break;
+    case WM_LBUTTONUP: if(app.draggingSplitter){MoveSplitterAt(lparam);app.draggingSplitter=false;ReleaseCapture();LayoutSideView(true);Layout();FlushSplitterPaint();SaveSettings();return 0;}break;
+    case WM_CAPTURECHANGED: if(app.draggingSplitter){app.draggingSplitter=false;LayoutSideView(true);Layout();FlushSplitterPaint();SaveSettings();}break;
     case WM_APP+36: mylist::CloseFolderSlideshow(wparam);return 0;
     case WM_GETMINMAXINFO: reinterpret_cast<MINMAXINFO*>(lparam)->ptMinTrackSize={960,540};return 0;
     case WM_ENTERSIZEMOVE: app.sizingWindow=true;return 0;

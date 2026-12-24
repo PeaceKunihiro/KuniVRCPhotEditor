@@ -257,6 +257,19 @@ void GuiShellLayout(){
     ArrangeImages();SyncBackdrop();mylist::LayoutEmbedded();mylist::UpdateWindowTitle();SetWindowPos(app.shellToggle,HWND_TOP,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);shellLaying=false;
 }
 
+// Finish painting outside the layout transaction; its guard intentionally consumes WM_PAINT.
+void FlushSplitterPaint(){
+ static bool painting=false;if(painting||UiRepaintActive()||!IsWindow(app.window))return;
+ painting=true;bool ok=RedrawWindow(app.window,nullptr,nullptr,RDW_INVALIDATE|RDW_ERASE|RDW_ALLCHILDREN|RDW_FRAME|RDW_UPDATENOW)!=FALSE;painting=false;
+ if(!ok)InvalidateRect(app.window,nullptr,TRUE);
+}
+void MoveSplitterAt(LPARAM position){
+ RECT r{};GetClientRect(app.window,&r);
+ if(app.layout==L"bottom")app.sideHeight=std::clamp(int(r.bottom-std::max(24,UiLineHeight()+4)-12-GET_Y_LPARAM(position)),120,10000);
+ else app.sideWidth=std::clamp(app.layout==L"left"?GET_X_LPARAM(position)-8:int(r.right-8-GET_X_LPARAM(position)),280,std::max(280,int(r.right)-176));
+ Layout();FlushSplitterPaint();
+}
+
 bool GuiShellInput(const MSG& message){
     if(!app.shellPane||!IsWindowEnabled(app.window))return false;
     if(message.message==WM_KEYDOWN&&message.wParam==VK_F8){if(!(message.lParam&(1LL<<30)))GuiShellCommand(ShellToggle,0);return true;}
@@ -273,8 +286,33 @@ bool GuiShellInput(const MSG& message){
     return false;
 }
 
+namespace {
+struct SplitterProbe {unsigned moves=0,pending=0;};
+LRESULT CALLBACK SplitterPaintProbe(HWND h,UINT m,WPARAM w,LPARAM l,UINT_PTR id,DWORD_PTR data){
+ bool moving=m==WM_MOUSEMOVE&&app.draggingSplitter;auto result=DefSubclassProc(h,m,w,l);
+ if(moving){auto& p=*reinterpret_cast<SplitterProbe*>(data);++p.moves;bool dirty=GetUpdateRect(h,nullptr,FALSE)!=0;EnumChildWindows(h,[](HWND child,LPARAM arg){if(IsWindowVisible(child)&&GetUpdateRect(child,nullptr,FALSE))*reinterpret_cast<bool*>(arg)=true;return TRUE;},reinterpret_cast<LPARAM>(&dirty));if(dirty)++p.pending;}
+ return result;
+}
+void SaveSplitterScreen(const fs::path& path){
+ RECT r{};GetWindowRect(app.window,&r);int w=r.right-r.left,h=r.bottom-r.top;auto screen=GetDC(nullptr),dc=CreateCompatibleDC(screen);BITMAPINFO info{};info.bmiHeader={sizeof(BITMAPINFOHEADER),w,-h,1,32,BI_RGB};void* bits=nullptr;auto bitmap=CreateDIBSection(screen,&info,DIB_RGB_COLORS,&bits,nullptr,0);if(!bitmap){DeleteDC(dc);ReleaseDC(nullptr,screen);throw std::runtime_error("screen capture unavailable");}auto old=SelectObject(dc,bitmap);bool ok=BitBlt(dc,0,0,w,h,screen,r.left,r.top,SRCCOPY)!=0;BITMAPFILEHEADER header{};header.bfType=0x4d42;header.bfOffBits=sizeof(header)+sizeof(info.bmiHeader);header.bfSize=header.bfOffBits+w*h*4;std::ofstream out(path,std::ios::binary);out.write(reinterpret_cast<char*>(&header),sizeof(header));out.write(reinterpret_cast<char*>(&info.bmiHeader),sizeof(info.bmiHeader));out.write(reinterpret_cast<char*>(bits),w*h*4);SelectObject(dc,old);DeleteObject(bitmap);DeleteDC(dc);ReleaseDC(nullptr,screen);if(!ok||!out)throw std::runtime_error("screen capture failed");
+}
+void RunSplitterRedrawTest(const fs::path& fixture,std::ostream& report){
+ auto check=[&](bool good,const char* label){report<<(good?"PASS: ":"FAIL: ")<<label<<std::endl;if(!good)throw std::runtime_error(label);};
+ auto root=AppDirectory()/(L"splitter-"+std::to_wstring(GetTickCount64()));auto photos=root/L"photos";fs::create_directories(photos);for(int i=0;i<414;++i)fs::copy_file(fixture,photos/(std::to_wstring(i)+L".png"));
+ auto pump=[](unsigned ms){auto end=GetTickCount64()+ms;do{MSG m{};while(PeekMessageW(&m,nullptr,0,0,PM_REMOVE)){TranslateMessage(&m);DispatchMessageW(&m);}Sleep(2);}while(GetTickCount64()<end);};
+ OpenFolder(photos.wstring());auto end=GetTickCount64()+30000;while((app.folderPending||app.files.size()!=414)&&GetTickCount64()<end)pump(10);check(app.files.size()==414,"414 synthetic images opened");
+ app.hideFileNames=true;app.autoThumbnails=false;ApplyThumbnailSize(true);SetWindowPos(app.window,HWND_TOP,30,30,1120,760,SWP_SHOWWINDOW);SetForegroundWindow(app.window);pump(200);bool realInput=GetForegroundWindow()==app.window;report<<(realInput?"INPUT: desktop":"INPUT: synthetic only; foreground desktop unavailable")<<std::endl;
+ POINT cursor{};GetCursorPos(&cursor);struct Cleanup{POINT p;bool real;~Cleanup(){if(real){INPUT input{};input.type=INPUT_MOUSE;input.mi.dwFlags=MOUSEEVENTF_LEFTUP;SendInput(1,&input,sizeof(input));SetCursorPos(p.x,p.y);}RemoveWindowSubclass(app.window,SplitterPaintProbe,6457);}}cleanup{cursor,realInput};
+ POINT inputPoint{};auto button=[&](DWORD flags){if(!realInput){POINT p=inputPoint;ScreenToClient(app.window,&p);SendMessageW(app.window,flags==MOUSEEVENTF_LEFTDOWN?WM_LBUTTONDOWN:WM_LBUTTONUP,flags==MOUSEEVENTF_LEFTDOWN?MK_LBUTTON:0,MAKELPARAM(p.x,p.y));pump(20);return;}INPUT input{};input.type=INPUT_MOUSE;input.mi.dwFlags=flags;check(SendInput(1,&input,sizeof(input))==1,"desktop mouse input delivered");pump(20);};SplitterProbe probe;SetWindowSubclass(app.window,SplitterPaintProbe,6457,reinterpret_cast<DWORD_PTR>(&probe));
+ int scene=0;for(auto edge:{L"right",L"bottom",L"left"}){app.layout=edge;app.sideWidth=380;app.sideHeight=280;app.darkTheme=edge==std::wstring(L"right");GuiShellSelect(app.darkTheme?3:0);ApplyTheme();Layout();pump(100);POINT start{(app.splitter.left+app.splitter.right)/2,app.splitter.top+20};if(std::wstring(edge)==L"bottom")start={app.splitter.left+60,(app.splitter.top+app.splitter.bottom)/2};ClientToScreen(app.window,&start);inputPoint=start;if(realInput)SetCursorPos(start.x,start.y);pump(30);button(MOUSEEVENTF_LEFTDOWN);check(app.draggingSplitter,"input captures splitter");for(int i=0;i<12;++i){int delta=(i<6?i+1:11-i)*8;if(realInput)SetCursorPos(start.x+(std::wstring(edge)==L"bottom"?0:delta),start.y+(std::wstring(edge)==L"bottom"?delta:0));if(!realInput){POINT p{start.x+(std::wstring(edge)==L"bottom"?0:delta),start.y+(std::wstring(edge)==L"bottom"?delta:0)};ScreenToClient(app.window,&p);SendMessageW(app.window,WM_MOUSEMOVE,MK_LBUTTON,MAKELPARAM(p.x,p.y));}pump(30);if(realInput&&i==4)SaveSplitterScreen(root/(L"during-"+std::to_wstring(scene)+L".bmp"));}button(MOUSEEVENTF_LEFTUP);check(!app.draggingSplitter&&GetCapture()!=app.window,"release finalizes splitter");if(realInput)SaveSplitterScreen(root/(L"after-"+std::to_wstring(scene++)+L".bmp"));}
+ app.layout=L"right";GuiShellSelect(0);Layout();pump(30);POINT p{app.splitter.left+3,app.splitter.top+20};ClientToScreen(app.window,&p);inputPoint=p;if(realInput)SetCursorPos(p.x,p.y);pump(10);button(MOUSEEVENTF_LEFTDOWN);ReleaseCapture();check(!app.draggingSplitter,"capture loss finalizes splitter");button(MOUSEEVENTF_LEFTUP);
+ SetWindowPos(app.window,nullptr,0,0,1000,700,SWP_NOMOVE|SWP_NOZORDER);pump(50);check(!app.draggingSplitter&&GuiShellContent().right>GuiShellContent().left,"parent resize remains usable");report<<"MOVES "<<probe.moves<<" PENDING_AT_RETURN "<<probe.pending<<std::endl;check(probe.moves>0,"mouse movement handler processed");check(probe.pending==0,"drag handler returns after visible update regions are painted");report<<"ARTIFACTS "<<root.string()<<std::endl;
+}
+}
+
 // Bounded smoke check for the changed UI only; no benchmarks or full regression.
 int GuiShellTest(){
+    bool splitterOnly=std::wstring(GetCommandLineW()).find(L"--splitter-redraw-test")!=std::wstring::npos;
     bool redesignOnly=std::wstring(GetCommandLineW()).find(L"--gui-redesign-test")!=std::wstring::npos;
     bool sideRedrawOnly=std::wstring(GetCommandLineW()).find(L"--side-redraw-test")!=std::wstring::npos;
     bool titleOnly=std::wstring(GetCommandLineW()).find(L"--mylist-title-test")!=std::wstring::npos;
@@ -285,7 +323,7 @@ int GuiShellTest(){
     bool folderRefreshOnly=std::wstring(GetCommandLineW()).find(L"--folder-refresh-test")!=std::wstring::npos;
     bool informationThemeOnly=std::wstring(GetCommandLineW()).find(L"--information-theme-test")!=std::wstring::npos;
     bool bookmarkOnly=std::wstring(GetCommandLineW()).find(L"--bookmark-icon-test")!=std::wstring::npos;
-    auto root=AppDirectory();fs::create_directories(root);std::ofstream report(root/(redesignOnly?L"gui-redesign-result.txt":sideRedrawOnly?L"side-redraw-result.txt":titleOnly?L"mylist-title-result.txt":categoryOnly?L"mylist-category-result.txt":registrationOnly?L"mylist-registration-result.txt":captionOnly?L"grid-caption-result.txt":viewerPolishOnly?L"viewer-polish-result.txt":folderRefreshOnly?L"folder-refresh-result.txt":bookmarkOnly?L"bookmark-icon-result.txt":informationThemeOnly?L"information-theme-result.txt":L"shell-ui-result.txt"));
+    auto root=AppDirectory();fs::create_directories(root);std::ofstream report(root/(splitterOnly?L"splitter-redraw-result.txt":redesignOnly?L"gui-redesign-result.txt":sideRedrawOnly?L"side-redraw-result.txt":titleOnly?L"mylist-title-result.txt":categoryOnly?L"mylist-category-result.txt":registrationOnly?L"mylist-registration-result.txt":captionOnly?L"grid-caption-result.txt":viewerPolishOnly?L"viewer-polish-result.txt":folderRefreshOnly?L"folder-refresh-result.txt":bookmarkOnly?L"bookmark-icon-result.txt":informationThemeOnly?L"information-theme-result.txt":L"shell-ui-result.txt"));
     auto check=[&](bool good,const char* label){report<<(good?"PASS: ":"FAIL: ")<<label<<std::endl;if(!good)throw std::runtime_error(label);};
     try{
         ShowWindow(app.window,SW_SHOWNOACTIVATE);app.darkTheme=false;ApplyTheme();
@@ -294,6 +332,7 @@ int GuiShellTest(){
         auto photos=root/L"shell-photos";fs::create_directories(photos);auto photo=photos/L"fixture.png";
         auto res=FindResourceW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(2001),RT_RCDATA);check(res!=nullptr,"embedded image fixture available");{std::ofstream out(photo,std::ios::binary);out.write(static_cast<const char*>(LockResource(LoadResource(GetModuleHandleW(nullptr),res))),SizeofResource(GetModuleHandleW(nullptr),res));}
         OpenFolder(photos.wstring());wait([&]{return !app.folderPending&&app.files.size()==1;});ListView_SetItemState(app.list,0,LVIS_SELECTED|LVIS_FOCUSED,LVIS_SELECTED|LVIS_FOCUSED);FlushSelectionUpdate();wait([&]{return app.metadataReady;});
+        if(splitterOnly){RunSplitterRedrawTest(photo,report);report<<"ALL PASSED"<<std::endl;return 0;}
         if(redesignOnly){RunGuiRedesignTests(photo,report);report<<"ALL PASSED"<<std::endl;return 0;}
         if(sideRedrawOnly){RunSideRedrawTests(report);report<<"ALL PASSED"<<std::endl;return 0;}
         if(titleOnly){mylist::TitleUiTest(report);report<<"ALL PASSED"<<std::endl;return 0;}
