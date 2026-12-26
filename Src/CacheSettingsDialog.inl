@@ -1,4 +1,4 @@
-﻿namespace {
+namespace {
 constexpr int enabledIds[]{2400,2100,2300};
 constexpr int sectionIds[]{2410,2411,2412,2413,2414};
 constexpr int usageIds[]{2420,2421,2422};
@@ -256,8 +256,8 @@ INT_PTR CALLBACK UnifiedCacheDialogProc(HWND h,UINT msg,WPARAM wp,LPARAM lp){
     int selected=int(SendDlgItemMessageW(h,2101,CB_GETCURSEL,0,0));
     int diskMB=int(SendDlgItemMessageW(h,2101,CB_GETITEMDATA,selected,0));
     if(!cache_capacity::SupportsDiskMiB(diskMB)){MessageBoxW(h,L"ディスクキャッシュの容量を選択してください。",L"設定値を確認してください",MB_OK);return TRUE;}
-    if(observation<1||observation>1000||memory<16||memory>2048||minutes<1||minutes>1440||visits<2||visits>100||capacity<100||capacity>4000){
-        MessageBoxW(h,L"観測は1～1000 MB、メモリは16～2048 MB、MDBは100～4000 MB、判定期間は1～1440分、ロード回数は2～100で指定してください。",L"設定値を確認してください",MB_OK);return TRUE;
+    if(observation<1||observation>1000||memory<16||memory>ThumbnailMemoryMaxMB||minutes<1||minutes>1440||visits<2||visits>100||capacity<100||capacity>4000){
+        MessageBoxW(h,L"観測は1～1000 MB、メモリは16～2147 MB、MDBは100～4000 MB、判定期間は1～1440分、ロード回数は2～100で指定してください。",L"設定値を確認してください",MB_OK);return TRUE;
     }
     try{auto before=mylist::LoadConfig(AppDirectory());mylist::SaveConfig(AppDirectory(),ml);if(before.mode!=2&&ml.mode==2&&!state->inspect)MessageBoxW(h,L"保存済みのキャッシュは自動削除されません。",L"マイリスト",MB_OK|MB_ICONINFORMATION);}catch(const std::exception& e){MessageBoxW(h,winrt::to_hstring(e.what()).c_str(),L"マイリスト設定",MB_OK);return TRUE;}
     bool mem=Checked(h,2400),disk=Checked(h,2100),mdb=Checked(h,2300),priority=disk&&Checked(h,2106);

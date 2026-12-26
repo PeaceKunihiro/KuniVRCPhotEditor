@@ -384,11 +384,37 @@ bool LeaveForFiles(){
  }
  Counts();return true;
 }
-bool EnsureMemory(HWND h,uint64_t required,const std::function<bool()>& decision){
- bool accept=false;if(decision)accept=decision();else{TASKDIALOG_BUTTON buttons[]{{IDYES,L"承認"},{IDNO,L"却下"}};TASKDIALOGCONFIG c{sizeof(c)};c.hwndParent=h;c.pszWindowTitle=L"設定メモリ不足";c.pszMainInstruction=L"設定メモリが不足しています。割当を増やしますか？";c.cButtons=2;c.pButtons=buttons;c.nDefaultButton=IDNO;c.dwFlags=TDF_ALLOW_DIALOG_CANCELLATION;int answer=IDNO;TaskDialogIndirect(&c,&answer,nullptr,nullptr);accept=answer==IDYES;}if(!accept)return false;
- auto bytes=uint64_t(app.imageBytes)+ReservedRam()+required+16*MiB;auto mb=std::max<uint64_t>(app.cacheMB+1,(bytes+999999)/1000000);MEMORYSTATUSEX memory{sizeof(memory)};GlobalMemoryStatusEx(&memory);
- if(mb>2048||required>memory.ullAvailPhys/2){if(!decision)MessageBoxW(h,L"必要量が設定上限または現在の空きメモリを超えるため、割当を変更できません。",L"メモリ割当",MB_OK|MB_ICONWARNING);return false;}
- auto old=app.cacheMB;app.cacheMB=int(mb);if(!SaveSettings()){app.cacheMB=old;return false;}UpdateRamBudget(mb*1000000,app.imageBytes,app.memoryCache);return true;
+bool EnsureMemory(HWND owner,uint64_t required,const std::function<bool()>& decision,int minimumMB){
+ if(!decision&&(app.suppressMemoryWarning||app.memoryWarningShown||!MemoryBudgetLow()))return false;
+ const auto used=uint64_t(app.imageBytes)+ReservedRam();
+ const auto target=used+required+16*MiB;
+ const auto wanted=std::max<uint64_t>(minimumMB,std::max<uint64_t>(app.cacheMB+1,(target+999999)/1000000));
+ const int proposed=int(std::min<uint64_t>(ThumbnailMemoryMaxMB,wanted));
+ MEMORYSTATUSEX memory{sizeof(memory)};
+ const bool canExpand=!app.settingsProtected&&proposed>app.cacheMB&&
+     GlobalMemoryStatusEx(&memory)&&required<=memory.ullAvailPhys/2&&
+     uint64_t(proposed-app.cacheMB)*1000000<=std::min(memory.ullAvailPhys,memory.ullAvailPageFile)&&
+     (!required||target<=uint64_t(proposed)*1000000);
+ if(decision){if(!canExpand||!decision())return false;}
+ else{
+  TASKDIALOG_BUTTON buttons[]{{IDYES,L"拡張する"},{IDNO,L"このまま"}};
+  std::wstring detail=L"現在の上限は "+std::to_wstring(app.cacheMB)+L" MB です。";
+  if(canExpand){detail+=L"\n拡張後の上限は "+std::to_wstring(proposed)+L" MB です（最大2147 MB）。";
+   if(wanted>uint64_t(proposed))detail+=L"\n上限まで拡張しても、一部の画像を表示できない場合があります。";}
+  else detail+=L"\n現在の条件ではメモリ上限を拡張できません。";
+  TASKDIALOGCONFIG config{sizeof(config)};
+  config.hwndParent=owner;config.pszWindowTitle=L"設定メモリ不足";
+  config.pszMainInstruction=L"設定メモリの残量が10％以下です。";config.pszContent=detail.c_str();
+  config.dwFlags=TDF_ALLOW_DIALOG_CANCELLATION;
+  if(canExpand){config.cButtons=2;config.pButtons=buttons;config.nDefaultButton=IDNO;}
+  else config.dwCommonButtons=TDCBF_OK_BUTTON;
+  int answer=IDNO;
+  app.memoryWarningShown=true;
+  if(FAILED(TaskDialogIndirect(&config,&answer,nullptr,nullptr))){app.memoryWarningShown=false;return false;}
+  if(!canExpand||answer!=IDYES)return false;
+ }
+ ChangeCacheLimit(proposed);
+ return app.cacheMB==proposed;
 }
 void ViewList(Id id){
  if(!GuardTransition([id]{ViewList(id);}))return;if(app.folderPending||app.saving||app.sorting||app.backupBusy||app.batchLoading)return;

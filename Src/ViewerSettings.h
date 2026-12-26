@@ -7,6 +7,7 @@
 #include <map>
 #include <optional>
 #include <functional>
+inline constexpr int ThumbnailMemoryMaxMB = 2147; // Integer decimal MB, within 2 GiB.
 using ObservationColors=std::array<std::array<uint32_t,10>,2>;
 inline ObservationColors DefaultObservationColors(){
     ObservationColors colors{};colors[0]={0,0,0,0xED9564,0x32CD9A,0xCD0000,0x000080,0x006400,0,0};

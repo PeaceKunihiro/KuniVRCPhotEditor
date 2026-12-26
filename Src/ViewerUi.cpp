@@ -92,7 +92,8 @@ void SetActivity(const std::wstring& text){app.activityText=text;SetTimer(app.wi
 void StopActivity(){app.activityText.clear();KillTimer(app.window,ActivityTimer);Counts();}
 void Counts(const std::wstring& message) {
     auto images=app.files.size()>=app.directories.size()?app.files.size()-app.directories.size():0;auto distinct=app.categoryMode?VisibleImages().size():images;auto selectedImages=SelectedImageCount();auto selectedFolders=app.selectedFolderCount;
-    Status(std::to_wstring(distinct)+(app.categoryMode?L"画像（延べ"+std::to_wstring(images)+L"）":L"")+L" / "+std::to_wstring(app.allFiles.size())+L" 画像 | "+std::to_wstring(app.directories.size())+L" フォルダー | 選択: "+std::to_wstring(selectedImages)+L"画像 / "+std::to_wstring(selectedFolders)+L"フォルダー | "+message);
+    const wchar_t* limit=app.visibleThumbnailCount>=ThumbnailSlots?L"サムネイルは2048枚まで表示します。超えた分は表示しません。 | ":L"";
+    Status(limit+std::to_wstring(distinct)+(app.categoryMode?L"画像（延べ"+std::to_wstring(images)+L"）":L"")+L" / "+std::to_wstring(app.allFiles.size())+L" 画像 | "+std::to_wstring(app.directories.size())+L" フォルダー | 選択: "+std::to_wstring(selectedImages)+L"画像 / "+std::to_wstring(selectedFolders)+L"フォルダー | "+message);
 }
 
 bool Same(const std::wstring& a,const std::wstring& b){return _wcsicmp(a.c_str(),b.c_str())==0;}
@@ -278,6 +279,7 @@ void ResetThumbnailTracking() {
     app.thumbnailDone.assign(app.files.size(), false);app.thumbnailRequests.assign(app.files.size(),nullptr);app.thumbnailRegisterAttempts.assign(app.files.size(),0);
     app.itemSlots.assign(app.files.size(), -1); app.slotOwners.clear(); app.wantedFirst = 0; app.wantedLast = -1;
     app.thumbnailKeys.assign(app.files.size(),L"");app.wantedItems.clear();
+    app.visibleThumbnailCount=0;app.thumbnailBudgetLimited=false;
     for(int i=0;i<int(app.files.size());++i)if(IsFolderItem(i))app.thumbnailDone[i]=true;
 }
 void UpdateMdbDisplayPriority(){
@@ -287,12 +289,28 @@ void UpdateMdbDisplayPriority(){
     app.mdb.SetDisplayBusy(busy);
 }
 void CancelUnwantedThumbnails(){auto& signals=app.thumbnailSignals;signals.erase(std::remove_if(signals.begin(),signals.end(),[](auto& value){auto flag=value.second.lock();if(!flag)return true;if(flag->load()||!WantedThumbnail(value.first)){flag->store(true);if(value.first>=0&&value.first<int(app.thumbnailRequests.size())&&app.thumbnailRequests[value.first]==flag)app.thumbnailRequests[value.first].reset();return true;}return false;}),signals.end());perf::Notify();}
+static void HideExcessThumbnails(){
+    if(app.visibleThumbnailCount<=ThumbnailSlots)return;
+    for(int& owner:app.slotOwners){
+        if(owner<0||WantedThumbnail(owner))continue;
+        LVITEMW item{};item.mask=LVIF_IMAGE;item.iItem=owner;item.iImage=0;
+        if(!ListView_SetItem(app.list,&item))continue;
+        app.itemSlots[owner]=-1;app.thumbnailDone[owner]=false;--app.loaded;owner=-1;
+    }
+}
 void ScheduleThumbnails() {
+    app.thumbnailRangeChanged=GetTickCount64();
     // A delayed size/scroll timer can fire after the temporary commit's scope has ended.
     if(app.deferThumbnails||((app.sorting||app.searching)&&app.categoryMode&&!ListView_IsGroupViewEnabled(app.list)))return;
     if (app.folderPending || app.files.empty() || app.closing) {UpdateMdbDisplayPriority();return;}
     if(app.categoryMode&&ListView_IsGroupViewEnabled(app.list)){
-        app.wantedItems=MdbVisibleItems(app.slotLimit,app.thumbnailBudgetLimited);app.wantedFirst=app.wantedItems.empty()?0:app.wantedItems.front();app.wantedLast=app.wantedItems.empty()?-1:app.wantedItems.back();
+        bool more=false;
+        app.wantedItems=MdbVisibleItems(ThumbnailSlots+1,more);
+        app.visibleThumbnailCount=int(app.wantedItems.size());
+        app.thumbnailBudgetLimited=app.visibleThumbnailCount>app.slotLimit;
+        if(app.thumbnailBudgetLimited)app.wantedItems.resize(app.slotLimit);
+        app.wantedFirst=app.wantedItems.empty()?0:app.wantedItems.front();app.wantedLast=app.wantedItems.empty()?-1:app.wantedItems.back();
+        HideExcessThumbnails();
         CancelUnwantedThumbnails();std::lock_guard<std::mutex> lock(app.mutex);app.jobs.erase(std::remove_if(app.jobs.begin(),app.jobs.end(),[&](const Job& j){if(j.kind!=1||j.diskPrefetch)return false;if(WantedThumbnail(j.index)&&CurrentJob(j)&&OwnThumbnailRequest(j))return false;ReleaseThumbnailRequest(j,true);return true;}),app.jobs.end());
         for(int i:app.wantedItems)if(!app.thumbnailDone[i]&&!app.thumbnailRequests[i])app.jobs.push_back(ThumbnailJob(i));
         UpdateMdbDisplayPriority();app.wake.notify_all();ThumbnailCompletionStatus();return;
@@ -308,11 +326,17 @@ void ScheduleThumbnails() {
         return low;
     };
     int first = boundary(false), last = boundary(true) - 1;
-    app.thumbnailBudgetLimited = last - first + 1 > app.slotLimit;
+    // Folders precede images and use the shared folder icon rather than thumbnail slots.
+    while(first<=last&&IsFolderItem(first))++first;
+    app.visibleThumbnailCount=std::max(0,last-first+1);
+    app.thumbnailBudgetLimited=app.visibleThumbnailCount>app.slotLimit;
     // Visible items precede a small prefetch margin. Both UI slots and queued work are bounded.
     int margin = std::min(32, std::max(0, (app.slotLimit - (last - first + 1)) / 2));
-    app.wantedFirst = std::max(0, first - margin); app.wantedLast = std::min({ count - 1, last + margin, app.wantedFirst + app.slotLimit - 1 });
-    if(app.selected>=first && app.selected<=last && app.selected>app.wantedLast){app.wantedLast=app.selected;app.wantedFirst=std::max(first,app.wantedLast-app.slotLimit+1);}
+    app.wantedFirst = std::max(0, first - margin);
+    while(app.wantedFirst<first&&IsFolderItem(app.wantedFirst))++app.wantedFirst;
+    app.wantedLast = std::min({ count - 1, last + margin, app.wantedFirst + app.slotLimit - 1 });
+    if(app.visibleThumbnailCount<=ThumbnailSlots&&app.selected>=first && app.selected<=last && app.selected>app.wantedLast){app.wantedLast=app.selected;app.wantedFirst=std::max(first,app.wantedLast-app.slotLimit+1);}
+    HideExcessThumbnails();
     CancelUnwantedThumbnails();std::lock_guard<std::mutex> lock(app.mutex);
     app.jobs.erase(std::remove_if(app.jobs.begin(), app.jobs.end(), [&](const Job& j) {
         if (j.kind != 1 || j.diskPrefetch) return false;
@@ -339,9 +363,32 @@ size_t ImageListBytes(HIMAGELIST images) {
     };
     return bytes(info.hbmImage) + (info.hbmMask != info.hbmImage ? bytes(info.hbmMask) : 0);
 }
-HIMAGELIST CreateThumbnails(int width, int& slots, size_t& retained) {
-    size_t budget = size_t(app.cacheMB) * 1000000, canvas = size_t(width) * ThumbnailHeight(width) * 4;
-    slots = static_cast<int>(std::min(size_t(ThumbnailSlots), budget / 3 / canvas - 5));
+static size_t ThumbnailCanvasBytes(int width){return size_t(width)*ThumbnailHeight(width)*4;}
+static int SlotsForBudget(size_t budget,int width){
+    const auto tiles=budget/3/ThumbnailCanvasBytes(width);
+    return int(std::min<size_t>(ThumbnailSlots,tiles>5?tiles-5:0));
+}
+static void CheckMemoryWarning(){
+    if(app.memoryWarningShown||app.suppressMemoryWarning||app.closing)return;
+    const auto now=GetTickCount64();
+    if(!mylist::MemoryBudgetLow()) {app.lowMemorySince=0;return;}
+    if(!app.lowMemorySince)app.lowMemorySince=now;
+    if(now-app.lowMemorySince<1000||now-app.thumbnailRangeChanged<500||app.sizingWindow||
+       app.draggingSplitter||app.folderPending||app.sorting||app.searching||app.saving||
+       !IsWindowEnabled(app.window)||IsIconic(app.window))return;
+    HWND owner=GetForegroundWindow();DWORD pid=0;GetWindowThreadProcessId(owner,&pid);
+    if(pid!=GetCurrentProcessId()||!IsWindowEnabled(owner))return;
+    const auto count=std::min(app.visibleThumbnailCount,ThumbnailSlots);
+    const auto bytes=3*ThumbnailCanvasBytes(app.activeThumbnailWidth)*(count+5);
+    const int minimumMB=app.thumbnailBudgetLimited?int((bytes+999999)/1000000):0;
+    mylist::EnsureMemory(owner,0,{},minimumMB);
+}
+static HIMAGELIST CreateThumbnailsForBudget(int width,int mb,int& slots,size_t& retained){
+    const size_t budget=size_t(mb)*1000000;
+    slots=SlotsForBudget(budget,width);
+    MEMORYSTATUSEX memory{sizeof(memory)};
+    if(!slots||!GlobalMemoryStatusEx(&memory) ||
+       (size_t(slots)+1)*ThumbnailCanvasBytes(width)>std::min(memory.ullAvailPhys,memory.ullAvailPageFile))return nullptr;
     auto images = ImageList_Create(width, ThumbnailHeight(width), ILC_COLOR32|(HasBackdrop()?ILC_MASK:0), slots + 1, 1);
     auto placeholder = Thumbnail({}, width);
     auto emptyMask=EmptyThumbnailMask(placeholder);
@@ -352,12 +399,27 @@ HIMAGELIST CreateThumbnails(int width, int& slots, size_t& retained) {
     if (!ok) { if (images) ImageList_Destroy(images); return nullptr; }
     return images;
 }
-void ApplyThumbnailSize(bool force) {
+HIMAGELIST CreateThumbnails(int width,int& slots,size_t& retained){
+    return CreateThumbnailsForBudget(width,app.cacheMB,slots,retained);
+}
+void ApplyThumbnailSize(bool force,int newBudgetMB) {
     KillTimer(app.window, ZoomTimer);
     if (!force && app.thumbnailWidth == app.activeThumbnailWidth) { SaveSettings(); return; }
-    int slots = 0; size_t retained = 0; auto images = CreateThumbnails(app.thumbnailWidth, slots, retained);
+    int slots=0;size_t retained=0;
+    auto images=CreateThumbnailsForBudget(app.thumbnailWidth,newBudgetMB?newBudgetMB:app.cacheMB,slots,retained);
     if (!images) {
-        app.thumbnailWidth = app.activeThumbnailWidth; Counts(L"サムネイルサイズを変更できませんでした。"); return;
+        app.thumbnailWidth = app.activeThumbnailWidth;
+        Counts(newBudgetMB?L"表示用メモリを確保できませんでした。以前の上限で表示を続けます。":L"サムネイルサイズを変更できませんでした。");
+        return;
+    }
+    if(newBudgetMB){
+        const int previous=app.cacheMB;
+        app.cacheMB=newBudgetMB;
+        if(!SaveSettings(false)){
+            app.cacheMB=previous;ImageList_Destroy(images);
+            MessageBoxW(app.window,L"メモリ上限を保存できませんでした。以前の設定で表示を続けます。",L"設定保存エラー",MB_OK|MB_ICONWARNING);
+            return;
+        }
     }
     ++app.thumbnailGeneration; app.currentThumbnailGeneration = app.thumbnailGeneration;
     { std::lock_guard<std::mutex> lock(app.mutex); app.jobs.erase(std::remove_if(app.jobs.begin(), app.jobs.end(), [](auto& j) { return j.kind == 1; }), app.jobs.end()); }
@@ -375,7 +437,8 @@ void ApplyThumbnailSize(bool force) {
     }
     SendMessageW(app.list, WM_SETREDRAW, TRUE, 0); ArrangeImages(); InvalidateRect(app.list, nullptr, TRUE);
     ScheduleThumbnails();
-    SaveSettings(); Counts(L"サムネイル幅: " + std::to_wstring(app.activeThumbnailWidth) + L"px");
+    if(!newBudgetMB)SaveSettings();
+    Counts(L"サムネイル幅: " + std::to_wstring(app.activeThumbnailWidth) + L"px");
 }
 int WheelThumbnailWidth(int width, int& remainder, int delta) {
     remainder += delta;
@@ -630,7 +693,7 @@ INT_PTR CALLBACK CacheDialog(HWND dialog, UINT message, WPARAM wparam, LPARAM lp
             auto control = CreateWindowExW(0, type, text, WS_CHILD | WS_VISIBLE | style, x, y, width, height, dialog, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), GetModuleHandleW(nullptr), nullptr);
             SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(UiFont()), TRUE); return control;
         };
-        child(L"STATIC", L"上限（MB、16〜2048の整数）", 0, 12, 12, 350, 24, 0);
+        child(L"STATIC", L"上限（MB、16〜2147の整数）", 0, 12, 12, 350, 24, 0);
         child(L"EDIT", std::to_wstring(*reinterpret_cast<int*>(lparam)).c_str(), WS_BORDER | WS_TABSTOP | ES_NUMBER, 12, 40, 140, 26, 100);
         child(L"STATIC", L"一覧とメモリキャッシュのサムネイル保持分が対象です。", 0, 12, 74, 420, 24, 0);
         child(L"BUTTON", L"OK", WS_TABSTOP | BS_DEFPUSHBUTTON, 200, 112, 80, 26, IDOK);
@@ -641,7 +704,7 @@ INT_PTR CALLBACK CacheDialog(HWND dialog, UINT message, WPARAM wparam, LPARAM lp
         auto text = Text(GetDlgItem(dialog, 100));
         int value = 0;
         if (!ParseCacheLimitInput(text, value)) {
-            MessageBoxW(dialog, L"16〜2048MBの整数を入力してください。", L"入力エラー", MB_OK | MB_ICONWARNING); return TRUE;
+            MessageBoxW(dialog, L"16〜2147MBの整数を入力してください。", L"入力エラー", MB_OK | MB_ICONWARNING); return TRUE;
         }
         *reinterpret_cast<int*>(GetWindowLongPtrW(dialog, DWLP_USER)) = value; EndDialog(dialog, IDOK); return TRUE;
     }
@@ -649,11 +712,41 @@ INT_PTR CALLBACK CacheDialog(HWND dialog, UINT message, WPARAM wparam, LPARAM lp
     return FALSE;
 }
 void ChangeCacheLimit(int mb) {
-    if (mb < 16 || mb > 2048 || mb == app.cacheMB) return;
-    int previous = app.cacheMB; auto generation = app.thumbnailGeneration;
-    app.cacheMB = mb; ApplyThumbnailSize(true);
-    if (generation == app.thumbnailGeneration) app.cacheMB = previous;
-    else Counts(L"画像サムネイルキャッシュ上限: " + std::to_wstring(mb) + L" MB");
+    if (mb < 16 || mb > ThumbnailMemoryMaxMB || mb == app.cacheMB) return;
+    ApplyThumbnailSize(true,mb);
+    if(app.cacheMB==mb)Counts(L"画像サムネイルキャッシュ上限: " + std::to_wstring(mb) + L" MB");
+}
+void RunThumbnailLimitChecks(std::ostream& report){
+    auto check=[&](bool ok,const char* name){report<<(ok?"PASS: ":"FAIL: ")<<name<<std::endl;if(!ok)throw std::runtime_error(name);};
+    check(!mylist::MemoryBudgetLow(100,89)&&mylist::MemoryBudgetLow(100,90)&&mylist::MemoryBudgetLow(100,91),"shared RAM warning at 11/10/9 percent remaining");
+    const auto original=app.visibleThumbnailCount;
+    for(int count:{2047,2048,2049}){
+        app.visibleThumbnailCount=count;Counts();
+        check((Text(app.status).find(L"超えた分は表示しません")!=std::wstring::npos)==(count>=2048),"status warning at 2047/2048/2049 visible images");
+    }
+    app.visibleThumbnailCount=original;
+    int slots=0;size_t bytes=0;
+    auto images=CreateThumbnailsForBudget(64,500,slots,bytes);
+    auto tile=Thumbnail({},64);
+    bool large=images&&tile&&slots==2048&&ImageList_GetImageCount(images)==2049&&
+       bytes<500000000&&ImageList_Replace(images,2048,tile,nullptr);
+    if(tile)DeleteObject(tile);
+    if(images)ImageList_Destroy(images);
+    check(large,"native image list allocates 2048 slots plus the placeholder");
+    check(SlotsForBudget(16000000,64)<ThumbnailSlots&&SlotsForBudget(100000000,256)<ThumbnailSlots,"budget still limits small and large thumbnails");
+    const int old=app.cacheMB;
+    const bool suppressed=app.suppressMemoryWarning;
+    app.suppressMemoryWarning=false;
+    app.memoryWarningShown=true;
+    check(!mylist::EnsureMemory(app.window,0)&&app.cacheMB==old,"shared warning stays suppressed after display");
+    app.memoryWarningShown=false;
+    app.suppressMemoryWarning=suppressed;
+    check(ParseViewerSettings("{\"version\":4,\"thumbnailCacheMB\":2147}").cacheMB==2147,"2147 MB survives settings load");
+    auto previous=app.thumbs;
+    ChangeCacheLimit(120);
+    std::ifstream saved(app.settings,std::ios::binary);
+    std::string settings((std::istreambuf_iterator<char>(saved)),{});
+    check(app.cacheMB==120&&app.thumbs!=previous&&ParseViewerSettings(settings).cacheMB==120,"approved budget rebuilds the list and persists to disk");
 }
 void ToggleHistorySaving() {
     app.saveHistory = !app.saveHistory;
@@ -833,7 +926,7 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lpa
     case WM_EXITSIZEMOVE: app.sizingWindow=false;LayoutSideView(true);return 0;
     case WM_SIZE: if (wparam != SIZE_MINIMIZED) {if(wparam!=SIZE_MAXIMIZED){RECT wr{};GetWindowRect(window,&wr);app.windowWidth=std::max(960L,wr.right-wr.left);app.windowHeight=std::max(540L,wr.bottom-wr.top);}Layout();} return 0;
     case WM_TIMER:
-        if(wparam==RecordTimer){PollImageExport();ObservationTick();RefreshMdbApplyUi();MdbTick();ScheduleBookmarkPrefetch();PollUpdateChecker();PollManualMdbBuild();stage3::AutoTick();TickFolderRefresh();UpdateRecordingControls(true);RefreshOcrUi();RefreshPreview();if(!app.previewOriginalRequested)ScheduleOriginalPreview();return 0;}
+        if(wparam==RecordTimer){PollImageExport();ObservationTick();RefreshMdbApplyUi();MdbTick();ScheduleBookmarkPrefetch();PollUpdateChecker();PollManualMdbBuild();stage3::AutoTick();TickFolderRefresh();UpdateRecordingControls(true);RefreshOcrUi();RefreshPreview();if(!app.previewOriginalRequested)ScheduleOriginalPreview();CheckMemoryWarning();return 0;}
         if(wparam==ActivityTimer){++app.activityFrame;Status(L"");return 0;}
         if (wparam == ZoomTimer) { ApplyThumbnailSize(); return 0; }
         if (wparam == ThumbnailTimer) { KillTimer(window, ThumbnailTimer); ScheduleThumbnails(); return 0; } break;

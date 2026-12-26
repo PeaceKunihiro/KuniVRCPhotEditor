@@ -16,11 +16,11 @@ BEGIN
   BLOCK "040904B0"
   BEGIN
    VALUE "FileDescription", "KuniVRCPhotEditor"
-   VALUE "FileVersion", "0.31.2.0"
+   VALUE "FileVersion", "0.32.0.0"
    VALUE "InternalName", "KuniVRCPhotEditor"
-   VALUE "OriginalFilename", "KuniVRCPhotEditor_v0.31.2.exe"
+   VALUE "OriginalFilename", "KuniVRCPhotEditor_v0.32.0.exe"
    VALUE "ProductName", "KuniVRCPhotEditor"
-   VALUE "ProductVersion", "0.31.2"
+   VALUE "ProductVersion", "0.32.0"
   END
  END
  BLOCK "VarFileInfo"

@@ -1,4 +1,4 @@
-﻿#include <richedit.h>
+#include <richedit.h>
 #include "TestOcr.h"
 #include "V048Features.h"
 #include "UpdateChecker.h"
@@ -75,7 +75,7 @@ int SelfTest() {
         settings.saveHistory = false; auto off = ParseViewerSettings(SerializeViewerSettings(settings));
         require(off.last.empty() && off.history.empty() && off.bookmarks == app.recent && !off.saveHistory, "history OFF omits last folder while bookmarks persist");
         int limit = 100;
-        require(ParseCacheLimitInput(L"16",limit) && limit == 16 && ParseCacheLimitInput(L"2048",limit) && limit == 2048 && !ParseCacheLimitInput(L"15",limit) && !ParseCacheLimitInput(L"2049",limit) && !ParseCacheLimitInput(L"1.5",limit) && !ParseCacheLimitInput(L"",limit) && !ParseCacheLimitInput(L"9999999999",limit), "cache input bounds and malformed values");
+        require(ParseCacheLimitInput(L"16",limit) && limit == 16 && ParseCacheLimitInput(L"2147",limit) && limit == 2147 && !ParseCacheLimitInput(L"15",limit) && !ParseCacheLimitInput(L"2148",limit) && !ParseCacheLimitInput(L"1.5",limit) && !ParseCacheLimitInput(L"",limit) && !ParseCacheLimitInput(L"9999999999",limit), "cache input bounds and malformed values");
         bool invalidSetting = false; settings.cacheMB = 2049;
         try { ParseViewerSettings(SerializeViewerSettings(settings)); } catch (...) { invalidSetting = true; }
         require(invalidSetting, "invalid cache setting rejected transactionally");

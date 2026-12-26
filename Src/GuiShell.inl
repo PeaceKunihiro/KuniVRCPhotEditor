@@ -312,6 +312,7 @@ void RunSplitterRedrawTest(const fs::path& fixture,std::ostream& report){
 
 // Bounded smoke check for the changed UI only; no benchmarks or full regression.
 int GuiShellTest(){
+    bool thumbnailLimitOnly=std::wstring(GetCommandLineW()).find(L"--thumbnail-limit-test")!=std::wstring::npos;
     bool displayReuseOnly=std::wstring(GetCommandLineW()).find(L"--display-reuse-test")!=std::wstring::npos;
     bool splitterOnly=std::wstring(GetCommandLineW()).find(L"--splitter-redraw-test")!=std::wstring::npos;
     bool redesignOnly=std::wstring(GetCommandLineW()).find(L"--gui-redesign-test")!=std::wstring::npos;
@@ -324,7 +325,7 @@ int GuiShellTest(){
     bool folderRefreshOnly=std::wstring(GetCommandLineW()).find(L"--folder-refresh-test")!=std::wstring::npos;
     bool informationThemeOnly=std::wstring(GetCommandLineW()).find(L"--information-theme-test")!=std::wstring::npos;
     bool bookmarkOnly=std::wstring(GetCommandLineW()).find(L"--bookmark-icon-test")!=std::wstring::npos;
-    auto root=AppDirectory();fs::create_directories(root);std::ofstream report(root/(displayReuseOnly?L"display-reuse-result.txt":splitterOnly?L"splitter-redraw-result.txt":redesignOnly?L"gui-redesign-result.txt":sideRedrawOnly?L"side-redraw-result.txt":titleOnly?L"mylist-title-result.txt":categoryOnly?L"mylist-category-result.txt":registrationOnly?L"mylist-registration-result.txt":captionOnly?L"grid-caption-result.txt":viewerPolishOnly?L"viewer-polish-result.txt":folderRefreshOnly?L"folder-refresh-result.txt":bookmarkOnly?L"bookmark-icon-result.txt":informationThemeOnly?L"information-theme-result.txt":L"shell-ui-result.txt"));
+    auto root=AppDirectory();fs::create_directories(root);std::ofstream report(root/(thumbnailLimitOnly?L"thumbnail-limit-result.txt":displayReuseOnly?L"display-reuse-result.txt":splitterOnly?L"splitter-redraw-result.txt":redesignOnly?L"gui-redesign-result.txt":sideRedrawOnly?L"side-redraw-result.txt":titleOnly?L"mylist-title-result.txt":categoryOnly?L"mylist-category-result.txt":registrationOnly?L"mylist-registration-result.txt":captionOnly?L"grid-caption-result.txt":viewerPolishOnly?L"viewer-polish-result.txt":folderRefreshOnly?L"folder-refresh-result.txt":bookmarkOnly?L"bookmark-icon-result.txt":informationThemeOnly?L"information-theme-result.txt":L"shell-ui-result.txt"));
     auto check=[&](bool good,const char* label){report<<(good?"PASS: ":"FAIL: ")<<label<<std::endl;if(!good)throw std::runtime_error(label);};
     try{
         ShowWindow(app.window,SW_SHOWNOACTIVATE);app.darkTheme=false;ApplyTheme();
@@ -333,6 +334,7 @@ int GuiShellTest(){
         auto photos=root/L"shell-photos";fs::create_directories(photos);auto photo=photos/L"fixture.png";
         auto res=FindResourceW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(2001),RT_RCDATA);check(res!=nullptr,"embedded image fixture available");{std::ofstream out(photo,std::ios::binary);out.write(static_cast<const char*>(LockResource(LoadResource(GetModuleHandleW(nullptr),res))),SizeofResource(GetModuleHandleW(nullptr),res));}
         OpenFolder(photos.wstring());wait([&]{return !app.folderPending&&app.files.size()==1;});ListView_SetItemState(app.list,0,LVIS_SELECTED|LVIS_FOCUSED,LVIS_SELECTED|LVIS_FOCUSED);FlushSelectionUpdate();wait([&]{return app.metadataReady;});
+        if(thumbnailLimitOnly){RunThumbnailLimitChecks(report);report<<"ALL PASSED"<<std::endl;return 0;}
         if(displayReuseOnly){RunDisplayReuseTests(photo,report);report<<"ALL PASSED"<<std::endl;return 0;}
         if(splitterOnly){RunSplitterRedrawTest(photo,report);report<<"ALL PASSED"<<std::endl;return 0;}
         if(redesignOnly){RunGuiRedesignTests(photo,report);report<<"ALL PASSED"<<std::endl;return 0;}

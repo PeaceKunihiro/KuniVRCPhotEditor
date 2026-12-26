@@ -11,7 +11,7 @@
 using namespace winrt::Windows::Data::Json;
 bool ParseCacheLimitInput(const std::wstring& text, int& value) {
     if (text.empty() || text.size() > 4 || text.find_first_not_of(L"0123456789") != std::wstring::npos) return false;
-    int number = std::stoi(text); if (number < 16 || number > 2048) return false;
+    int number = std::stoi(text); if (number < 16 || number > ThumbnailMemoryMaxMB) return false;
     value = number; return true;
 }
 std::wstring NormalizeFolderAddress(const std::wstring& value) {
@@ -102,7 +102,7 @@ ViewerSettings ParseViewerSettings(const std::string& json) {
     settings.diskCacheMinutes=number(L"diskCacheMinutes",settings.diskCacheMinutes,1,1440,1);
     settings.diskCacheVisits=number(L"diskCacheVisits",settings.diskCacheVisits,2,100,1);
     settings.performanceMode=number(L"performanceMode",0,0,2,1);
-    settings.cacheMB = number(L"thumbnailCacheMB", 100, 16, 2048, 1);
+    settings.cacheMB = number(L"thumbnailCacheMB", 100, 16, ThumbnailMemoryMaxMB, 1);
     settings.autoBackup=object.GetNamedBoolean(L"autoBackup",true);
     settings.darkTheme=object.GetNamedBoolean(L"darkTheme",false);
     settings.metadataSearch=object.GetNamedBoolean(L"metadataSearch",false);

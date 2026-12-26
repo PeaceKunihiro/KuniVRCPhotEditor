@@ -10,6 +10,8 @@ uint64_t AvailableRam(){std::lock_guard<std::mutex> l(ramMutex);MEMORYSTATUSEX m
 uint64_t RamRoom(){std::lock_guard<std::mutex> l(ramMutex);MEMORYSTATUSEX memory{sizeof(memory)};GlobalMemoryStatusEx(&memory);auto room=ramLimit>ramBase+ramRetained?ramLimit-ramBase-ramRetained:0;return std::min<uint64_t>(room,memory.ullAvailPhys/2);}
 void RetainReservation(const std::shared_ptr<Reservation>& r){if(!r)return;std::lock_guard<std::mutex> l(ramMutex);if(r->temporary){ramRetained+=r->bytes;r->temporary=false;}perf::Notify();}
 uint64_t ReservedRam(){std::lock_guard<std::mutex> l(ramMutex);return ramUsed;}
+bool MemoryBudgetLow(uint64_t budget,uint64_t used){return budget&&used>=budget-budget/10;}
+bool MemoryBudgetLow(){std::lock_guard<std::mutex> lock(ramMutex);return MemoryBudgetLow(ramLimit,ramBase+ramUsed);}
 std::shared_ptr<Reservation> ReserveRam(uint64_t n,bool essential){std::lock_guard<std::mutex> l(ramMutex);if(n>ramLimit||ramBase+ramUsed>ramLimit-n)return {};if(!essential&&n>(ramLimit-ramBase-ramUsed)/2)return {};auto value=std::make_shared<Reservation>();value->bytes=n;ramUsed+=n;ApplyBudget();return value;}
 Reservation::~Reservation(){std::lock_guard<std::mutex> l(ramMutex);ramUsed-=bytes;if(!temporary)ramRetained-=bytes;ApplyBudget();perf::Notify();}
 void ShrinkReservation(const std::shared_ptr<Reservation>& r,uint64_t n,bool retained){if(!r)return;std::lock_guard<std::mutex> l(ramMutex);Need(n<=r->bytes,"メモリ予約の拡大は再取得が必要です。");ramUsed-=r->bytes-n;if(!r->temporary)ramRetained-=r->bytes-n;else if(retained){ramRetained+=n;r->temporary=false;}r->bytes=n;ApplyBudget();perf::Notify();}
