@@ -120,6 +120,7 @@ void Worker(bool thumbnails,unsigned workerIndex) {
 }
 
 Job ThumbnailJob(int index) {
+    ++app.thumbnailJobsIssued;
     Job job{ 1, app.generation, 0, index, app.files[index], L"", app.thumbnailGeneration, app.activeThumbnailWidth };
     job.cancelled=std::make_shared<std::atomic<bool>>(false);app.thumbnailRequests[index]=job.cancelled;app.thumbnailSignals.push_back({index,job.cancelled});RECT item{},client{};GetClientRect(app.list,&client);ListView_GetItemRect(app.list,index,&item,LVIR_BOUNDS);job.imagePriority=index==app.selected?0:item.bottom>=0&&item.top<=client.bottom?1:2;
     try{job.sourceKey=ThumbnailCache::Key(job.path);}catch(...){}

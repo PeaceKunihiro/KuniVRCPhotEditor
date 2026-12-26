@@ -66,6 +66,7 @@ struct Job { int kind = 0; unsigned generation = 0, selection = 0; int index = -
     int categoryMode=0; int sortMode=0; int navigationIndex=-1; bool clearSearch=false,diskPrefetch=false,useMdb=false,manualCache=false,manualDisk=false,manualMdb=false; unsigned diskGeneration=0,applyGeneration=0,applyDelayMs=0;int backdropTheme=-1;unsigned backdropThemeRevision=0; std::shared_ptr<std::atomic<bool>> cancelled; int imagePriority=1;
     unsigned folderRefreshRevision=0;
     bool showBackupImages=false;
+    bool inputSorted=false;
     std::vector<MdbRow> existingCategoryRows;
     std::vector<MdbRecord> existingPersonRecords;
 };
@@ -78,7 +79,8 @@ struct State {
     int shellCategory=0,settingsSections=63,windowWidth=1280,windowHeight=720;
     bool shellCollapsed=false;
     std::wstring shellEdge=L"right";
-    bool mylistView=false;bool mdbEnabled=false,categoryCommitting=false;int mdbMode=0,mdbCapacityMB=100,categoryMode=0,displayCategoryMode=0;
+    bool mylistView=false;bool mdbEnabled=false,categoryCommitting=false,deferThumbnails=false;int mdbMode=0,mdbCapacityMB=100,categoryMode=0,displayCategoryMode=0;
+    std::atomic<unsigned> sortPasses{0};unsigned thumbnailJobsIssued=0;
     IdNameStore idNames;
     std::vector<MdbRecord> personRecords;
     std::vector<std::pair<std::wstring,std::wstring>> personChoices;
@@ -299,7 +301,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command, int show);
 void SearchWorker();
 void StartSearch(const std::wstring& query,const std::wstring& preserve=L"");
 void CancelSearch();
-void CommitDisplay(std::vector<std::wstring> files,const std::wstring& preserve,bool keepView=false);
+void CommitDisplay(std::vector<std::wstring> files,const std::wstring& preserve,bool keepView=false,bool reuseThumbnails=false,int sortedMode=-1);
+void RunDisplayReuseTests(const fs::path&,std::ostream&);
 bool BrowserImageExtension(const fs::path&);
 bool SearchContains(const std::wstring& text,const std::wstring& query);
 void ShowBackupDeletion();
@@ -373,7 +376,7 @@ int BookmarkCacheTest();
 
 void UpdateMdbDisplayPriority();
 void ConfigureMdb();void ShowMdbDialog(const std::function<void(HWND)>& inspect = {});void MdbTick();
-void RequestCategory(int);void StartCategory(const std::vector<std::wstring>&,const std::wstring&);void RunCategory(const Job&,Result&);
+void RequestCategory(int);void StartCategory(const std::vector<std::wstring>&,const std::wstring&,int sortedMode=-1);void RunCategory(const Job&,Result&);
 void BuildPersonView(const std::vector<MdbRecord>&,const IdNameTable&,const std::wstring&,Result&,const std::function<bool()>& active={});
 bool CategoryGroupBefore(const std::wstring& key,const std::wstring& label,const std::wstring& otherKey,const std::wstring& otherLabel);
 void ResetCategoryView();void CaptureCategoryState();void ApplyPersonPriority(const std::wstring&);

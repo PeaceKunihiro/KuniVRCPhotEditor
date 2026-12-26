@@ -8,7 +8,9 @@ v0.31.1は境界ドラッグの配置後、描画抑制の外で親／子を同�
 
 試験の対象選び、合格条件、計測する指標は[テスト項目一覧](TEST_CHECKLIST.md)を参照してください。
 
-現行ソースはv0.31.1、Stable収録版はv0.30.0です。Stableへの収録はユーザーが実施。起動案内は[Stableの簡易手順](../Stable/readme.md)を参照してください。
+v0.31.2の対象確認はDebugの `--display-reuse-test` を個別実行。仮一覧の画像要求抑止、検索→分類のソート1回、表示済みスロット再利用、画像変更・古い結果・取消を確認する。ログはself-test-data/display-reuse-result.txt。[実装記録](DISPLAY_REUSE_IMPLEMENTATION.md)。全体試験には自動追加していない。
+
+現行ソースはv0.31.2、Stable収録版はv0.30.0です。Stableへの収録はユーザーが実施。起動案内は[Stableの簡易手順](../Stable/readme.md)を参照してください。
 
 従来GUIの対応表：[GUI刷新の操作・移設対応表・確認範囲](GUI_RENEWAL_IMPLEMENTATION.md)。変更対象の簡易確認は`--shell-ui-test`。詳細計測や全回帰は含みません。
 
@@ -32,7 +34,7 @@ GUI整理前の資料：[v0.17.0の画面・ダイアログ機能一覧と呼出
 
 VS2022でリポジトリ直下の `KuniVRCPhotEditor.sln` を開き、Debug／x64を選びます。Ctrl＋Shift＋Bでビルド、Ctrl＋F5で起動します。
 
-`build.cmd Release` でRelease／x64を生成し、出力は `x64\Release\KuniVRCPhotEditor_vN.M.X.exe`（現在は `KuniVRCPhotEditor_v0.31.1.exe`）です。Debugも `x64\Debug` 配下に同じ版付き名称で生成します。build.cmdはこの開発PCのVS2022 Community配置を使用します。
+`build.cmd Release` でRelease／x64を生成し、出力は `x64\Release\KuniVRCPhotEditor_vN.M.X.exe`（現在は `KuniVRCPhotEditor_v0.31.2.exe`）です。Debugも `x64\Debug` 配下に同じ版付き名称で生成します。build.cmdはこの開発PCのVS2022 Community配置を使用します。
 
 全体テストの指示がある場合に使用する `build.cmd Release Test` は、Release x64をビルドした後、`verify.cmd` を呼び出します。マイリスト（処理・UI）、サムネイルキャッシュ、キャッシュ交換（処理・UI）、自己試験、UI試験、即時終了試験（3回）を実行します。第3引数に `Photos` を指定した場合は、最後に `--photos-test` も実行します。Debugも同じ範囲です。
 

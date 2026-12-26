@@ -145,12 +145,17 @@ void CancelSearch(){
     bool busy=app.sorting||app.searching;++app.searchGeneration;app.currentSearchGeneration=app.searchGeneration;
     app.sorting=app.searching=false;if(busy)app.categoryMode=app.mdbEnabled?app.displayCategoryMode:0;
     {std::lock_guard<std::mutex> lock(app.mutex);app.jobs.erase(std::remove_if(app.jobs.begin(),app.jobs.end(),[](auto& j){return j.kind==6||j.kind==12||j.kind==13;}),app.jobs.end());}
-    SetWindowTextW(app.searchButton,L"検索");EnableWindow(app.list,TRUE);if(busy){SaveSettings(false);StopActivity();}UpdateEditorControls();UpdateMdbDisplayPriority();app.wake.notify_all();
+    SetWindowTextW(app.searchButton,L"検索");EnableWindow(app.list,TRUE);if(busy){SaveSettings(false);StopActivity();SetTimer(app.window,ThumbnailTimer,30,nullptr);}UpdateEditorControls();UpdateMdbDisplayPriority();app.wake.notify_all();
 }
 void StartSearch(const std::wstring& query,const std::wstring& preserve){FlushSelectionUpdate();if(app.folder.empty()||app.folderPending||app.saving||app.backupBusy)return;if(!GuardTransition([query,preserve]{StartSearch(query,preserve);}))return;auto category=app.categoryMode;CancelSearch();app.categoryMode=category;Job job{6,app.generation};job.query=query;job.metadataSearch=app.metadataSearch;job.useMdb=app.mdbEnabled;for(auto& file:app.allFiles)if(ShowImage(file))job.files.push_back(file);job.searchGeneration=app.searchGeneration;job.preserve=!preserve.empty()?preserve:app.selected>=0?app.files[app.selected]:L"";app.searchQuery=query;app.searching=true;app.mdb.SetDisplayBusy(true);UpdateEditorControls();SetWindowTextW(app.searchButton,L"中止");Queue(std::move(job));Counts(L"検索中…");}
-void CommitDisplay(std::vector<std::wstring> files,const std::wstring& preserve,bool keepView){
+void CommitDisplay(std::vector<std::wstring> files,const std::wstring& preserve,bool keepView,bool reuseThumbnails,int sortedMode){
     CaptureCategoryState();
-    if(app.categoryMode&&app.mdbEnabled&&!app.categoryCommitting&&!files.empty()){app.categoryCommitting=true;app.mdbRows.clear();CommitDisplay(files,preserve);app.categoryCommitting=false;app.restoreSelection=SelectedFiles();StartCategory(files,preserve);return;}
+    if(app.categoryMode&&app.mdbEnabled&&!app.categoryCommitting&&!files.empty()){
+        // Preserve the existing transition/selection behavior without decoding the temporary flat list.
+        {struct Guard{bool committing=app.categoryCommitting,deferred=app.deferThumbnails;Guard(){app.categoryCommitting=true;app.deferThumbnails=true;}~Guard(){app.categoryCommitting=committing;app.deferThumbnails=deferred;}} guard;
+         app.mdbRows.clear();CommitDisplay(files,preserve,false,true);}
+        app.restoreSelection=SelectedFiles();StartCategory(files,preserve,sortedMode);return;
+    }
     if(!app.categoryCommitting)app.mdbRows.clear();app.mdbSelectionChanges.clear();
     files.erase(std::remove_if(files.begin(),files.end(),[](auto& path){return app.folderItems.count(path)||!ShowImage(path);}),files.end());
     if(!app.mylistView&&!app.folder.empty())files.insert(files.begin(),app.directories.begin(),app.directories.end());
@@ -166,17 +171,20 @@ void CommitDisplay(std::vector<std::wstring> files,const std::wstring& preserve,
             if(!ListView_GetItemRect(app.list,i,&bounds,LVIR_BOUNDS)||!IntersectRect(&intersection,&client,&bounds)||bounds.top>=closest)continue;
             closest=bounds.top;anchor=app.files[i];anchorY=bounds.top;
         }
+    }
+    if(keepView||reuseThumbnails){
         slotCount=app.slotOwners.size();
         for(int slot=0;slot<int(slotCount);++slot){
             int owner=app.slotOwners[slot];
-            if(owner>=0&&owner<int(app.files.size()))retained.emplace(app.files[owner],std::make_pair(slot,app.thumbnailKeys[owner]));
+            if(owner<0||owner>=int(app.files.size())||!app.thumbnailDone[owner]||app.thumbnailFailed[owner]||app.thumbnailKeys[owner].empty())continue;
+            try{if(app.thumbnailKeys[owner]==ThumbnailCache::Key(app.files[owner]))retained.emplace(app.files[owner],std::make_pair(slot,app.thumbnailKeys[owner]));}catch(...){} // Changed/missing sources must be requested again.
         }
     }
     ++app.thumbnailGeneration;app.currentThumbnailGeneration=app.thumbnailGeneration;
     app.updatingSelection=true;
     if(keepView)SendMessageW(app.list,WM_SETREDRAW,FALSE,0);
     ListView_EnableGroupView(app.list,FALSE);ListView_RemoveAllGroups(app.list);ListView_DeleteAllItems(app.list);Select(-1);app.files=std::move(files);app.loaded=0;ResetThumbnailTracking();
-    if(keepView)app.slotOwners.resize(slotCount,-1);
+    if(keepView||reuseThumbnails)app.slotOwners.resize(slotCount,-1);
     auto placeholder=Thumbnail({},app.activeThumbnailWidth);ImageList_Replace(app.thumbs,0,placeholder,nullptr);DeleteObject(placeholder);
     int selected=-1;SendMessageW(app.list,WM_SETREDRAW,FALSE,0);
     int anchorIndex=-1;
@@ -232,6 +240,7 @@ void SearchWorker(){WorkerLifetime lifetime;auto initialized=RoInitialize(RO_INI
 }
 
 void SortFiles(std::vector<std::wstring>& files,int mode,const std::function<bool()>& active){
+    ++app.sortPasses;
     if(mode<0||mode>3)throw std::runtime_error("Invalid sort mode");
     struct Entry{std::wstring path,name;ULONGLONG created=0;bool valid=false;};std::vector<Entry> entries;entries.reserve(files.size());
     for(auto& file:files){if(active&&!active())return;Entry e;e.path=file;e.name=fs::path(file).filename().wstring();if(mode>=2){WIN32_FILE_ATTRIBUTE_DATA data{};e.valid=GetFileAttributesExW(file.c_str(),GetFileExInfoStandard,&data)!=FALSE;if(e.valid)e.created=(ULONGLONG(data.ftCreationTime.dwHighDateTime)<<32)|data.ftCreationTime.dwLowDateTime;}entries.push_back(std::move(e));}
@@ -247,4 +256,45 @@ void RequestSort(int mode){
     if(app.allFiles.empty()){app.categoryMode=0;app.sortMode=mode;SaveSettings();return;}
     Job job{12,app.generation};job.sortMode=mode;job.searchGeneration=app.searchGeneration;job.files=app.allFiles;job.destinations=app.files;
     app.sorting=true;app.mdb.SetDisplayBusy(true);EnableWindow(app.list,FALSE);UpdateEditorControls();SetActivity(L"並べ替え中…");Queue(std::move(job));
+}
+
+// Narrow integration check for display reuse; synthetic input and DB only.
+void RunDisplayReuseTests(const fs::path& fixture,std::ostream& report){
+    auto check=[&](bool ok,const char* label){report<<(ok?"PASS: ":"FAIL: ")<<label<<std::endl;if(!ok)throw std::runtime_error(label);};
+    auto wait=[&](auto ready){auto end=GetTickCount64()+20000;while(!ready()){if(GetTickCount64()>end)throw std::runtime_error("display reuse timeout");MSG m{};while(PeekMessageW(&m,nullptr,0,0,PM_REMOVE)){TranslateMessage(&m);DispatchMessageW(&m);}Sleep(5);}};
+    auto root=AppDirectory()/(L"display-reuse-"+std::to_wstring(GetTickCount64()));auto photos=root/L"photos";fs::create_directories(photos);
+    for(int i=0;i<3;++i)fs::copy_file(fixture,photos/(L"0"+std::to_wstring(i)+L".png"));
+    app.autoThumbnails=false;app.mdbEnabled=false;app.categoryMode=0;app.sortMode=0;
+    OpenFolder(photos.wstring());wait([&]{return !app.folderPending&&app.files.size()==3&&ThumbnailsReady()&&app.thumbnailActive==0;});
+    ListView_SetItemState(app.list,1,LVIS_SELECTED|LVIS_FOCUSED,LVIS_SELECTED|LVIS_FOCUSED);FlushSelectionUpdate();wait([&]{return app.metadataReady;});
+    auto selected=app.files[1];auto slot=app.itemSlots[1];auto jobs=app.thumbnailJobsIssued;auto stale=ThumbnailJob(1);jobs=app.thumbnailJobsIssued;
+    RequestSort(1);wait([&]{return !app.sorting&&fs::path(app.files.front()).filename()==L"02.png";});
+    check(app.thumbnailJobsIssued==jobs&&ThumbnailsReady(),"sort reuses displayed thumbnails without new requests");
+    check(app.selected>=0&&Same(app.files[app.selected],selected)&&app.itemSlots[app.selected]==slot,"sort retains selection and its image-list slot");
+    Result late;late.job=stale;late.pixels={4,4,std::vector<BYTE>(64,255)};{std::lock_guard<std::mutex> lock(app.mutex);app.results.push_front(std::move(late));}Results();
+    check(stale.cancelled->load()&&app.itemSlots[app.selected]==slot&&app.thumbnailDone[app.selected],"old generation result cannot replace a retained thumbnail");
+    {std::ofstream out(fs::path(selected),std::ios::binary|std::ios::app);out.put('\0');}
+    app.deferThumbnails=true;CommitDisplay(app.files,selected,false,true);app.deferThumbnails=false;
+    auto changed=std::find(app.files.begin(),app.files.end(),selected)-app.files.begin();
+    check(!app.thumbnailDone[changed]&&app.itemSlots[changed]<0,"changed source does not reuse stale image pixels");
+    jobs=app.thumbnailJobsIssued;app.sorting=true;app.categoryMode=1;SendMessageW(app.window,WM_TIMER,ThumbnailTimer,0);
+    check(app.thumbnailJobsIssued==jobs&&!app.thumbnailRequests[changed],"delayed thumbnail timer stays suppressed while flat category preparation is pending");
+    jobs=app.thumbnailJobsIssued;CancelSearch();SendMessageW(app.window,WM_TIMER,ThumbnailTimer,0);wait([&]{return ThumbnailsReady()&&app.thumbnailActive==0;});
+    check(app.thumbnailJobsIssued==jobs+1&&!app.thumbnailFailed[changed],"cancelling preparation resumes only the changed source request");
+    app.deferThumbnails=true;CommitDisplay(app.files,selected);app.deferThumbnails=false;app.sorting=true;app.categoryMode=1;
+    Result failure;failure.job={13,app.generation};failure.job.searchGeneration=app.searchGeneration;failure.error=L"synthetic category failure";{std::lock_guard<std::mutex> lock(app.mutex);app.results.push_front(std::move(failure));}Results();
+    wait([&]{return !app.sorting&&ThumbnailsReady()&&app.thumbnailActive==0;});check(!app.thumbnailFailed[0]&&!app.thumbnailFailed[1]&&!app.thumbnailFailed[2],"category failure resumes thumbnails in the fallback flat list");app.categoryMode=0;
+    app.mdbEnabled=true;app.mdb.Configure(root/L"MetadataDB",{true,0,100},[](const std::wstring& path){MdbRecord row;row.path=path;row.terms={{0,L"test-tag",L"test-tag"}};return row;},{});app.mdb.ConfigureAutomatic(false,0);app.mdb.WaitIdle();
+    for(auto& path:app.allFiles)app.mdb.Read(path);auto parsed=app.mdb.Status().parsed;
+    auto sorts=app.sortPasses.load();jobs=app.thumbnailJobsIssued;RequestCategory(1);wait([&]{return !app.sorting&&!app.searching&&ListView_IsGroupViewEnabled(app.list);});
+    check(app.sortPasses==sorts+1,"search-to-category transition sorts only once");
+    check(app.thumbnailJobsIssued==jobs&&app.wantedItems.empty(),"temporary flat list issues no thumbnail jobs before collapsed categories");
+    check(ListView_GetGroupCount(app.list)==1&&app.mdb.Status().parsed==parsed,"existing MDB records remain reusable");
+    auto picked=SelectedFiles();check(std::find(picked.begin(),picked.end(),selected)!=picked.end(),"category transition retains selected physical source");
+    RequestCategory(1);RequestSort(0);wait([&]{return !app.sorting&&!app.searching&&app.categoryMode==0;});
+    check(fs::path(app.files.front()).filename()==L"00.png"&&!ListView_IsGroupViewEnabled(app.list),"new sort cancels category transition and wins display mode");
+    sorts=app.sortPasses.load();app.categoryMode=1;auto reversed=app.allFiles;std::reverse(reversed.begin(),reversed.end());StartCategory(reversed,L"");wait([&]{return !app.sorting;});
+    check(app.sortPasses==sorts+1&&ListView_IsGroupViewEnabled(app.list),"direct unsorted category input still sorts");
+    check(app.mdb.Status().parsed==parsed&&!app.deferThumbnails&&!app.categoryCommitting,"cancellation preserves committed MDB and transition guards reset");
+    report<<"ARTIFACTS "<<root.string()<<std::endl;
 }

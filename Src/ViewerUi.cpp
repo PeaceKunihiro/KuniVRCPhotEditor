@@ -288,6 +288,8 @@ void UpdateMdbDisplayPriority(){
 }
 void CancelUnwantedThumbnails(){auto& signals=app.thumbnailSignals;signals.erase(std::remove_if(signals.begin(),signals.end(),[](auto& value){auto flag=value.second.lock();if(!flag)return true;if(flag->load()||!WantedThumbnail(value.first)){flag->store(true);if(value.first>=0&&value.first<int(app.thumbnailRequests.size())&&app.thumbnailRequests[value.first]==flag)app.thumbnailRequests[value.first].reset();return true;}return false;}),signals.end());perf::Notify();}
 void ScheduleThumbnails() {
+    // A delayed size/scroll timer can fire after the temporary commit's scope has ended.
+    if(app.deferThumbnails||((app.sorting||app.searching)&&app.categoryMode&&!ListView_IsGroupViewEnabled(app.list)))return;
     if (app.folderPending || app.files.empty() || app.closing) {UpdateMdbDisplayPriority();return;}
     if(app.categoryMode&&ListView_IsGroupViewEnabled(app.list)){
         app.wantedItems=MdbVisibleItems(app.slotLimit,app.thumbnailBudgetLimited);app.wantedFirst=app.wantedItems.empty()?0:app.wantedItems.front();app.wantedLast=app.wantedItems.empty()?-1:app.wantedItems.back();
@@ -426,9 +428,9 @@ void Results() {
         }
         if(job.kind==13){if(!CurrentJob(job)||job.searchGeneration!=app.currentSearchGeneration)continue;if(result.progress){Counts(result.text);continue;}
             app.sorting=false;EnableWindow(app.list,TRUE);StopActivity();SetWindowTextW(app.searchButton,L"検索");UpdateEditorControls();
-            if(!result.error.empty()){Counts(L"カテゴリ表示に失敗: "+result.error);continue;}
+            if(!result.error.empty()){ScheduleThumbnails();Counts(L"カテゴリ表示に失敗: "+result.error);continue;}
             if(app.categoryMode==2){app.personRecords=std::move(result.personRecords);if(!app.priorityPerson.empty())BuildPersonView(app.personRecords,app.idNames.Snapshot(),app.priorityPerson,result);}else {app.personRecords.clear();app.priorityPerson.clear();}
-            app.categoryCommitting=true;app.mdbRows=std::move(result.mdbRows);CommitDisplay(std::move(result.files),job.preserve);app.categoryCommitting=false;Layout();Counts(L"カテゴリ表示完了");continue;
+            app.categoryCommitting=true;app.mdbRows=std::move(result.mdbRows);CommitDisplay(std::move(result.files),job.preserve,false,true);app.categoryCommitting=false;Layout();Counts(L"カテゴリ表示完了");continue;
         }
         if(job.kind==12){
             if(!CurrentJob(job)||job.searchGeneration!=app.currentSearchGeneration)continue;
@@ -436,14 +438,14 @@ void Results() {
             if(!result.error.empty()){Counts(L"並べ替え失敗: "+result.error);continue;}
             FlushSelectionUpdate();auto preserve=app.selected>=0?app.files[app.selected]:L"";app.restoreSelection=SelectedFiles();
             app.allFiles=std::move(result.files);std::unordered_set<std::wstring> visible(job.destinations.begin(),job.destinations.end());std::vector<std::wstring> files;for(auto& file:app.allFiles)if(visible.count(file))files.push_back(file);
-            ResetCategoryView();app.categoryMode=0;app.sortMode=job.sortMode;CommitDisplay(std::move(files),preserve);SaveSettings();Layout();Counts(L"並べ替え完了");continue;
+            ResetCategoryView();app.categoryMode=0;app.sortMode=job.sortMode;CommitDisplay(std::move(files),preserve,false,true);SaveSettings();Layout();Counts(L"並べ替え完了");continue;
         }
         if(job.kind==6){if(!CurrentJob(job)||job.searchGeneration!=app.currentSearchGeneration)continue;
             if(result.progress){Counts(result.text);continue;}
             app.searching=false;SetWindowTextW(app.searchButton,L"検索");
             if(!result.error.empty()){Counts(L"検索失敗: "+result.error);continue;}
             if(!GuardTransition([query=job.query,preserve=job.preserve]{StartSearch(query,preserve);}))continue;
-            app.appliedQuery=job.query;CommitDisplay(std::move(result.files),job.preserve);Counts((!job.preserve.empty()&&std::none_of(app.files.begin(),app.files.end(),[&](auto& file){return Same(file,job.preserve);})?L"選択画像は検索条件に一致しません。 ":L"")+std::wstring(L"検索完了: ")+std::to_wstring(app.files.size())+L"件"+(result.failures?L"（一部のメタデータを取得できませんでした）":L""));continue;
+            app.appliedQuery=job.query;CommitDisplay(std::move(result.files),job.preserve,false,false,job.sortMode);Counts((!job.preserve.empty()&&std::none_of(app.files.begin(),app.files.end(),[&](auto& file){return Same(file,job.preserve);})?L"選択画像は検索条件に一致しません。 ":L"")+std::wstring(L"検索完了: ")+std::to_wstring(app.files.size())+L"件"+(result.failures?L"（一部のメタデータを取得できませんでした）":L""));continue;
         }
         if(job.kind==4&&result.progress){if(app.saving)SetActivity(result.text);continue;}
         if(HandleBatchResult(result))continue;
