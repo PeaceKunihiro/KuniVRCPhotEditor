@@ -44,8 +44,13 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command, int show) {
     bool thumbnailRecoveryTest=std::wstring(command)==L"--thumbnail-recovery-test";
     bool folderRefreshTest=std::wstring(command)==L"--folder-refresh-test";
     bool viewerPolishTest=std::wstring(command)==L"--thumbnail-limit-test"||std::wstring(command)==L"--display-reuse-test"||std::wstring(command)==L"--splitter-redraw-test"||std::wstring(command)==L"--viewer-polish-test"||std::wstring(command)==L"--grid-caption-test"||std::wstring(command)==L"--mylist-registration-test"||std::wstring(command)==L"--mylist-category-test"||std::wstring(command)==L"--mylist-title-test"||std::wstring(command)==L"--side-redraw-test"||std::wstring(command)==L"--gui-redesign-test";
-    bool isolatedUiSettings=thumbnailRecoveryTest||folderRefreshTest||viewerPolishTest;
-    if(!isolatedUiSettings)LoadSettings();else{wchar_t exe[32768]{};GetModuleFileNameW(nullptr,exe,ARRAYSIZE(exe));auto testRoot=fs::path(exe).parent_path()/L"self-test-data";
+    const bool exportTest=std::wstring(command)==L"--export-test";
+    bool isolatedUiSettings=thumbnailRecoveryTest||folderRefreshTest||viewerPolishTest||exportTest;
+    if(exportTest){
+        wchar_t exe[32768]{};
+        if(!GetModuleFileNameW(nullptr,exe,ARRAYSIZE(exe)))return 1;
+        app.settings=fs::path(exe).parent_path()/L"self-test-data"/L"ui-settings.json";
+    }else if(!isolatedUiSettings)LoadSettings();else{wchar_t exe[32768]{};GetModuleFileNameW(nullptr,exe,ARRAYSIZE(exe));auto testRoot=fs::path(exe).parent_path()/L"self-test-data";
         if(!viewerPolishTest){auto prefix=folderRefreshTest?L"folder-refresh-":L"thumbnail-recovery-";testRoot/=prefix+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(GetTickCount64());}
         app.settings=testRoot/L"Data"/L"settings.json";fs::create_directories(app.settings.parent_path());}
     if(std::wstring(command)==L"--self-update-test"){auto folder=AppDirectory()/L"self-test-data";fs::create_directories(folder);std::ofstream report(folder/L"self-update-result.txt");int code=0;try{RunSelfUpdateTests(folder,report);report<<"ALL PASSED"<<std::endl;}catch(const std::exception& e){report<<"FAIL: "<<e.what()<<std::endl;code=1;}winrt::uninit_apartment();return code;}
@@ -80,7 +85,6 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command, int show) {
     bool cacheExchangeUiTest=std::wstring(command)==L"--cache-exchange-ui-test";
     bool sideRefreshTest=std::wstring(command)==L"--side-refresh-test";
     bool sevenZipTest=std::wstring(command)==L"--sevenzip-test";
-    bool exportTest=std::wstring(command)==L"--export-test";
     bool observationUiTest=std::wstring(command)==L"--observation-ui-test";
     bool shutdownTest=std::wstring(command)==L"--shutdown-test";
     bool tileTooltipTest=std::wstring(command)==L"--tile-tooltip-test";

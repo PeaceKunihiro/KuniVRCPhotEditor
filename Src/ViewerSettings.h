@@ -28,6 +28,7 @@ struct ViewerSettings {
     bool saveHistory = true, autoBackup=true, darkTheme=false, metadataSearch=false;
     int backupLimit=10;
     std::wstring last, layout = L"right";
+    std::wstring lastDirectCopyFolder;
     std::vector<std::wstring> history, bookmarks;
     bool autoThumbnails=true; int sideWidth=400,sideHeight=300;
     bool residentMode=false,residentOcr=false;

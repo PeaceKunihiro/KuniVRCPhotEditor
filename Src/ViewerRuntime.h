@@ -167,6 +167,7 @@ struct State {
     std::wstring previewSourceKey;
     int wantedFirst = 0, wantedLast = -1;
     std::wstring folder, last, layout = L"right", settingsError;
+    std::wstring lastDirectCopyFolder;
     fs::path settings;
     bool settingsProtected = false, closing = false;
     unsigned generation = 0, selection = 0;

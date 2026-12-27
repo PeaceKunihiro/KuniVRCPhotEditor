@@ -2,10 +2,15 @@
 #include "MyList.h"
 #include "ImageExport.h"
 #include "SevenZip.h"
+#include "ViewerSettings.h"
 #include <windowsx.h>
 #include <future>
 #include <set>
 #include <array>
+#include <cmath>
+#include <cstddef>
+#include <map>
+#include <optional>
 
 namespace {
 struct File {
@@ -97,7 +102,7 @@ void ExternalExport(std::vector<Entry>& entries,const fs::path& archive,const Se
     if(count!=entries.size())throw std::runtime_error("7-Zip展開画像数が一致しません。");
     for(auto& e:entries){Cancelled(p);File output(CreateFileW((verify/e.name).c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr));Check(output.h!=INVALID_HANDLE_VALUE);LARGE_INTEGER size{};Check(GetFileSizeEx(output.h,&size));if(uint64_t(size.QuadPart)!=e.size)throw std::runtime_error("7-Zip展開画像サイズが一致しません。");Verify(e,output.h,0,p);++p.files;}
 }
-struct ExportResult {bool success=false;std::wstring message;fs::path destination;};
+struct ExportResult {bool success=false;std::wstring message;fs::path destination;size_t committed=0;};
 ExportResult Export(const std::vector<std::wstring>& paths,const fs::path& destination,bool zip,Progress& p,const std::function<void()>& beforePublish={},const SevenZipOptions* external=nullptr,const std::wstring& secret=L""){
     ExportResult result;result.destination=destination;fs::path currentSource,stage;bool created=false;std::vector<fs::path> outputs,externalFiles,externalFolders;
     try{
@@ -133,7 +138,12 @@ ExportResult Export(const std::vector<std::wstring>& paths,const fs::path& desti
 }
 
 HWND progressWindow{};Progress progress;
-std::future<ExportResult> worker;bool busy=false,exitRequested=false;fs::path completed;
+#include "DirectImageCopy.inl"
+#include "DirectCopyConfirmation.inl"
+std::future<ExportResult> worker;
+std::future<directCopy::Plan> copyPlanning;
+bool busy=false,exitRequested=false,direct=false;
+fs::path completed;
 std::function<int(HMENU)> menuFixture;std::exception_ptr menuFixtureError;
 std::function<HRESULT(PCIDLIST_ABSOLUTE,UINT,PCUITEMID_CHILD_ARRAY)> explorerFixture;
 constexpr UINT SetBackground=3,OpenExplorer=4;
@@ -161,34 +171,89 @@ void RunImageAction(UINT action,const std::vector<std::wstring>& files){
     catch(const std::exception& e){Counts(L"画像の操作に失敗しました："+std::wstring(winrt::to_hstring(e.what())));}
 }
 std::vector<std::wstring> pendingSavedFiles;bool waitingForSave=false;size_t excludedFolders=0;
-void StartExport(bool,std::vector<std::wstring> files={});
+enum class ExportMode { Archive, Folder, Direct };
+constexpr int CopyCommand=5;
+void StartExport(ExportMode,std::vector<std::wstring> files={});
 INT_PTR CALLBACK ProgressDialog(HWND h,UINT message,WPARAM wp,LPARAM lp){
     if(message==WM_INITDIALOG){RECT bounds{0,0,494,164};AdjustWindowRectEx(&bounds,DWORD(GetWindowLongPtrW(h,GWL_STYLE)),FALSE,DWORD(GetWindowLongPtrW(h,GWL_EXSTYLE)));SetWindowPos(h,nullptr,0,0,bounds.right-bounds.left,bounds.bottom-bounds.top,SWP_NOMOVE|SWP_NOZORDER);SetWindowTextW(h,L"画像のエクスポート");
         auto control=[&](const wchar_t* type,const wchar_t* text,DWORD style,int x,int y,int w,int tall,int id){auto child=CreateWindowExW(0,type,text,WS_CHILD|WS_VISIBLE|style,x,y,w,tall,h,reinterpret_cast<HMENU>(INT_PTR(id)),GetModuleHandleW(nullptr),nullptr);SendMessageW(child,WM_SETFONT,reinterpret_cast<WPARAM>(UiFont()),TRUE);};
-        control(L"STATIC",L"選択画像を確認しています…",SS_LEFT,12,12,470,68,100);control(PROGRESS_CLASSW,L"",0,12,84,470,24,101);control(L"BUTTON",L"保存先を開く",WS_TABSTOP,12,124,140,28,102);control(L"BUTTON",L"キャンセル",WS_TABSTOP,342,124,140,28,IDCANCEL);EnableWindow(GetDlgItem(h,102),FALSE);ScaleUiDialog(h);return TRUE;
+        control(L"STATIC",L"選択画像を確認しています…",SS_LEFT,12,12,470,68,100);control(PROGRESS_CLASSW,L"",0,12,84,470,24,101);control(L"BUTTON",L"保存先を開く",WS_TABSTOP,12,124,140,28,102);control(L"BUTTON",L"キャンセル",WS_TABSTOP,342,124,140,28,IDCANCEL);EnableWindow(GetDlgItem(h,102),FALSE);
+        if(direct){
+            SetWindowTextW(h,L"フォルダーにコピー");
+            EnableMenuItem(GetSystemMenu(h,FALSE),SC_CLOSE,MF_BYCOMMAND|MF_GRAYED);
+            control(L"EDIT",L"",WS_TABSTOP|WS_BORDER|WS_VSCROLL|ES_MULTILINE|ES_READONLY|ES_AUTOVSCROLL,12,12,470,100,103);
+            ShowWindow(GetDlgItem(h,103),SW_HIDE);
+            ShowWindow(GetDlgItem(h,IDCANCEL),SW_HIDE);
+        }
+        ScaleUiDialog(h);return TRUE;
     }
-    if(message==WM_COMMAND&&LOWORD(wp)==102){if(!completed.empty())ShellExecuteW(h,L"open",completed.parent_path().c_str(),nullptr,nullptr,SW_SHOWNORMAL);return TRUE;}
-    if(message==WM_CLOSE||(message==WM_COMMAND&&LOWORD(wp)==IDCANCEL)){if(busy){progress.cancel=true;SetDlgItemTextW(h,IDCANCEL,L"中止待ち…");EnableWindow(GetDlgItem(h,IDCANCEL),FALSE);}else{DestroyWindow(h);progressWindow=nullptr;}return TRUE;}
+    if(message==WM_COMMAND&&LOWORD(wp)==102){
+        if(!completed.empty())ShellExecuteW(h,L"open",(direct?completed:completed.parent_path()).c_str(),nullptr,nullptr,SW_SHOWNORMAL);
+        return TRUE;
+    }
+    if(message==WM_CLOSE||(message==WM_COMMAND&&LOWORD(wp)==IDCANCEL)){
+        if(busy){
+            if(!direct){progress.cancel=true;SetDlgItemTextW(h,IDCANCEL,L"中止待ち…");EnableWindow(GetDlgItem(h,IDCANCEL),FALSE);}
+        }else{DestroyWindow(h);progressWindow=nullptr;}
+        return TRUE;
+    }
     if(message==WM_ERASEBKGND){RECT r{};GetClientRect(h,&r);FillRect(reinterpret_cast<HDC>(wp),&r,ThemeBrush());return TRUE;}
     if(message==WM_NOTIFY&&reinterpret_cast<NMHDR*>(lp)->code==NM_CUSTOMDRAW){SetWindowLongPtrW(h,DWLP_MSGRESULT,ThemeNotify(reinterpret_cast<NMHDR*>(lp)));return TRUE;}
-    if(message==WM_CTLCOLORSTATIC||message==WM_CTLCOLORBTN)return ThemeControlColor(reinterpret_cast<HDC>(wp),reinterpret_cast<HWND>(lp));
+    if(message==WM_CTLCOLORSTATIC||message==WM_CTLCOLORBTN||message==WM_CTLCOLOREDIT)return ThemeControlColor(reinterpret_cast<HDC>(wp),reinterpret_cast<HWND>(lp));
     return FALSE;
 }
-void OpenProgress(){
+void OpenProgress(bool directMode=false){
     if(progressWindow)DestroyWindow(progressWindow);completed.clear();
-    struct Template{DLGTEMPLATE dialog;WORD menu,cls,title;}t{{WS_POPUP|WS_CAPTION|WS_SYSMENU|DS_MODALFRAME|DS_CENTER,0,0,0,0,300,105},0,0,0};
+    direct=directMode;
+    struct Template{DLGTEMPLATE dialog;WORD menu,cls,title;};
+    alignas(DWORD) Template t{{WS_POPUP|WS_CAPTION|WS_SYSMENU|DS_MODALFRAME|DS_CENTER,0,0,0,0,300,105},0,0,0};
     progressWindow=CreateDialogIndirectParamW(GetModuleHandleW(nullptr),&t.dialog,app.window,ProgressDialog,0);if(!progressWindow)winrt::throw_last_error();ShowWindow(progressWindow,SW_SHOWNOACTIVATE);
+    progress.total=progress.done=0;progress.files=0;progress.cancel=false;progress.phase=0;
+}
+fs::path PickCopyFolder(){
+    ComPtr<IFileOpenDialog> dialog;
+    winrt::check_hresult(CoCreateInstance(CLSID_FileOpenDialog,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&dialog)));
+    DWORD options=0;
+    winrt::check_hresult(dialog->GetOptions(&options));
+    winrt::check_hresult(dialog->SetOptions(options|FOS_PICKFOLDERS|FOS_FORCEFILESYSTEM|FOS_PATHMUSTEXIST));
+    dialog->SetTitle(L"画像のコピー先フォルダーを選択");
+    if(!app.lastDirectCopyFolder.empty()){
+        ComPtr<IShellItem> previous;
+        if(SUCCEEDED(SHCreateItemFromParsingName(app.lastDirectCopyFolder.c_str(),nullptr,IID_PPV_ARGS(&previous))))
+            dialog->SetFolder(previous.Get());
+    }
+    const auto hr=dialog->Show(app.window);
+    if(hr==HRESULT_FROM_WIN32(ERROR_CANCELLED))return {};
+    winrt::check_hresult(hr);
+    ComPtr<IShellItem> item;
+    winrt::check_hresult(dialog->GetResult(&item));
+    PWSTR value=nullptr;
+    winrt::check_hresult(item->GetDisplayName(SIGDN_FILESYSPATH,&value));
+    std::unique_ptr<wchar_t,decltype(&CoTaskMemFree)> path(value,CoTaskMemFree);
+    return fs::path(path.get());
 }
 std::wstring DefaultName(bool zip){SYSTEMTIME now{};GetLocalTime(&now);wchar_t value[64];swprintf_s(value,L"Export_%04u%02u%02u_%02u%02u%02u",now.wYear,now.wMonth,now.wDay,now.wHour,now.wMinute,now.wSecond);return value+std::wstring(zip?L".zip":L"");}
-void StartExport(bool zip,std::vector<std::wstring> files){
+void StartExport(ExportMode mode,std::vector<std::wstring> files){
     if(busy||app.saving||app.backupBusy||app.batchLoading||app.folderPending)return;
     FlushSelectionUpdate();if(files.empty())files=SelectedFiles();if(files.empty())return;
     waitingForSave=false;SelectedImageCount();excludedFolders=app.selectedFolderCount;
     if(app.editing&&app.editorUi.Read().Changed()){
         TASKDIALOG_BUTTON buttons[]{{1,L"保存してエクスポート"},{2,L"保存済みの画像を複製"},{3,L"キャンセル"}};TASKDIALOGCONFIG c{sizeof(c)};c.hwndParent=app.window;c.pszWindowTitle=L"未保存の変更";c.pszMainInstruction=L"エクスポートする内容を選択してください。";c.pszContent=L"保存済みを選んでも、画面の未保存編集は破棄しません。";c.cButtons=3;c.pButtons=buttons;c.nDefaultButton=3;c.dwFlags=TDF_ALLOW_DIALOG_CANCELLATION;int choice=3;TaskDialogIndirect(&c,&choice,nullptr,nullptr);
-        if(choice==1){pendingSavedFiles=files;waitingForSave=true;app.afterSave=[zip]{auto saved=std::move(pendingSavedFiles);waitingForSave=false;StartExport(zip,std::move(saved));};StartSave();if(!app.saving){app.afterSave={};waitingForSave=false;}return;}if(choice!=2)return;
+        if(choice==1){pendingSavedFiles=files;waitingForSave=true;app.afterSave=[mode]{auto saved=std::move(pendingSavedFiles);waitingForSave=false;StartExport(mode,std::move(saved));};StartSave();if(!app.saving){app.afterSave={};waitingForSave=false;}return;}if(choice!=2)return;
     }
     try{
+        if(mode==ExportMode::Direct){
+            auto destination=PickCopyFolder();
+            if(destination.empty())return;
+            OpenProgress(true);
+            progress.count=files.size();
+            copyPlanning=std::async(std::launch::async,[files=std::move(files),destination]{
+                return directCopy::Prepare(files,destination);
+            });
+            busy=true;exitRequested=false;UpdateEditorControls();
+            return;
+        }
+        const bool zip=mode==ExportMode::Archive;
         SevenZipOptions options;std::wstring secret;if(zip&&!PrepareSevenZip(options,secret))return;bool seven=zip&&options.enabled&&options.seven;
         ComPtr<IFileSaveDialog> dialog;winrt::check_hresult(CoCreateInstance(CLSID_FileSaveDialog,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&dialog)));DWORD dialogOptions=0;winrt::check_hresult(dialog->GetOptions(&dialogOptions));winrt::check_hresult(dialog->SetOptions((dialogOptions|FOS_FORCEFILESYSTEM|FOS_PATHMUSTEXIST)&~FOS_OVERWRITEPROMPT));
         dialog->SetTitle(zip?(seven?L"7zの保存先と名前":L"ZIPの保存先と名前"):L"出力する親フォルダーと新規フォルダー名");auto name=DefaultName(zip);if(seven)name=fs::path(name).replace_extension(L".7z").wstring();dialog->SetFileName(name.c_str());if(zip){COMDLG_FILTERSPEC type{seven?L"7zファイル":L"ZIPファイル",seven?L"*.7z":L"*.zip"};dialog->SetFileTypes(1,&type);dialog->SetDefaultExtension(seven?L"7z":L"zip");}
@@ -196,8 +261,8 @@ void StartExport(bool zip,std::vector<std::wstring> files){
         if(fs::exists(destination)){MessageBoxW(app.window,L"出力先は既に存在します。別名を指定してください。",L"エクスポート",MB_OK|MB_ICONINFORMATION);return;}
         OpenProgress();progress.total=progress.done=0;progress.files=0;progress.count=files.size();progress.cancel=false;progress.phase=0;busy=true;exitRequested=false;UpdateEditorControls();
         worker=std::async(std::launch::async,[files=std::move(files),destination,zip,options,secret]{return Export(files,destination,zip,progress,{},zip&&options.enabled?&options:nullptr,secret);});
-    }catch(const winrt::hresult_error& e){busy=false;UpdateEditorControls();MessageBoxW(app.window,e.message().c_str(),L"エクスポート",MB_OK|MB_ICONERROR);}
-    catch(const std::exception& e){busy=false;UpdateEditorControls();MessageBoxW(app.window,winrt::to_hstring(e.what()).c_str(),L"エクスポート",MB_OK|MB_ICONERROR);}
+    }catch(const winrt::hresult_error& e){busy=false;if(progressWindow)SendMessageW(progressWindow,WM_CLOSE,0,0);UpdateEditorControls();MessageBoxW(app.window,e.message().c_str(),L"エクスポート",MB_OK|MB_ICONERROR);}
+    catch(const std::exception& e){busy=false;if(progressWindow)SendMessageW(progressWindow,WM_CLOSE,0,0);UpdateEditorControls();MessageBoxW(app.window,winrt::to_hstring(e.what()).c_str(),L"エクスポート",MB_OK|MB_ICONERROR);}
 }
 }
 
@@ -205,7 +270,7 @@ bool ImageExportBusy(){return busy;}
 void ShowImageContextMenu(POINT point){
     FlushSelectionUpdate();auto files=SelectedFiles();auto menu=CreatePopupMenu(),choices=CreatePopupMenu();auto flags=MF_STRING|((files.empty()||busy||app.saving||app.backupBusy||app.batchLoading||app.folderPending)?MF_GRAYED:0);
     bool seven=false;UINT archiveFlags=flags;try{auto& options=GetSevenZipOptions();seven=options.enabled&&options.seven;}catch(...){archiveFlags|=MF_GRAYED;Counts(L"エクスポート設定を読み込めません。設定ファイルを確認してください。");}
-    AppendMenuW(choices,archiveFlags,1,seven?L"7zファイル…":L"ZIPファイル…");AppendMenuW(choices,flags,2,L"フォルダー…");auto label=L"エクスポート（"+std::to_wstring(files.size())+L"枚）";AppendMenuW(menu,MF_POPUP,reinterpret_cast<UINT_PTR>(choices),label.c_str());
+    AppendMenuW(choices,archiveFlags,1,seven?L"7zファイル…":L"ZIPファイル…");AppendMenuW(choices,flags,2,L"フォルダー…");AppendMenuW(choices,flags,CopyCommand,L"フォルダーにコピー…");auto label=L"エクスポート（"+std::to_wstring(files.size())+L"枚）";AppendMenuW(menu,MF_POPUP,reinterpret_cast<UINT_PTR>(choices),label.c_str());
     // Snapshot command-to-database IDs; names and menu positions are not identifiers.
     constexpr int mylistFirst=1000;std::vector<mylist::List> mylists;auto registration=CreatePopupMenu();
     try{mylists=mylist::RegistrationLists();for(size_t i=0;i<mylists.size();++i){auto name=mylists[i].name;size_t at=0;while((at=name.find(L'&',at))!=name.npos){name.insert(at,L"&");at+=2;}for(auto& ch:name)if(ch==L'\t'||ch==L'\r'||ch==L'\n')ch=L' ';AppendMenuW(registration,flags,mylistFirst+i,name.c_str());}if(mylists.empty())AppendMenuW(registration,MF_STRING|MF_GRAYED,0,L"作成済みのリストはありません");}
@@ -222,7 +287,10 @@ void ShowImageContextMenu(POINT point){
         AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
     }
     AppendMenuW(menu,singleFlags,SetBackground,L"背景に設定");AppendMenuW(menu,singleFlags,OpenExplorer,L"エクスプローラーで開く");
-    int action=0;if(menuFixture){try{action=menuFixture(menu);}catch(...){menuFixtureError=std::current_exception();}}else if(app.settings.filename()!=L"ui-settings.json")action=TrackUiMenu(menu,TPM_RETURNCMD|TPM_RIGHTBUTTON,point.x,point.y,app.window,nullptr);DestroyMenu(menu);if(action==1||action==2)StartExport(action==1);else if(action==50||action==51||(action>=mylistFirst&&size_t(action-mylistFirst)<mylists.size())){try{if(action>=mylistFirst)mylist::RegisterSelected(app.window,mylists[size_t(action-mylistFirst)].id,files);else mylist::Show(app.window,files,{},action==51);}catch(const std::exception& e){MessageBoxW(app.window,winrt::to_hstring(e.what()).c_str(),L"マイリスト",MB_OK|MB_ICONERROR);}}else if(action==playFolder||action==playFolderSettings){
+    int action=0;if(menuFixture){try{action=menuFixture(menu);}catch(...){menuFixtureError=std::current_exception();}}else if(app.settings.filename()!=L"ui-settings.json")action=TrackUiMenu(menu,TPM_RETURNCMD|TPM_RIGHTBUTTON,point.x,point.y,app.window,nullptr);DestroyMenu(menu);
+    if(action==1||action==2||action==CopyCommand)
+        StartExport(action==CopyCommand?ExportMode::Direct:action==1?ExportMode::Archive:ExportMode::Folder,std::move(files));
+    else if(action==50||action==51||(action>=mylistFirst&&size_t(action-mylistFirst)<mylists.size())){try{if(action>=mylistFirst)mylist::RegisterSelected(app.window,mylists[size_t(action-mylistFirst)].id,files);else mylist::Show(app.window,files,{},action==51);}catch(const std::exception& e){MessageBoxW(app.window,winrt::to_hstring(e.what()).c_str(),L"マイリスト",MB_OK|MB_ICONERROR);}}else if(action==playFolder||action==playFolderSettings){
         try{
             if(action==playFolderSettings)mylist::FolderSlideshowSettings(app.window);
             else mylist::StartFolderSlideshow(app.window,files.empty()?VisibleImages():files);
@@ -233,19 +301,109 @@ void ShowImageContextMenu(POINT point){
 }
 void PollImageExport(){
     if(!busy)return;
+    ExportResult result;
+    if(copyPlanning.valid()){
+        if(copyPlanning.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return;
+        try{
+            auto plan=copyPlanning.get();
+            auto choice=directCopy::Choice::Cancel;
+            if(!exitRequested){
+                if(plan.collisions)ShowWindow(progressWindow,SW_HIDE);
+                choice=plan.collisions?directCopy::Confirm(plan.collisions):directCopy::Choice::Skip;
+                if(plan.collisions)ShowWindow(progressWindow,SW_SHOWNOACTIVATE);
+            }
+            if(choice==directCopy::Choice::Cancel||exitRequested){
+                busy=false;UpdateEditorControls();
+                SendMessageW(progressWindow,WM_CLOSE,0,0);
+                if(exitRequested){exitRequested=false;PostMessageW(app.window,WM_CLOSE,0,0);}
+                return;
+            }
+            worker=std::async(std::launch::async,[plan=std::move(plan),choice]() mutable{
+                return directCopy::Run(std::move(plan),choice,progress);
+            });
+            return;
+        }catch(const winrt::hresult_error& e){result.message=e.message().c_str();}
+        catch(const std::exception& e){result.message=winrt::to_hstring(e.what()).c_str();}
+        ShowWindow(progressWindow,SW_SHOWNOACTIVATE);
+        result.message=L"コピーを開始できませんでした。\r\n"+result.message;
+    }
+    if(result.message.empty()){
     auto count=progress.count.load(),files=progress.files.load();auto total=progress.total.load(),done=progress.done.load();auto label=std::to_wstring(files)+L" / "+std::to_wstring(count)+L"枚（コピー・検証）"+(excludedFolders?L" / フォルダー "+std::to_wstring(excludedFolders)+L"件除外":L"")+L"\r\n"+std::to_wstring(done/1024)+L" / "+std::to_wstring(total/1024)+L" KiB";auto phase=progress.phase.load();if(phase)label=(phase==1?L"7-Zipで圧縮しています…":L"7-Zipの格納内容を検証しています…")+std::wstring(L"\r\n")+label;SetDlgItemTextW(progressWindow,100,label.c_str());auto bar=GetDlgItem(progressWindow,101);auto style=GetWindowLongPtrW(bar,GWL_STYLE);SetWindowLongPtrW(bar,GWL_STYLE,phase?style|PBS_MARQUEE:style&~PBS_MARQUEE);SendMessageW(bar,PBM_SETMARQUEE,phase?TRUE:FALSE,30);SendDlgItemMessageW(progressWindow,101,PBM_SETPOS,total?WPARAM(done*100/total):0,0);
     if(!worker.valid()||worker.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return;
-    ExportResult result;try{result=worker.get();}catch(...){result.message=L"エクスポート処理が異常終了しました。";}busy=false;UpdateEditorControls();completed=result.success?result.destination:fs::path{};SetDlgItemTextW(progressWindow,100,result.message.c_str());SetDlgItemTextW(progressWindow,IDCANCEL,L"閉じる");EnableWindow(GetDlgItem(progressWindow,IDCANCEL),TRUE);EnableWindow(GetDlgItem(progressWindow,102),result.success);Counts(result.message);
+        try{result=worker.get();}
+        catch(const winrt::hresult_error& e){result.message=e.message().c_str();}
+        catch(const std::exception& e){result.message=winrt::to_hstring(e.what()).c_str();}
+        catch(...){result.message=L"エクスポート処理が異常終了しました。";}
+    }
+    busy=false;UpdateEditorControls();
+    completed=(result.success||result.committed)?result.destination:fs::path{};
+    if(direct){
+        if(result.committed){
+            app.lastDirectCopyFolder=result.destination.wstring();
+            if(!SaveSettings(false))result.message+=L"\r\n次回のコピー先を設定ファイルに保存できませんでした。";
+        }
+        ShowWindow(GetDlgItem(progressWindow,100),SW_HIDE);
+        ShowWindow(GetDlgItem(progressWindow,101),SW_HIDE);
+        SetDlgItemTextW(progressWindow,103,result.message.c_str());
+        ShowWindow(GetDlgItem(progressWindow,103),SW_SHOW);
+        ShowWindow(GetDlgItem(progressWindow,IDCANCEL),SW_SHOW);
+        EnableMenuItem(GetSystemMenu(progressWindow,FALSE),SC_CLOSE,MF_BYCOMMAND|MF_ENABLED);
+        DrawMenuBar(progressWindow);
+    }else SetDlgItemTextW(progressWindow,100,result.message.c_str());
+    SetDlgItemTextW(progressWindow,IDCANCEL,L"閉じる");
+    EnableWindow(GetDlgItem(progressWindow,IDCANCEL),TRUE);
+    EnableWindow(GetDlgItem(progressWindow,102),!completed.empty());
+    Counts(direct?result.message.substr(0,result.message.find(L"\r\n")):result.message);
     if(exitRequested){exitRequested=false;SendMessageW(app.window,WM_CLOSE,0,0);}
 }
 bool CloseImageExport(){
-    if(!busy)return true;if(MessageBoxW(app.window,L"エクスポートを中止して終了しますか？",L"処理中",MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2)!=IDYES)return false;progress.cancel=true;exitRequested=true;return false;
+    if(!busy)return true;
+    if(direct){
+        exitRequested=true;
+        Counts(L"コピー処理が完了してから終了します。");
+        return false;
+    }
+    if(MessageBoxW(app.window,L"エクスポートを中止して終了しますか？",L"処理中",MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2)!=IDYES)return false;progress.cancel=true;exitRequested=true;return false;
 }
 
 void ImageExportSaved(const std::wstring& source,const std::wstring& destination){if(waitingForSave)for(auto& path:pendingSavedFiles)if(Same(path,source))path=destination;}
 bool ImageExportDialogMessage(MSG* message){return progressWindow&&(message->hwnd==progressWindow||IsChild(progressWindow,message->hwnd))&&IsDialogMessageW(progressWindow,message);}
 
 void CaptureV0412Ui(const fs::path&,HWND);
+namespace {
+INT_PTR CALLBACK TestHoldDialog(HWND h,UINT message,WPARAM wp,LPARAM lp){
+    if(message==WM_INITDIALOG){
+        const auto result=directCopy::ConfirmProc(h,message,wp,lp);
+        PostMessageW(h,WM_APP,0,0);
+        SetTimer(h,2,4000,nullptr);
+        return result;
+    }
+    if(message==WM_TIMER&&wp==2){EndDialog(h,-2);return TRUE;}
+    if(message==WM_APP){
+        auto& state=*reinterpret_cast<directCopy::Confirmation*>(GetWindowLongPtrW(h,DWLP_USER));
+        auto button=state.button;
+        SetFocus(button);
+        SendMessageW(button,BM_CLICK,0,0);
+        SendMessageW(h,WM_COMMAND,MAKEWPARAM(directCopy::HoldButton,BN_CLICKED),reinterpret_cast<LPARAM>(button));
+        SendMessageW(button,WM_KEYDOWN,VK_SPACE,0);
+        const bool spaceStarted=state.input==VK_SPACE;
+        SendMessageW(button,WM_KEYUP,VK_SPACE,0);
+        const bool releaseReset=state.input==0&&state.lit==0;
+        SendMessageW(button,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(10,10));
+        const bool mouseStarted=state.input==VK_LBUTTON;
+        SendMessageW(button,WM_MOUSEMOVE,MK_LBUTTON,MAKELPARAM(-1,10));
+        const bool dragReset=state.input==0&&state.lit==0&&GetCapture()!=button;
+        SendMessageW(button,WM_KEYDOWN,VK_RETURN,0);
+        SetFocus(GetDlgItem(h,IDCANCEL));
+        const bool focusReset=state.input==0;
+        if(!spaceStarted||!releaseReset||!mouseStarted||!dragReset||!focusReset){EndDialog(h,-3);return TRUE;}
+        SetFocus(button);
+        PostMessageW(button,WM_KEYDOWN,VK_RETURN,0);
+        return TRUE;
+    }
+    return directCopy::ConfirmProc(h,message,wp,lp);
+}
+}
 int ImageExportTest(){
     auto root=AppDirectory();std::ofstream report(root/L"export-result.txt");
     auto check=[&](bool ok,const char* text){if(!ok)throw std::runtime_error(text);report<<"PASS: "<<text<<std::endl;};
@@ -268,12 +426,75 @@ int ImageExportTest(){
         Progress missing;check(!Export({(base/L"missing.png").wstring()},base/L"missing.zip",true,missing).success&&!fs::exists(base/L"missing.zip"),"missing image produces no completed archive");
         Progress invalid;check(!Export({(base/L"a").wstring()},base/L"directory.zip",true,invalid).success,"directories are rejected as image sources");
         for(auto& e:fs::directory_iterator(base))check(e.path().filename().wstring().find(L".Kuni-export-")!=0,"partial staging output cleaned");check(MetadataFingerprint(first.wstring())==original,"export never modifies originals");
+        auto runCopy=[&](directCopy::Plan plan,directCopy::Choice choice){
+            Progress state;
+            return directCopy::Run(std::move(plan),choice,state);
+        };
+        auto directFolder=base/L"direct";fs::create_directory(directFolder);
+        using directCopy::Choice;
+        auto directPlan=directCopy::Prepare(files,directFolder);
+        auto directOutput=runCopy(std::move(directPlan),Choice::Skip);
+        if(!directOutput.success)report<<winrt::to_string(directOutput.message)<<std::endl;
+        check(directOutput.success&&directOutput.committed==4&&fs::exists(directFolder/L"写真 (3).png")&&
+            MetadataFingerprint((directFolder/webp.filename()).wstring())==MetadataFingerprint(webp.wstring()),
+            "direct copy preserves bytes and numbers same names without an existing destination");
+        auto targetFile=directFolder/first.filename();
+        auto seed=[&](const fs::path& path){std::ofstream(path,std::ios::binary|std::ios::trunc)<<"keep";};
+        seed(targetFile);
+        std::vector<std::wstring> singleCopy{first.wstring()};
+        auto conflictPlan=directCopy::Prepare(singleCopy,directFolder);
+        check(conflictPlan.collisions==1,"direct copy identifies an existing same-name destination");
+        auto aborted=runCopy(std::move(conflictPlan),Choice::Cancel);
+        auto skippedCopy=runCopy(directCopy::Prepare(singleCopy,directFolder),Choice::Skip);
+        auto renamedCopy=runCopy(directCopy::Prepare(singleCopy,directFolder),Choice::Rename);
+        check(aborted.committed==0&&skippedCopy.success&&skippedCopy.committed==0&&renamedCopy.success&&
+            renamedCopy.committed==1&&fs::file_size(targetFile)==4&&fs::exists(directFolder/L"写真 (4).png"),
+            "cancel and skip preserve the existing file, and rename finds a free number");
+        auto replacedCopy=runCopy(directCopy::Prepare(singleCopy,directFolder),Choice::Replace);
+        if(!replacedCopy.success)report<<winrt::to_string(replacedCopy.message)<<std::endl;
+        check(replacedCopy.success&&replacedCopy.committed==1&&MetadataFingerprint(targetFile.wstring())==original,
+            "replacement publishes only after verified copying");
+        auto sameSource=runCopy(directCopy::Prepare(singleCopy,first.parent_path()),Choice::Replace);
+        check(sameSource.success&&sameSource.committed==0&&MetadataFingerprint(first.wstring())==original,
+            "same source and destination is protected");
+        auto changed=directCopy::Prepare(singleCopy,directFolder);
+        seed(targetFile);
+        auto stale=runCopy(std::move(changed),Choice::Replace);
+        check(!stale.success&&stale.committed==0&&fs::file_size(targetFile)==4,"overwrite preserves a changed destination");
+        auto partialFolder=base/L"direct-partial";fs::create_directory(partialFolder);
+        auto partial=directCopy::Prepare({first.wstring(),webp.wstring()},partialFolder);
+        seed(partialFolder/webp.filename());
+        auto partialResult=runCopy(std::move(partial),Choice::Skip);
+        check(!partialResult.success&&partialResult.committed==1&&fs::file_size(partialFolder/webp.filename())==4&&
+            std::distance(fs::directory_iterator(partialFolder),fs::directory_iterator{})==2,
+            "late conflicting file is preserved, prior output is kept, and staging is cleaned");
+        directCopy::Confirmation hold{1};
+        struct HoldTemplate {DLGTEMPLATE dialog;WORD menu,cls,title;};
+        alignas(DWORD) HoldTemplate holdUi{{WS_POPUP|WS_CAPTION|WS_SYSMENU|DS_MODALFRAME|DS_CENTER,0,0,0,0,325,115},0,0,0};
+        auto holdResult=DialogBoxIndirectParamW(GetModuleHandleW(nullptr),&holdUi.dialog,app.window,TestHoldDialog,reinterpret_cast<LPARAM>(&hold));
+        check(holdResult==INT_PTR(Choice::Replace)&&GetTickCount64()-hold.started>=directCopy::HoldDuration,
+            "hold ignores click activation, resets on release, drag and focus loss, and accepts a one-second Enter hold");
+        OpenProgress(true);
+        busy=true;
+        SendMessageW(progressWindow,WM_COMMAND,IDCANCEL,0);
+        check(!IsWindowVisible(GetDlgItem(progressWindow,IDCANCEL))&&!progress.cancel&&!CloseImageExport()&&
+            exitRequested&&!progress.cancel,"direct copy has no cancel and queues application close");
+        exitRequested=false;
+        worker=std::async(std::launch::async,[directOutput]{return directOutput;});
+        if(worker.wait_for(std::chrono::seconds(4))!=std::future_status::ready)throw std::runtime_error("direct copy completion timeout");
+        PollImageExport();
+        std::ifstream savedSettings(app.settings,std::ios::binary);
+        const std::string savedBytes((std::istreambuf_iterator<char>(savedSettings)),{});
+        check(!busy&&completed==directFolder&&ParseViewerSettings(savedBytes).lastDirectCopyFolder==directFolder.wstring(),
+            "a completed direct copy remembers the destination in settings");
+        savedSettings.close();
+        SendMessageW(progressWindow,WM_CLOSE,0,0);
         auto pump=[](){MSG m{};while(PeekMessageW(&m,nullptr,0,0,PM_REMOVE)){TranslateMessage(&m);DispatchMessageW(&m);}};
         OpenFolder((base/L"a").wstring());auto until=GetTickCount64()+10000;while(app.folderPending){pump();if(GetTickCount64()>until)throw std::runtime_error("export list fixture timeout");Sleep(10);}
         std::vector<int> indices;for(int i=0;i<int(app.files.size());++i)if(!IsFolderItem(i))indices.push_back(i);check(indices.size()>=2,"image list fixture ready");
         app.updatingSelection=true;ListView_SetItemState(app.list,-1,0,LVIS_SELECTED|LVIS_FOCUSED);for(size_t i=0;i<2;++i)ListView_SetItemState(app.list,indices[i],LVIS_SELECTED,LVIS_SELECTED);app.updatingSelection=false;app.selectionCountsDirty=true;auto selected=SelectedFiles().size();
         mylist::Id registrationTarget=0;{mylist::Store store(root,mylist::LoadConfig(root));registrationTarget=store.Create(L"右クリック & 登録試験");}
-        menuFixture=[&](HMENU menu){auto sub=GetSubMenu(menu,0);check(sub&&GetMenuItemCount(sub)==2&&!(GetMenuState(sub,1,MF_BYCOMMAND)&MF_GRAYED),"right-click menu offers ZIP and folder for selected images");check(SelectedFiles().size()==selected,"right-click preserves multi-selection");return 0;};
+        menuFixture=[&](HMENU menu){auto sub=GetSubMenu(menu,0);check(sub&&GetMenuItemCount(sub)==3&&!(GetMenuState(sub,1,MF_BYCOMMAND)&MF_GRAYED)&&!(GetMenuState(sub,CopyCommand,MF_BYCOMMAND)&MF_GRAYED),"right-click menu offers ZIP, folder, and direct copy for selected images");check(SelectedFiles().size()==selected,"right-click preserves multi-selection");return 0;};
         ListView_EnsureVisible(app.list,indices[0],FALSE);RECT item{};ListView_GetItemRect(app.list,indices[0],&item,LVIR_ICON);auto point=MAKELPARAM(item.left+4,item.top+4);SendMessageW(app.list,WM_RBUTTONDOWN,MK_RBUTTON,point);SendMessageW(app.list,WM_RBUTTONUP,0,point);SendMessageW(app.list,WM_CONTEXTMENU,reinterpret_cast<WPARAM>(app.list),LPARAM(-1));menuFixture={};
         menuFixture=[&](HMENU menu){auto lists=mylist::RegistrationLists();auto sub=GetSubMenu(menu,1);check(sub&&GetMenuItemCount(sub)==int(lists.size()),"context registration submenu lists every saved list");check(!(GetMenuState(menu,51,MF_BYCOMMAND)&MF_GRAYED),"new-list action enabled with selected images");auto at=std::find_if(lists.begin(),lists.end(),[&](const mylist::List& row){return row.id==registrationTarget;});check(at!=lists.end(),"context command maps stable list ID");auto index=int(at-lists.begin());wchar_t label[256]{};GetMenuStringW(sub,index,label,256,MF_BYPOSITION);check(std::wstring(label)==L"右クリック && 登録試験","list names escape menu accelerators");return 1000+index;};ShowImageContextMenu({0,0});menuFixture={};
         {mylist::Store store(root,mylist::LoadConfig(root));check(store.Items(registrationTarget).size()==selected,"context command registers all selected images directly into chosen list");store.RemoveList(registrationTarget);}

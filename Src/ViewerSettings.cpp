@@ -109,6 +109,12 @@ ViewerSettings ParseViewerSettings(const std::string& json) {
     settings.backupLimit=number(L"backupLimit",10,1,1000,1);
     settings.saveHistory = object.GetNamedBoolean(L"saveFolderHistory", true);
     settings.last = object.GetNamedString(L"lastFolder", L"");
+    auto copyFolder=object.GetNamedValue(L"lastDirectCopyFolder",JsonValue::CreateNullValue());
+    if(copyFolder.ValueType()==JsonValueType::String){
+        const auto value=copyFolder.GetString();
+        if(value.size()<32768&&std::none_of(value.begin(),value.end(),[](wchar_t c){return c<32;}))
+            settings.lastDirectCopyFolder=value.c_str();
+    }
     settings.layout = object.GetNamedString(L"sideView", L"right");
     if (settings.layout != L"right" && settings.layout != L"left" && settings.layout != L"bottom" && settings.layout != L"none") throw std::runtime_error("layout");
     auto paths = [&](const wchar_t* key, std::vector<std::wstring>& list, size_t limit) {
@@ -151,6 +157,7 @@ std::string SerializeViewerSettings(const ViewerSettings& settings) {
     object.Insert(L"showBackupImages",JsonValue::CreateBooleanValue(settings.showBackupImages));
     JsonArray navigation;if(settings.saveHistory)for(auto& path:settings.navigation)navigation.Append(JsonValue::CreateStringValue(path));object.Insert(L"navigation",navigation);object.Insert(L"navigationIndex",JsonValue::CreateNumberValue(settings.saveHistory?settings.navigationIndex:-1));
     object.Insert(L"lastFolder", JsonValue::CreateStringValue(settings.saveHistory ? settings.last : L""));
+    object.Insert(L"lastDirectCopyFolder", JsonValue::CreateStringValue(settings.lastDirectCopyFolder));
     object.Insert(L"sideView", JsonValue::CreateStringValue(settings.layout));
     object.Insert(L"shellCategory",JsonValue::CreateNumberValue(settings.shellCategory));
     object.Insert(L"folderRefreshEnabled",JsonValue::CreateBooleanValue(settings.folderRefreshEnabled));
