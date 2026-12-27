@@ -4,11 +4,27 @@ enum class Choice { Cancel, Replace, Skip, Rename };
 struct Snapshot {
     BY_HANDLE_FILE_INFORMATION info{};
     FILE_BASIC_INFO basic{};
+    bool changeTimeKnown=false;
 };
+bool Unsupported(DWORD error){
+    return error==ERROR_INVALID_FUNCTION||error==ERROR_NOT_SUPPORTED||
+        error==ERROR_CALL_NOT_IMPLEMENTED||error==ERROR_INVALID_PARAMETER;
+}
+[[noreturn]] void FileError(const wchar_t* operation,DWORD error){
+    auto code=HRESULT_FROM_WIN32(error?error:ERROR_GEN_FAILURE);
+    const winrt::hresult_error cause(code);
+    auto message=std::wstring(operation)+L"\r\n"+cause.message().c_str()+
+        L" (Windows "+std::to_wstring(error)+L")";
+    throw winrt::hresult_error(code,message);
+}
 Snapshot ReadSnapshot(HANDLE file){
     Snapshot snapshot;
-    Check(GetFileInformationByHandle(file,&snapshot.info));
-    Check(GetFileInformationByHandleEx(file,FileBasicInfo,&snapshot.basic,sizeof(snapshot.basic)));
+    if(!GetFileInformationByHandle(file,&snapshot.info))FileError(L"出力先ファイルの情報を取得できませんでした。",GetLastError());
+    snapshot.changeTimeKnown=GetFileInformationByHandleEx(file,FileBasicInfo,&snapshot.basic,sizeof(snapshot.basic))!=FALSE;
+    if(!snapshot.changeTimeKnown){
+        const auto error=GetLastError();
+        if(!Unsupported(error))FileError(L"出力先ファイルの更新情報を取得できませんでした。",error);
+    }
     return snapshot;
 }
 bool SameFile(const BY_HANDLE_FILE_INFORMATION& a,const BY_HANDLE_FILE_INFORMATION& b){
@@ -19,7 +35,7 @@ bool Ordinary(const Snapshot& s){
     return !(s.info.dwFileAttributes&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT));
 }
 bool Unchanged(const Snapshot& a,const Snapshot& b){
-    return SameFile(a.info,b.info)&&a.basic.ChangeTime.QuadPart==b.basic.ChangeTime.QuadPart&&
+    return a.changeTimeKnown&&b.changeTimeKnown&&SameFile(a.info,b.info)&&a.basic.ChangeTime.QuadPart==b.basic.ChangeTime.QuadPart&&
         a.basic.LastWriteTime.QuadPart==b.basic.LastWriteTime.QuadPart&&
         a.info.nFileSizeHigh==b.info.nFileSizeHigh&&a.info.nFileSizeLow==b.info.nFileSizeLow;
 }
@@ -28,7 +44,7 @@ std::optional<Snapshot> SnapshotPath(const fs::path& path){
         nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT|FILE_FLAG_BACKUP_SEMANTICS,nullptr));
     if(file.h!=INVALID_HANDLE_VALUE)return ReadSnapshot(file.h);
     if(GetLastError()==ERROR_FILE_NOT_FOUND)return {};
-    winrt::throw_last_error();
+    FileError(L"同名ファイルを確認できませんでした。",GetLastError());
 }
 struct Target {
     fs::path original;
@@ -38,23 +54,47 @@ struct Target {
 struct Plan {
     fs::path folder,displayFolder;
     File directory;
+    BY_HANDLE_FILE_INFORMATION directoryInfo{};
     std::vector<Entry> entries;
     std::vector<Target> targets;
     std::set<std::wstring> reserved;
     size_t collisions=0;
+    bool pathFallback=false;
 };
-Plan Prepare(const std::vector<std::wstring>& files,const fs::path& folder){
+File OpenDestination(const fs::path& folder){
+    return File(CreateFileW(folder.c_str(),FILE_READ_ATTRIBUTES,FILE_SHARE_READ|FILE_SHARE_WRITE,
+        nullptr,OPEN_EXISTING,FILE_FLAG_BACKUP_SEMANTICS,nullptr));
+}
+void CheckDestination(const Plan& plan){
+    auto directory=OpenDestination(plan.folder);
+    if(directory.h==INVALID_HANDLE_VALUE)FileError(L"コピー先を開けませんでした。",GetLastError());
+    BY_HANDLE_FILE_INFORMATION info{};
+    if(!GetFileInformationByHandle(directory.h,&info))FileError(L"コピー先を確認できませんでした。",GetLastError());
+    if(!(info.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY)||!SameFile(plan.directoryInfo,info))
+        throw std::runtime_error("コピー先フォルダーが選択時と異なります。");
+}
+Plan Prepare(const std::vector<std::wstring>& files,const fs::path& folder,
+    decltype(&GetFinalPathNameByHandleW) queryFinalPath=GetFinalPathNameByHandleW){
     Plan plan;
     plan.displayFolder=fs::absolute(folder);
-    plan.directory=File(CreateFileW(plan.displayFolder.c_str(),FILE_READ_ATTRIBUTES,FILE_SHARE_READ|FILE_SHARE_WRITE,
-        nullptr,OPEN_EXISTING,FILE_FLAG_BACKUP_SEMANTICS,nullptr));
-    Check(plan.directory.h!=INVALID_HANDLE_VALUE);
-    if(!(ReadSnapshot(plan.directory.h).info.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY))
+    plan.directory=OpenDestination(plan.displayFolder);
+    if(plan.directory.h==INVALID_HANDLE_VALUE)FileError(L"保存先フォルダーを開けませんでした。",GetLastError());
+    if(!GetFileInformationByHandle(plan.directory.h,&plan.directoryInfo))
+        FileError(L"保存先フォルダーの情報を取得できませんでした。",GetLastError());
+    if(!(plan.directoryInfo.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY))
         throw std::runtime_error("コピー先はフォルダーを指定してください。");
     std::vector<wchar_t> path(32768);
-    const auto length=GetFinalPathNameByHandleW(plan.directory.h,path.data(),DWORD(path.size()),FILE_NAME_OPENED);
-    Check(length&&length<path.size());
-    plan.folder=path.data();
+    const auto length=queryFinalPath(plan.directory.h,path.data(),DWORD(path.size()),FILE_NAME_OPENED);
+    if(!length){
+        const auto error=GetLastError();
+        if(!Unsupported(error))FileError(L"保存先のパスを解決できませんでした。",error);
+        plan.folder=plan.displayFolder;
+        plan.pathFallback=true;
+    }else{
+        if(length>=path.size())FileError(L"保存先のパスが長すぎます。",ERROR_FILENAME_EXCED_RANGE);
+        plan.folder=path.data();
+    }
+    CheckDestination(plan);
     plan.entries=Inputs(files);
 
     std::map<std::wstring,fs::path> existing;
@@ -108,22 +148,39 @@ bool DeleteHandle(HANDLE handle){
     FILE_DISPOSITION_INFO disposition{TRUE};
     return SetFileInformationByHandle(handle,FileDispositionInfo,&disposition,sizeof(disposition))!=FALSE;
 }
-bool Publish(HANDLE staged,const Target& target,const fs::path& output,std::wstring& note){
-    if(!target.existing||output!=target.original)return RenameHandle(staged,output);
+void PublishNewByPath(HANDLE staged,const fs::path& temp,const fs::path& output){
+    BY_HANDLE_FILE_INFORMATION stagedInfo{};
+    if(!GetFileInformationByHandle(staged,&stagedInfo))
+        FileError(L"作業ファイルを確認できませんでした。",GetLastError());
+    const auto current=SnapshotPath(temp);
+    if(!current||!Ordinary(*current)||!SameFile(stagedInfo,current->info))
+        throw std::runtime_error("作業ファイルが入れ替わりました。");
+    if(!MoveFileExW(temp.c_str(),output.c_str(),0))
+        FileError(L"新しいコピー先ファイルを確定できませんでした。",GetLastError());
+}
+bool Publish(File& staged,const fs::path& temp,const Target& target,const fs::path& output,std::wstring& note){
+    if(!target.existing||output!=target.original){
+        if(RenameHandle(staged.h,output))return true;
+        const auto error=GetLastError();
+        if(!Unsupported(error))FileError(L"新しいコピー先ファイルを確定できませんでした。",error);
+        // The pathname operation also refuses to replace an existing destination.
+        PublishNewByPath(staged.h,temp,output);
+        return true;
+    }
     // Lock the exact confirmed object against writes and deletion. Never replace by pathname.
     File old(CreateFileW(output.c_str(),FILE_READ_ATTRIBUTES|DELETE,FILE_SHARE_READ,nullptr,
         OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
-    if(old.h==INVALID_HANDLE_VALUE)return false;
+    if(old.h==INVALID_HANDLE_VALUE)FileError(L"既存ファイルを上書き用に開けませんでした。",GetLastError());
     const auto current=ReadSnapshot(old.h);
     if(!Ordinary(current)||!Unchanged(*target.existing,current))return false;
     const auto backup=output.parent_path()/(L".Kuni-copy-original-"+Unique()+L".part");
     auto recoveryNote=L"置換前のファイルの保全場所: "+backup.wstring();
-    if(!RenameHandle(old.h,backup))return false;
+    if(!RenameHandle(old.h,backup))FileError(L"既存ファイルを上書き前に保全できませんでした。",GetLastError());
     auto restore=[&]{
         if(!RenameHandle(old.h,output))note=std::move(recoveryNote);
     };
     try{
-        if(!RenameHandle(staged,output)){restore();return false;}
+        if(!RenameHandle(staged.h,output)){restore();return false;}
     }catch(...){restore();throw;}
     if(!DeleteHandle(old.h))note=std::move(recoveryNote);
     return true;
@@ -148,9 +205,12 @@ ExportResult Run(Plan plan,Choice choice,Progress& progress){
         if(progress.cancel)break;
         auto& entry=plan.entries[i];
         auto& target=plan.targets[i];
-        if(target.existing&&(choice==Choice::Skip||(choice==Choice::Replace&&target.protectedSource))){
+        if(target.existing&&(choice==Choice::Skip||(choice==Choice::Replace&&
+            (target.protectedSource||!target.existing->changeTimeKnown)))){
             ++skipped;
-            if(choice==Choice::Replace)record(target.original,L"元画像、リンク、または同名の別項目を保護しました。");
+            if(choice==Choice::Replace)record(target.original,target.protectedSource?
+                L"元画像、リンク、または同名の別項目を保護しました。":
+                L"更新情報を取得できないため上書きを見送りました。連番で別名保存できます。");
             progress.done+=2*entry.size;++progress.files;
             continue;
         }
@@ -162,16 +222,21 @@ ExportResult Run(Plan plan,Choice choice,Progress& progress){
         bool published=false;
         try{
             if(alternate)output=ReserveAlternate(plan,entry.source.filename());
+            if(plan.pathFallback)CheckDestination(plan);
             temp=plan.folder/(L".Kuni-copy-"+Unique()+L".part");
-            staged=File(CreateFileW(temp.c_str(),GENERIC_READ|GENERIC_WRITE|DELETE,0,nullptr,
+            staged=File(CreateFileW(temp.c_str(),GENERIC_READ|GENERIC_WRITE|DELETE,FILE_SHARE_READ|FILE_SHARE_DELETE,nullptr,
                 CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr));
-            Check(staged.h!=INVALID_HANDLE_VALUE);
+            if(staged.h==INVALID_HANDLE_VALUE)FileError(L"保存先に作業ファイルを作成できませんでした。",GetLastError());
             Copy(entry,staged.h,progress);
-            Check(SetFileTime(staged.h,&entry.info.ftCreationTime,nullptr,&entry.info.ftLastWriteTime));
+            if(!SetFileTime(staged.h,&entry.info.ftCreationTime,nullptr,&entry.info.ftLastWriteTime)){
+                const auto error=GetLastError();
+                if(!Unsupported(error))FileError(L"コピーしたファイルの日時を設定できませんでした。",error);
+            }
             Check(FlushFileBuffers(staged.h));
             Verify(entry,staged.h,0,progress);
             Cancelled(progress);
-            published=Publish(staged.h,target,output,note);
+            if(plan.pathFallback)CheckDestination(plan);
+            published=Publish(staged,temp,target,output,note);
             if(!published)throw std::runtime_error("コピー先が変わったか、アクセスできません。");
             if(alternate)++renamed;
             else if(target.existing)++replaced;

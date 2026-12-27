@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <map>
 #include <optional>
+#include <wrl/implements.h>
 
 namespace {
 struct File {
@@ -210,27 +211,93 @@ void OpenProgress(bool directMode=false){
     progressWindow=CreateDialogIndirectParamW(GetModuleHandleW(nullptr),&t.dialog,app.window,ProgressDialog,0);if(!progressWindow)winrt::throw_last_error();ShowWindow(progressWindow,SW_SHOWNOACTIVATE);
     progress.total=progress.done=0;progress.files=0;progress.cancel=false;progress.phase=0;
 }
+HRESULT FileSystemFolderPath(IShellItem* item,std::wstring& path){
+    SFGAOF attributes{};
+    constexpr auto required=SFGAO_FILESYSTEM|SFGAO_FOLDER;
+    auto hr=item->GetAttributes(required,&attributes);
+    if(FAILED(hr))return hr;
+    if((attributes&required)!=required)return HRESULT_FROM_WIN32(ERROR_DIRECTORY);
+    PWSTR value=nullptr;
+    hr=item->GetDisplayName(SIGDN_FILESYSPATH,&value);
+    std::unique_ptr<wchar_t,decltype(&CoTaskMemFree)> owned(value,CoTaskMemFree);
+    if(FAILED(hr))return hr;
+    if(!value||!*value)return HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND);
+    path=value;
+    return S_OK;
+}
+class CopyFolderEvents final : public Microsoft::WRL::RuntimeClass<
+    Microsoft::WRL::RuntimeClassFlags<Microsoft::WRL::ClassicCom>,IFileDialogEvents,IFileDialogControlEvents> {
+public:
+    static constexpr DWORD UseCurrentFolder=400;
+    std::wstring destination;
+    HRESULT STDMETHODCALLTYPE OnFolderChange(IFileDialog* dialog) override {
+        ComPtr<IShellItem> folder;
+        ComPtr<IFileDialogCustomize> controls;
+        SFGAOF attributes{};
+        constexpr auto required=SFGAO_FILESYSTEM|SFGAO_FOLDER;
+        const bool valid=SUCCEEDED(dialog->GetFolder(&folder))&&
+            SUCCEEDED(folder->GetAttributes(required,&attributes))&&(attributes&required)==required;
+        if(SUCCEEDED(dialog->QueryInterface(IID_PPV_ARGS(&controls))))
+            controls->SetControlState(UseCurrentFolder,valid?CDCS_ENABLEDVISIBLE:CDCS_VISIBLE);
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE OnButtonClicked(IFileDialogCustomize* controls,DWORD id) override {
+        if(id!=UseCurrentFolder)return S_OK;
+        try{
+            ComPtr<IFileDialog> dialog;
+            winrt::check_hresult(controls->QueryInterface(IID_PPV_ARGS(&dialog)));
+            ComPtr<IShellItem> folder;
+            winrt::check_hresult(dialog->GetFolder(&folder));
+            std::wstring path;
+            winrt::check_hresult(FileSystemFolderPath(folder.Get(),path));
+            winrt::check_hresult(dialog->Close(S_OK));
+            destination=std::move(path);
+            return S_OK;
+        }catch(...){return winrt::to_hresult();}
+    }
+    HRESULT STDMETHODCALLTYPE OnFileOk(IFileDialog*) override {return S_OK;}
+    HRESULT STDMETHODCALLTYPE OnFolderChanging(IFileDialog*,IShellItem*) override {return S_OK;}
+    HRESULT STDMETHODCALLTYPE OnSelectionChange(IFileDialog*) override {return S_OK;}
+    HRESULT STDMETHODCALLTYPE OnShareViolation(IFileDialog*,IShellItem*,FDE_SHAREVIOLATION_RESPONSE* response) override {
+        *response=FDESVR_DEFAULT;return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE OnTypeChange(IFileDialog*) override {return S_OK;}
+    HRESULT STDMETHODCALLTYPE OnOverwrite(IFileDialog*,IShellItem*,FDE_OVERWRITE_RESPONSE* response) override {
+        *response=FDEOR_DEFAULT;return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE OnItemSelected(IFileDialogCustomize*,DWORD,DWORD) override {return S_OK;}
+    HRESULT STDMETHODCALLTYPE OnCheckButtonToggled(IFileDialogCustomize*,DWORD,BOOL) override {return S_OK;}
+    HRESULT STDMETHODCALLTYPE OnControlActivating(IFileDialogCustomize*,DWORD) override {return S_OK;}
+};
 fs::path PickCopyFolder(){
     ComPtr<IFileOpenDialog> dialog;
     winrt::check_hresult(CoCreateInstance(CLSID_FileOpenDialog,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&dialog)));
     DWORD options=0;
     winrt::check_hresult(dialog->GetOptions(&options));
     winrt::check_hresult(dialog->SetOptions(options|FOS_PICKFOLDERS|FOS_FORCEFILESYSTEM|FOS_PATHMUSTEXIST));
-    dialog->SetTitle(L"画像のコピー先フォルダーを選択");
+    dialog->SetTitle(L"画像のコピー先を選択");
     if(!app.lastDirectCopyFolder.empty()){
         ComPtr<IShellItem> previous;
         if(SUCCEEDED(SHCreateItemFromParsingName(app.lastDirectCopyFolder.c_str(),nullptr,IID_PPV_ARGS(&previous))))
             dialog->SetFolder(previous.Get());
     }
+    ComPtr<IFileDialogCustomize> controls;
+    winrt::check_hresult(dialog.As(&controls));
+    winrt::check_hresult(controls->AddPushButton(CopyFolderEvents::UseCurrentFolder,L"表示中の場所にコピー"));
+    auto events=Microsoft::WRL::Make<CopyFolderEvents>();
+    if(!events)throw std::bad_alloc();
+    DWORD cookie{};
+    winrt::check_hresult(dialog->Advise(events.Get(),&cookie));
     const auto hr=dialog->Show(app.window);
+    dialog->Unadvise(cookie);
     if(hr==HRESULT_FROM_WIN32(ERROR_CANCELLED))return {};
     winrt::check_hresult(hr);
+    if(!events->destination.empty())return fs::path(events->destination);
     ComPtr<IShellItem> item;
     winrt::check_hresult(dialog->GetResult(&item));
-    PWSTR value=nullptr;
-    winrt::check_hresult(item->GetDisplayName(SIGDN_FILESYSPATH,&value));
-    std::unique_ptr<wchar_t,decltype(&CoTaskMemFree)> path(value,CoTaskMemFree);
-    return fs::path(path.get());
+    std::wstring path;
+    winrt::check_hresult(FileSystemFolderPath(item.Get(),path));
+    return fs::path(path);
 }
 std::wstring DefaultName(bool zip){SYSTEMTIME now{};GetLocalTime(&now);wchar_t value[64];swprintf_s(value,L"Export_%04u%02u%02u_%02u%02u%02u",now.wYear,now.wMonth,now.wDay,now.wHour,now.wMinute,now.wSecond);return value+std::wstring(zip?L".zip":L"");}
 void StartExport(ExportMode mode,std::vector<std::wstring> files){
@@ -371,6 +438,27 @@ bool ImageExportDialogMessage(MSG* message){return progressWindow&&(message->hwn
 
 void CaptureV0412Ui(const fs::path&,HWND);
 namespace {
+class EmptyDriveFixture {
+    std::wstring device, target;
+public:
+    explicit EmptyDriveFixture(const fs::path& folder){
+        const auto mask=GetLogicalDrives();
+        Check(mask!=0);
+        wchar_t letter=L'Z';
+        while(letter>=L'D'&&(mask&(1u<<(letter-L'A'))))--letter;
+        if(letter<L'D')throw std::runtime_error("no available drive letter for export test");
+        device={letter,L':'};
+        target=L"\\??\\"+folder.wstring();
+        Check(DefineDosDeviceW(DDD_RAW_TARGET_PATH|DDD_NO_BROADCAST_SYSTEM,device.c_str(),target.c_str()));
+    }
+    ~EmptyDriveFixture(){
+        DefineDosDeviceW(DDD_RAW_TARGET_PATH|DDD_NO_BROADCAST_SYSTEM|DDD_REMOVE_DEFINITION|DDD_EXACT_MATCH_ON_REMOVE,
+            device.c_str(),target.c_str());
+    }
+    EmptyDriveFixture(const EmptyDriveFixture&)=delete;
+    EmptyDriveFixture& operator=(const EmptyDriveFixture&)=delete;
+    fs::path Root() const {return device+L"\\";}
+};
 INT_PTR CALLBACK TestHoldDialog(HWND h,UINT message,WPARAM wp,LPARAM lp){
     if(message==WM_INITDIALOG){
         const auto result=directCopy::ConfirmProc(h,message,wp,lp);
@@ -442,6 +530,37 @@ int ImageExportTest(){
         auto seed=[&](const fs::path& path){std::ofstream(path,std::ios::binary|std::ios::trunc)<<"keep";};
         seed(targetFile);
         std::vector<std::wstring> singleCopy{first.wstring()};
+        auto emptyFolder=base/L"empty-drive";fs::create_directory(emptyFolder);
+        {
+            EmptyDriveFixture drive(emptyFolder);
+            check(fs::is_empty(drive.Root()),"the test drive root starts empty");
+            ComPtr<IShellItem> driveItem;
+            winrt::check_hresult(SHCreateItemFromParsingName(drive.Root().c_str(),nullptr,IID_PPV_ARGS(&driveItem)));
+            std::wstring selectedPath;
+            winrt::check_hresult(FileSystemFolderPath(driveItem.Get(),selectedPath));
+            auto unsupportedPath=[](HANDLE,LPWSTR,DWORD,DWORD) -> DWORD {
+                SetLastError(ERROR_INVALID_FUNCTION);
+                return 0;
+            };
+            const auto rootCopy=runCopy(directCopy::Prepare(singleCopy,selectedPath,unsupportedPath),Choice::Skip);
+            if(!rootCopy.success)report<<winrt::to_string(rootCopy.message)<<std::endl;
+            check(rootCopy.success&&rootCopy.destination==drive.Root()&&rootCopy.committed==1&&
+                MetadataFingerprint((drive.Root()/first.filename()).wstring())==original,
+                "direct copy publishes a verified image in an empty drive root");
+            const auto exportedFolderCopy=runCopy(directCopy::Prepare({webp.wstring()},folder,unsupportedPath),Choice::Rename);
+            check(exportedFolderCopy.success&&exportedFolderCopy.committed==1&&
+                MetadataFingerprint((folder/L"背景 (2).webp").wstring())==MetadataFingerprint(webp.wstring()),
+                "an exported folder can receive copies when the final-path query is unsupported");
+            auto temp=emptyFolder/L"fallback.part",output=emptyFolder/L"fallback.png";
+            fs::copy_file(first,temp);
+            File staged(CreateFileW(temp.c_str(),GENERIC_READ|GENERIC_WRITE|DELETE,FILE_SHARE_READ|FILE_SHARE_DELETE,
+                nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr));
+            Check(staged.h!=INVALID_HANDLE_VALUE);
+            directCopy::PublishNewByPath(staged.h,temp,output);
+            staged=File();
+            check(!fs::exists(temp)&&MetadataFingerprint(output.wstring())==original,
+                "pathname fallback publishes the verified staging file without requiring a handle rename");
+        }
         auto conflictPlan=directCopy::Prepare(singleCopy,directFolder);
         check(conflictPlan.collisions==1,"direct copy identifies an existing same-name destination");
         auto aborted=runCopy(std::move(conflictPlan),Choice::Cancel);
