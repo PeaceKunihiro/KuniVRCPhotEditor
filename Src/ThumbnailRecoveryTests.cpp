@@ -1,5 +1,7 @@
 #include "ViewerRuntime.h"
 #include "WebPFixtures.h"
+#include "CacheExchange.h"
+#include <future>
 void CaptureV0412Ui(const fs::path&,HWND);
 namespace {
 void WriteRecoveryImage(IWICImagingFactory* factory,const fs::path& path,const GUID& container){
@@ -18,6 +20,8 @@ int DiskStartupTest(){
         report<<"PASS: "<<text<<std::endl;
     };
     std::atomic<bool> paused=false,resume=false;
+    CacheExchangeProgress exchange;
+    std::future<void> transfer;
     struct ResumeScan {
         std::atomic<bool>& resume;
         ~ResumeScan(){resume=true;app.disk.WaitIdle();app.disk.afterScanBatch={};}
@@ -36,10 +40,16 @@ int DiskStartupTest(){
     try{
         app.disk.WaitIdle();
         auto cold=root/L"startup-test-cache";
+        auto second=root/L"startup-import-cache";
         auto photos=root/L"photos";fs::create_directories(photos);
+        auto sharePhotos=root/L"share-photos";fs::create_directories(sharePhotos);
+        auto work=root/L"exchange";fs::create_directories(work);
         ComPtr<IWICImagingFactory> factory;
         winrt::check_hresult(CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&factory)));
         auto photo=photos/L"visible.png";WriteRecoveryImage(factory.Get(),photo,GUID_ContainerFormatPng);
+        auto sharePhoto=sharePhotos/L"share.png";fs::copy_file(photo,sharePhoto);
+        ThumbnailSource shareSource(sharePhoto.wstring());
+        auto digest=shareSource.Digest();
         const auto visibleKey=ThumbnailCache::Key(photo.wstring())+L"|256x256|v2";
         std::vector<std::wstring> keys;
         Pixels seed{4,4,std::vector<BYTE>(64,91)},actual;
@@ -51,6 +61,9 @@ int DiskStartupTest(){
                 keys.push_back(path+L"|1|0|256x256|v2");
                 if(!disk.Put(keys.back(),path,seed,true))throw std::runtime_error("fixture cache seed failed");
             }
+            fs::copy(cold,second,fs::copy_options::recursive);
+            check(disk.Put(shareSource.key+L"|256x256|v2",sharePhoto.wstring(),seed,true,&digest),
+                "fixture contains a real shareable photo");
         }
         auto unrelated=cold/L"keep.txt";
         std::ofstream(unrelated)<<"keep";
@@ -61,7 +74,9 @@ int DiskStartupTest(){
             while(!resume&&GetTickCount64()<deadline)Sleep(1);
         };
         app.diskCache=true;app.diskCacheVisits=2;
-        app.disk.Configure(cold,{true,128ull*1024*1024,30,2,false,{},AppDataFile(root,L"backups.json")});
+        auto ledger=AppDataFile(root,L"backups.json");
+        DiskThumbnailCache::Config config{true,128ull*1024*1024,30,2,false,{},ledger};
+        app.disk.Configure(cold,config);
         wait([&]{return paused.load();});
         auto published=std::find_if(keys.begin(),keys.end(),[](const auto& key){
             return app.disk.Probe(key)==DiskThumbnailCache::Presence::Present;
@@ -81,10 +96,73 @@ int DiskStartupTest(){
         wait([&]{return !app.folderPending&&app.files.size()==1&&ThumbnailsReady();});
         check(app.disk.Indexing()&&!app.thumbnailFailed[0]&&app.itemSlots[0]>=0,
             "normal gallery displays uncached pixels from the original before the disk index completes");
-        app.disk.Clear();resume=true;app.disk.WaitIdle();
+        bool pendingLabel=false;
+        ShowDiskCacheDialog([&](HWND h){
+            pendingLabel=Text(GetDlgItem(h,2110)).find(L"集計中")!=std::wstring::npos;
+            SendMessageW(h,WM_COMMAND,IDCANCEL,0);
+        });
+        check(pendingLabel,"cache settings identify an incomplete inventory without displaying a partial total");
+        StartManualCache(false);
+        check(app.manualCacheActive&&!app.manualCacheWaiting&&app.manualCacheCursor==0,
+            "the manual cache command accepts the folder and waits without counting skipped files");
+        auto fingerprint=MetadataFingerprint(photo.wstring());
+        MetadataEdit edit;edit.actions[1]=EditAction::Set;edit.values[1]=L"AB readiness test";
+        bool backupPending=false;
+        try{SaveMetadataOverwrite(photo.wstring(),fingerprint,edit,true,10,ledger);}
+        catch(const BackupCachePending&){backupPending=true;}
+        check(backupPending&&MetadataFingerprint(photo.wstring())==fingerprint&&
+            !fs::exists(BackupStorageFolder(ledger))&&!fs::exists(ledger),
+            "AB overwrite returns preparation status before writing the original, backup, or ledger");
+        CacheExchangeOptions options{sharePhotos,root/L"shared.kpecache",work,true,false,false};
+        auto exportCache=[&]{
+            transfer=std::async(std::launch::async,[&exchange,options]{
+                winrt::init_apartment();
+                struct Apartment {~Apartment(){winrt::uninit_apartment();}} apartment;
+                ExportCachePackage(options,app.disk,app.mdb,{},exchange);
+            });
+        };
+        auto waitingForDisk=[&]{return exchange.Phase()==L"ディスクキャッシュを集計中…";};
+        exportCache();wait(waitingForDisk);
+        exchange.cancel=true;
+        wait([&]{return transfer.wait_for(std::chrono::seconds(0))==std::future_status::ready;});
+        bool cancelled=false;
+        try{transfer.get();}catch(const std::runtime_error&){cancelled=true;}
+        check(cancelled&&app.disk.Indexing()&&!fs::exists(options.package),
+            "cancelling a waiting export creates no partial package");
+        exchange.cancel=false;exchange.Phase(L"準備中");
+        exportCache();wait(waitingForDisk);
+        resume=true;
+        wait([&]{return transfer.wait_for(std::chrono::seconds(0))==std::future_status::ready&&!app.manualCacheActive;});
+        transfer.get();
+        check(fs::exists(options.package)&&exchange.entries==1&&app.manualDiskCount==1&&app.manualCacheCursor==1,
+            "export and manual fill resume with complete counts");
+        SaveMetadataOverwrite(photo.wstring(),fingerprint,edit,true,10,ledger);
+        auto backups=ReadBackupLedger(ledger);
+        check(backups.size()==1&&backups.front().sourceFingerprint==fingerprint&&
+            InspectEditable(photo.wstring()).values[1]==edit.values[1],
+            "retry after readiness preserves the original in one AB backup and applies the change");
+
+        app.disk.WaitIdle();paused=false;resume=false;
+        std::ofstream(second/L"keep.txt")<<"keep";
+        app.disk.Configure(second,config);
+        wait([&]{return paused.load();});
+        exchange.Phase(L"準備中");exchange.entries=0;exchange.disk=0;
+        transfer=std::async(std::launch::async,[&exchange,options]{
+            winrt::init_apartment();
+            struct Apartment {~Apartment(){winrt::uninit_apartment();}} apartment;
+            ImportCachePackage(options,app.disk,app.mdb,nullptr,exchange);
+        });
+        wait(waitingForDisk);
+        app.disk.Clear();
+        wait([&]{return transfer.wait_for(std::chrono::seconds(0))==std::future_status::ready;});
+        bool changed=false;
+        try{transfer.get();}catch(const std::runtime_error&){changed=true;}
+        check(changed&&exchange.entries==0&&exchange.disk==0,
+            "clear cancels a waiting import before it writes any entries");
+        resume=true;app.disk.WaitIdle();
         bool ownedExists=false;
-        for(const auto& item:fs::directory_iterator(cold))if(item.path().extension()==L".dtc")ownedExists=true;
-        check(!app.disk.Indexing()&&app.disk.GetStatus().entries==0&&fs::exists(unrelated)&&
+        for(const auto& item:fs::directory_iterator(second))if(item.path().extension()==L".dtc")ownedExists=true;
+        check(!app.disk.Indexing()&&app.disk.GetStatus().entries==0&&fs::exists(second/L"keep.txt")&&
             !ownedExists,
             "clear cancels the old scan and removes even unpublished cache files");
         check(app.disk.Put(visibleKey,photo.wstring(),seed,true)&&app.disk.Get(visibleKey,actual,false),

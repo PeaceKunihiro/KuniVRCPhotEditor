@@ -91,9 +91,23 @@ void RefreshCacheUsage(HWND h,int section){
     auto disk=app.disk.GetStatus();
     auto mdb=app.mdb.Status();
     SetDlgItemTextW(h,usageIds[0],UsageLabel(app.cache.Bytes()+app.imageBytes,uint64_t(app.cacheMB)*1000000,1000000,L" MB").c_str());
-    static uint64_t backupBytes=0;static std::wstring backupError;{std::unique_lock<std::recursive_mutex> budgetLock(BackupStorageMutex(),std::try_to_lock);if(budgetLock.owns_lock()){try{backupBytes=BackupStorageUsage(AppDataFile(AppDirectory(),L"backups.json"));backupError.clear();}catch(...){backupError=L"AB使用量の確認に失敗しました。\r\n";}}}
-    SetDlgItemTextW(h,usageIds[1],disk.indexing?L"集計中…":
-        (UsageLabel(disk.bytes+backupBytes,uint64_t(app.diskCacheMiB)*1048576,1048576,L" MiB")+L" / "+std::to_wstring(disk.entries)+L"枚").c_str());
+    static uint64_t backupBytes=0;
+    static bool backupKnown=false;
+    static std::wstring backupError;
+    if(disk.indexing||!disk.inventoryReady)backupKnown=false;
+    else{
+        std::unique_lock<std::recursive_mutex> budgetLock(BackupStorageMutex(),std::try_to_lock);
+        if(budgetLock.owns_lock()){
+            try{backupBytes=BackupStorageUsage(AppDataFile(AppDirectory(),L"backups.json"));backupKnown=true;backupError.clear();}
+            catch(...){backupKnown=false;backupError=L"AB使用量の確認に失敗しました。";}
+        }
+    }
+    std::wstring diskUsage;
+    if(disk.indexing)diskUsage=L"集計中…";
+    else if(!disk.inventoryReady)diskUsage=L"集計できません";
+    else if(!backupKnown)diskUsage=backupError.empty()?L"AB使用量を確認中…":L"AB使用量を確認できません";
+    else diskUsage=UsageLabel(disk.bytes+backupBytes,uint64_t(app.diskCacheMiB)*1048576,1048576,L" MiB")+L" / "+std::to_wstring(disk.entries)+L"枚";
+    SetDlgItemTextW(h,usageIds[1],diskUsage.c_str());
     if(!app.mdbEnabled){
         mdb.bytes=0;
         for(auto name:{L"mdb.sqlite",L"mdb.sqlite-journal",L"mdb.sqlite-wal",L"mdb.sqlite-shm",L"owner.lock"}){
@@ -115,9 +129,15 @@ void RefreshCacheUsage(HWND h,int section){
     SetDlgItemTextW(h,2423,observationUsage);
     if(section!=1)return;
     if(disk.indexing){SetDlgItemTextW(h,2110,L"ディスクキャッシュを集計中です。");return;}
+    if(!disk.inventoryReady){
+        SetDlgItemTextW(h,2110,disk.error.empty()?L"ディスクキャッシュの一覧を確認できません。":disk.error.c_str());
+        return;
+    }
     std::vector<DiskThumbnailCache::FolderStatus> folders;
     if(!app.disk.GetFolders(folders))return;
-    std::wstring listing=backupError+L"共有使用量：サムネイル "+std::to_wstring(disk.bytes/1024)+L" KiB / AB "+std::to_wstring(backupBytes/1024)+L" KiB\r\nAB保存先："+BackupStorageFolder(AppDataFile(AppDirectory(),L"backups.json")).wstring()+L"\r\n";
+    std::wstring listing=L"共有使用量：サムネイル "+std::to_wstring(disk.bytes/1024)+L" KiB / AB "+
+        (backupKnown?std::to_wstring(backupBytes/1024)+L" KiB":backupError.empty()?L"確認中":backupError)+
+        L"\r\nAB保存先："+BackupStorageFolder(AppDataFile(AppDirectory(),L"backups.json")).wstring()+L"\r\n";
     for(auto& f:folders)listing+=f.folder+L"  "+std::to_wstring(f.entries)+L"枚 / "+std::to_wstring((f.bytes+1023)/1024)+L" KiB\r\n";
     if(listing.empty())listing=L"保存済みサムネイルはありません。";
     if(Text(GetDlgItem(h,2110))!=listing)SetDlgItemTextW(h,2110,listing.c_str());

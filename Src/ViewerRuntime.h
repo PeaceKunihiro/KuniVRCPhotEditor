@@ -143,6 +143,7 @@ struct State {
     std::vector<std::wstring> manualCacheFiles;
     size_t manualCacheCursor=0,manualMemoryCount=0,manualDiskCount=0,manualMdbCount=0,manualCacheErrors=0;
     unsigned manualCacheGeneration=0,manualCacheDiskGeneration=0,manualCacheThumbnailGeneration=0;
+    uint64_t manualCacheDiskTicket=0;
     bool manualCacheNotify=true,manualCacheActive=false,manualCacheWaiting=false,manualCacheDisk=false,manualCacheMdb=false;
     size_t diskPrefetchCursor=0,diskPrefetchCount=0;std::atomic<unsigned> diskGeneration{0};
     bool saveHistory = true;

@@ -17,7 +17,8 @@ class DiskThumbnailCache {
 public:
     using Clock=std::chrono::steady_clock;
     struct Config {bool enabled=false;size_t limit=512ull*1024*1024;int minutes=30,visits=5;bool bookmarkPriority=false;std::vector<std::wstring> bookmarks;std::filesystem::path backupLedger;};
-    struct Status {size_t bytes=0,entries=0;bool pending=false;std::wstring error;bool indexing=false;};
+    struct Status {size_t bytes=0,entries=0;bool pending=false;std::wstring error;bool indexing=false,inventoryReady=false;};
+    enum class Inventory { Preparing, Ready, Unavailable, Changed };
     ~DiskThumbnailCache(){Stop();}
     void Configure(const std::filesystem::path&,Config);
     void Visit(const std::wstring&,Clock::time_point now=Clock::now());
@@ -31,8 +32,11 @@ public:
     bool GetSource(const std::wstring&,uint64_t,const SourceDigest&,Pixels&);
     bool Put(const std::wstring&,const std::wstring& source,const Pixels&,bool explicitFill=false,const SourceDigest* sourceDigest=nullptr,uint64_t expectedTicket=UINT64_MAX,bool preserveExisting=false,bool* kept=nullptr);
     uint64_t Ticket(){std::lock_guard<std::mutex> lock(control);return epoch;}
-    std::vector<std::wstring> StoredKeys();
-    bool ReadStored(const std::wstring&,Pixels&,bool*,SourceDigest*);
+    Inventory GetInventory(uint64_t expected=UINT64_MAX);
+    void RequireInventory(uint64_t expected);
+    void WaitForInventory(uint64_t expected,const std::function<void()>& checkpoint);
+    std::vector<std::wstring> StoredKeys(uint64_t expected=UINT64_MAX);
+    bool ReadStored(const std::wstring&,Pixels&,bool*,SourceDigest*,uint64_t expected=UINT64_MAX);
     bool Import(const std::wstring&,const std::wstring&,const Pixels&,const SourceDigest&,uint64_t,bool& kept);
     bool EnsureBackupSpace(const std::wstring& protect);
     void Clear();
@@ -70,7 +74,8 @@ private:
     Status status;
     void Maintain();
     bool Snapshot(Config&,std::filesystem::path&,uint64_t&,bool allowDisabled=false);
-    bool ReadCache(const std::wstring&,Pixels&,bool,bool*,SourceDigest*,bool);
+    Inventory InventoryState(uint64_t expected) const;
+    bool ReadCache(const std::wstring&,Pixels&,bool,bool*,SourceDigest*,bool,uint64_t expected=UINT64_MAX);
     bool Scan(const std::filesystem::path&,uint64_t);
     bool Readable(const std::filesystem::path&,uint64_t) const;
     std::unique_lock<std::mutex> LockForRead();

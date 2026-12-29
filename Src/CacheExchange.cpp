@@ -138,13 +138,13 @@ void Unzip(HeldFile& input,const fs::path& output,CacheExchangeProgress& p){
     Space(output.parent_path(),bytes);
     p.Phase(L"ZIPを検証しています",(uint64_t(bytes)+1048575)/1048576);HeldFile out(output,GENERIC_WRITE,CREATE_NEW);Require(Transfer(input,&out,bytes,p)==crc,"ZIPの整合性確認に失敗しました。再度書出し・転送してください。");out.Flush();
 }
-void Publish(const fs::path& source,const fs::path& target,CacheExchangeProgress& p){
+void Publish(const fs::path& source,const fs::path& target,CacheExchangeProgress& p,const std::function<void()>& beforeCommit){
     Require(!fs::exists(target),"書出し先が既に存在します。新しいファイル名を指定してください。");auto temporary=target;temporary+=L"."+Unique()+L".tmp";
     try{
         auto ext=Lower(target.extension().wstring());Require(ext==L".zip"||ext==L".kpecache","ZIPまたはKPECACHEの拡張子を指定してください。");
         if(ext==L".zip")Zip(source,temporary,p);
         else{HeldFile in(source,GENERIC_READ,OPEN_EXISTING);auto size=in.Size();Space(target.parent_path(),size);p.Phase(L"パックを保存しています",(size+1048575)/1048576);{HeldFile out(temporary,GENERIC_WRITE,CREATE_NEW);Transfer(in,&out,size,p);out.Flush();}ThumbnailSource first(source.wstring()),second(temporary.wstring());Require(first.Digest([&]{return !p.cancel;})==second.Digest([&]{return !p.cancel;}),"保存したパックの確認に失敗しました。");}
-        p.Check();Require(MoveFileExW(temporary.c_str(),target.c_str(),MOVEFILE_WRITE_THROUGH)!=FALSE,"パックを保存できません。既存ファイルは保持しました。");
+        p.Check();beforeCommit();Require(MoveFileExW(temporary.c_str(),target.c_str(),MOVEFILE_WRITE_THROUGH)!=FALSE,"パックを保存できません。既存ファイルは保持しました。");
     }catch(...){DeleteFileW(temporary.c_str());throw;}
 }
 struct Asset{std::wstring sha,body,terms;uint64_t size=0;Pixels pixels;SourceDigest pixelHash{},metadataHash{};bool metadata=false,people=false;int64_t dateOffset=-1;};
@@ -195,12 +195,18 @@ std::wstring CacheExchangeProgress::Summary()const{
 void ExportCachePackage(const CacheExchangeOptions& options,DiskThumbnailCache& disk,MetadataDb& mdb,const IdNameTable& names,CacheExchangeProgress& p){
     perf::Context context(perf::Priority::Background,[&]{p.Check();});
     Require(options.disk||options.mdb||options.names,"書き出すキャッシュを選択してください。");auto root=fs::absolute(options.photos).lexically_normal();Root(root);auto destination=fs::absolute(options.package).lexically_normal();auto extension=Lower(destination.extension().wstring());Require(extension==L".zip"||extension==L".kpecache","ZIP または KPECACHEのファイル名を指定してください。");Require(!fs::exists(destination),"新しい書出し先のファイル名を指定してください。");
+    const auto diskTicket=disk.Ticket();
+    auto checkDisk=[&]{if(options.disk)disk.RequireInventory(diskTicket);};
+    if(options.disk){
+        if(disk.GetInventory(diskTicket)==DiskThumbnailCache::Inventory::Preparing)p.Phase(L"ディスクキャッシュを集計中…");
+        disk.WaitForInventory(diskTicket,[&]{p.Check();});
+    }
     Workspace work(options.work);auto file=work.root/L"pack.sqlite";
     {Db db(file,false,&p);db.Sql("PRAGMA page_size=4096; PRAGMA max_page_count=16777216; PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; PRAGMA application_id="+std::to_string(Magic)+"; PRAGMA user_version=1; CREATE TABLE assets(sha TEXT PRIMARY KEY,size INTEGER NOT NULL,width INTEGER,height INTEGER,pixels BLOB,pixel_hash BLOB,body TEXT,terms TEXT,people INTEGER,metadata_hash BLOB,date_offset INTEGER); CREATE TABLE paths(relative TEXT PRIMARY KEY,sha TEXT NOT NULL); CREATE TABLE names(id TEXT PRIMARY KEY,name TEXT NOT NULL); CREATE TABLE manifest(key TEXT PRIMARY KEY,value BLOB NOT NULL);");
         db.Sql("BEGIN");
-        if(options.disk){auto keys=disk.StoredKeys();keys.erase(std::remove_if(keys.begin(),keys.end(),[&](const auto& key){return Relative(root,key.substr(0,key.find(L'|'))).empty();}),keys.end());Require(keys.size()<=MaxEntries,"Too many cached thumbnails; choose a smaller scope");p.Phase(L"ディスクキャッシュを書き出しています",keys.size());
-            for(auto& key:keys){p.Check();++p.done;auto separator=key.find(L'|');if(separator==key.npos)continue;auto path=key.substr(0,separator),relative=Relative(root,path);if(relative.empty()||!ValidRelative(relative)||Backup(path))continue;
-                try{Asset asset;SourceDigest source{};bool known=false;if(!disk.ReadStored(key,asset.pixels,&known,&source)){++p.errors;continue;}
+        if(options.disk){auto keys=disk.StoredKeys(diskTicket);keys.erase(std::remove_if(keys.begin(),keys.end(),[&](const auto& key){return Relative(root,key.substr(0,key.find(L'|'))).empty();}),keys.end());Require(keys.size()<=MaxEntries,"Too many cached thumbnails; choose a smaller scope");p.Phase(L"ディスクキャッシュを書き出しています",keys.size());
+            for(auto& key:keys){p.Check();checkDisk();++p.done;auto separator=key.find(L'|');if(separator==key.npos)continue;auto path=key.substr(0,separator),relative=Relative(root,path);if(relative.empty()||!ValidRelative(relative)||Backup(path))continue;
+                try{Asset asset;SourceDigest source{};bool known=false;if(!disk.ReadStored(key,asset.pixels,&known,&source,diskTicket)){++p.errors;continue;}
                     auto next=key.find(L'|',separator+1);Require(next!=key.npos,"Invalid cached key");asset.size=std::stoull(key.substr(separator+1,next-separator-1));
                     if(!known){if(!PhotoPath(root,relative)){++p.missing;continue;}ThumbnailSource original(path);source=original.Digest([&]{return !p.cancel;});asset.size=original.size;asset.pixels=DecodePhoto(path);Require(original.key==ThumbnailCache::Key(path),"Original changed during export");}
                     asset.sha=Hex(source);asset.pixelHash=PixelHash(source,asset.pixels);WriteAsset(db,asset,relative,p);
@@ -219,10 +225,14 @@ void ExportCachePackage(const CacheExchangeOptions& options,DiskThumbnailCache& 
         if(options.names){p.Phase(L"ID・表示名を書き出しています",names.size());auto normalized=ParseIdNames(SerializeIdNames(names)).names;for(auto& pair:normalized){p.Check();Query q(db,"INSERT INTO names VALUES(?,?)");q.S(1,pair.first);q.S(2,pair.second);q.Step();++p.names;++p.done;}}
         Require(p.entries||p.names,"選択範囲に書き出せるキャッシュがありません。");Require(p.entries<=MaxEntries,"Too many entries in cache package");p.Check();Manifest(db,ReadNames(db),false);db.Sql("COMMIT");Schema(db);
     }
-    Publish(file,destination,p);
+    checkDisk();
+    Publish(file,destination,p,checkDisk);
 }
 void ImportCachePackage(const CacheExchangeOptions& options,DiskThumbnailCache& disk,MetadataDb& mdb,IdNameStore* names,CacheExchangeProgress& p,bool preview){
     perf::Context context(perf::Priority::Background,[&]{p.Check();});
+    const auto diskTicket=disk.Ticket();
+    const bool writesDisk=options.disk&&!preview;
+    auto checkDisk=[&]{if(writesDisk)disk.RequireInventory(diskTicket);};
     Require(options.disk||options.mdb||options.names,"取り込むキャッシュを選択してください。");auto root=fs::absolute(options.photos).lexically_normal();Root(root);Workspace work(options.work);
     HeldFile package(options.package,GENERIC_READ,OPEN_EXISTING);package.Size();auto ext=Lower(options.package.extension().wstring());Require(ext==L".zip"||ext==L".kpecache","本アプリのZIPまたはKPECACHEを指定してください。");
     auto path=options.package;if(ext==L".zip"){path=work.root/L"unpacked.sqlite";Unzip(package,path,p);}
@@ -230,8 +240,11 @@ void ImportCachePackage(const CacheExchangeOptions& options,DiskThumbnailCache& 
     p.Phase(L"パック全体を検証しています",uint64_t(Number(db,"SELECT COUNT(*) FROM assets")));
     {Query q(db,(std::string("SELECT ")+Columns+" FROM assets").c_str());std::set<std::wstring> seen;while(q.Step()==SQLITE_ROW){p.Check();auto asset=ReadAsset(q);Require(seen.insert(asset.sha).second,"Duplicate cache content");++p.done;}}
     {Query q(db,"SELECT relative,sha FROM paths");std::set<std::wstring> seen;while(q.Step()==SQLITE_ROW){p.Check();auto relative=q.S(0),sha=q.S(1);Require(ValidRelative(relative)&&!Backup(relative)&&seen.insert(Lower(relative)).second,"Invalid or duplicate photo mapping");Digest(sha);Query find(db,"SELECT 1 FROM assets WHERE sha=?");find.S(1,sha);Require(find.Step()==SQLITE_ROW,"Missing cache content");}}
-    if(options.disk&&!preview&&disk.Indexing())throw std::runtime_error("ディスクキャッシュを集計中です。完了後に取り込んでください。");
-    auto diskTicket=disk.Ticket(),mdbTicket=mdb.Ticket();p.Phase(L"原画像と照合して取り込んでいます",uint64_t(Number(db,"SELECT COUNT(*) FROM paths")));
+    if(writesDisk){
+        if(disk.GetInventory(diskTicket)==DiskThumbnailCache::Inventory::Preparing)p.Phase(L"ディスクキャッシュを集計中…");
+        disk.WaitForInventory(diskTicket,[&]{p.Check();});
+    }
+    auto mdbTicket=mdb.Ticket();p.Phase(L"原画像と照合して取り込んでいます",uint64_t(Number(db,"SELECT COUNT(*) FROM paths")));
     std::map<std::pair<std::wstring,uint64_t>,std::vector<fs::path>> byName;bool indexed=false;std::set<std::wstring> handled;
     auto candidates=[&](const std::wstring& relative,uint64_t size){
         if(!indexed){
@@ -252,7 +265,7 @@ void ImportCachePackage(const CacheExchangeOptions& options,DiskThumbnailCache& 
     };
     Query paths(db,"SELECT relative,sha FROM paths ORDER BY relative");
     while(paths.Step()==SQLITE_ROW){
-        p.Check();++p.done;auto relative=paths.S(0),sha=paths.S(1);
+        p.Check();checkDisk();++p.done;auto relative=paths.S(0),sha=paths.S(1);
         Query q(db,(std::string("SELECT ")+Columns+" FROM assets WHERE sha=?").c_str());q.S(1,sha);Require(q.Step()==SQLITE_ROW,"Missing asset");auto asset=ReadAsset(q);
         fs::path actualPath;std::vector<fs::path> targets;
         if(PhotoPath(root,relative,&actualPath))targets.push_back(actualPath);
@@ -264,12 +277,13 @@ void ImportCachePackage(const CacheExchangeOptions& options,DiskThumbnailCache& 
             if(source.size!=asset.size||Hex(source.Digest([&]{return !p.cancel;}))!=sha){different=true;continue;}
             matched=true;auto digest=Digest(sha);
             if(!handled.insert(source.key+L"|"+sha).second){if(options.disk&&!asset.pixels.data.empty())++p.kept;if(options.mdb&&asset.metadata)++p.kept;continue;}
-            ++p.entries;p.Check();
+            ++p.entries;p.Check();checkDisk();
             if(preview){if(options.disk&&!asset.pixels.data.empty())++p.disk;if(options.mdb&&asset.metadata)++p.mdb;continue;}
             if(options.disk&&!asset.pixels.data.empty()){bool kept=false;if(disk.Import(source.key+L"|256x256|v2",sourcePath,asset.pixels,digest,diskTicket,kept)){if(kept)++p.kept;else ++p.disk;}else ++p.skipped;}
             if(options.mdb&&asset.metadata){MdbRecord row;row.path=sourcePath;row.revision=MdbRevision(sourcePath);row.text=asset.body;row.dateOffset=asset.dateOffset;auto end=row.text.find(L'\n',size_t(row.dateOffset));auto date=row.text.substr(size_t(row.dateOffset),end-size_t(row.dateOffset));if(date.size()<5||date.substr(date.size()-5)!=L"（XMP）")row.text.replace(size_t(row.dateOffset),end-size_t(row.dateOffset),PhotoFallbackDate(sourcePath));row.peopleReady=asset.people;DecodeTerms(asset.terms,row);bool kept=false;if(mdb.Import(row,digest,mdbTicket,kept)){if(kept)++p.kept;else ++p.mdb;}else ++p.skipped;}
-        }catch(...){p.Check();++p.errors;}
+        }catch(...){p.Check();checkDisk();++p.errors;}
         if(!matched&&different)++p.mismatch;
     }
+    checkDisk();
     if(options.names&&!idnames.empty()){p.Check();Require(names!=nullptr,"ID・表示名の保存先を使用できません。");auto before=names->Snapshot(),merged=before;auto result=MergeIdNames(merged,{idnames,0});if(!preview)names->Save(merged,&before);p.names+=result.added;p.kept+=result.kept;}
 }

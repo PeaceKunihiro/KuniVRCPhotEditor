@@ -38,6 +38,7 @@ void DiskThumbnailCache::Configure(const fs::path& path,Config value){
     if(!config.enabled||!value.enabled||root!=path)visits.clear();
     if(root!=path){pendingVisits.clear();erase=false;status={};status.indexing=true;}
     root=path;config=value;++epoch;pending=true;status.pending=true;
+    idle.notify_all();
     if(!maintenance.joinable()){stopping=false;maintenance=std::thread([this]{Maintain();});}wake.notify_one();
 }
 void DiskThumbnailCache::Visit(const std::wstring& folder,Clock::time_point now){
@@ -79,7 +80,7 @@ bool DiskThumbnailCache::Scan(const fs::path& path,uint64_t ticket){
         std::lock_guard<std::mutex> state(control);
         if(epoch!=ticket||stopping)return false;
         ResetEntries();loadedRoot=path;loadedEpoch=UINT64_MAX;scanEpoch=ticket;
-        folderUses.clear();status.bytes=0;status.entries=0;status.indexing=true;
+        folderUses.clear();status.bytes=0;status.entries=0;status.indexing=true;status.inventoryReady=false;
     }
     auto index=path/L"folders.idx";
     if(fs::exists(index)&&Safe(index)&&fs::file_size(index)<=2*1024*1024){
@@ -99,6 +100,7 @@ bool DiskThumbnailCache::Scan(const fs::path& path,uint64_t ticket){
         if(complete){
             folderUses=std::move(savedFolders);
             loadedEpoch=ticket;scanEpoch=UINT64_MAX;
+            status.inventoryReady=true;
         }
         status.bytes=usedBytes;status.entries=entries.size();status.error.clear();
         return true;
@@ -152,7 +154,10 @@ void DiskThumbnailCache::FolderIndex(const fs::path& path,uint64_t ticket){
 }
 void DiskThumbnailCache::Publish(uint64_t ticket,const std::wstring& error){
     std::lock_guard<std::mutex> lock(control);
-    if(epoch==ticket&&!stopping){status.bytes=usedBytes;status.entries=entries.size();status.error=error;}
+    if(epoch==ticket&&!stopping){
+        status.bytes=usedBytes;status.entries=entries.size();status.error=error;
+        if(loadedEpoch==UINT64_MAX)status.inventoryReady=false;
+    }
 }
 bool DiskThumbnailCache::Trim(uint64_t ticket,size_t limit,size_t extra,const std::wstring* incoming,const std::wstring& protect){
     Config shared;{std::lock_guard<std::mutex> lock(control);if(epoch!=ticket||stopping)return false;shared=config;}
@@ -192,21 +197,50 @@ DiskThumbnailCache::Presence DiskThumbnailCache::Probe(const std::wstring& key){
     {std::lock_guard<std::mutex> lock(control);if(!config.enabled||stopping)return Presence::Missing;if(ticket!=epoch||root!=path||erase)return Presence::Pending;}
     return found?Presence::Present:loadedEpoch==UINT64_MAX?Presence::Pending:Presence::Missing;
 }
-std::vector<std::wstring> DiskThumbnailCache::StoredKeys(){
+DiskThumbnailCache::Inventory DiskThumbnailCache::InventoryState(uint64_t expected) const {
+    if(stopping||(expected!=UINT64_MAX&&epoch!=expected))return Inventory::Changed;
+    if(status.indexing)return Inventory::Preparing;
+    return status.inventoryReady?Inventory::Ready:Inventory::Unavailable;
+}
+DiskThumbnailCache::Inventory DiskThumbnailCache::GetInventory(uint64_t expected){
+    std::lock_guard<std::mutex> lock(control);
+    return InventoryState(expected);
+}
+void DiskThumbnailCache::RequireInventory(uint64_t expected){
+    switch(GetInventory(expected)){
+    case Inventory::Ready:return;
+    case Inventory::Preparing:throw std::runtime_error("ディスクキャッシュを集計中です。");
+    case Inventory::Changed:throw std::runtime_error("ディスクキャッシュの設定または保存内容が変更されたため中止しました。");
+    case Inventory::Unavailable:throw std::runtime_error("ディスクキャッシュを集計できませんでした。キャッシュ設定を確認してください。");
+    }
+}
+void DiskThumbnailCache::WaitForInventory(uint64_t expected,const std::function<void()>& checkpoint){
+    for(;;){
+        checkpoint();
+        std::unique_lock<std::mutex> lock(control);
+        if(InventoryState(expected)!=Inventory::Preparing)break;
+        idle.wait_for(lock,std::chrono::milliseconds(100),[&]{return InventoryState(expected)!=Inventory::Preparing;});
+    }
+    checkpoint();
+    RequireInventory(expected);
+}
+std::vector<std::wstring> DiskThumbnailCache::StoredKeys(uint64_t expected){
     Config c;fs::path path;uint64_t ticket;
-    if(Indexing()||!Snapshot(c,path,ticket,true))throw std::runtime_error("ディスクキャッシュを準備しています。");
+    RequireInventory(expected);
+    if(!Snapshot(c,path,ticket,true))throw std::runtime_error("ディスクキャッシュの一覧を取得できません。");
     std::lock_guard<std::mutex> lock(io);
-    if(!Current(ticket)||loadedRoot!=path||loadedEpoch==UINT64_MAX)
+    RequireInventory(expected==UINT64_MAX?ticket:expected);
+    if(loadedRoot!=path||loadedEpoch==UINT64_MAX)
         throw std::runtime_error("ディスクキャッシュの一覧を集計中か、集計に失敗しました。");
     std::vector<std::wstring> result;for(auto& item:entries)if(!item.second.key.empty())result.push_back(item.second.key);return result;
 }
-bool DiskThumbnailCache::ReadStored(const std::wstring& key,Pixels& pixels,bool* known,SourceDigest* digest){return ReadCache(key,pixels,false,known,digest,true);}
+bool DiskThumbnailCache::ReadStored(const std::wstring& key,Pixels& pixels,bool* known,SourceDigest* digest,uint64_t expected){return ReadCache(key,pixels,false,known,digest,true,expected);}
 bool DiskThumbnailCache::Import(const std::wstring& key,const std::wstring& source,const Pixels& pixels,const SourceDigest& digest,uint64_t ticket,bool& kept){kept=false;return Put(key,source,pixels,true,&digest,ticket,true,&kept);}
 bool DiskThumbnailCache::Get(const std::wstring& key,Pixels& pixels,bool touch,bool* sourceKnown,SourceDigest* sourceDigest){return ReadCache(key,pixels,touch,sourceKnown,sourceDigest,false);}
-bool DiskThumbnailCache::ReadCache(const std::wstring& key,Pixels& pixels,bool touch,bool* sourceKnown,SourceDigest* sourceDigest,bool allowDisabled){
+bool DiskThumbnailCache::ReadCache(const std::wstring& key,Pixels& pixels,bool touch,bool* sourceKnown,SourceDigest* sourceDigest,bool allowDisabled,uint64_t expected){
     struct File{HANDLE handle=INVALID_HANDLE_VALUE;~File(){if(handle!=INVALID_HANDLE_VALUE)CloseHandle(handle);}} file;
     uint64_t ticket=UINT64_MAX;
-    try{Config c;fs::path path;if(!Snapshot(c,path,ticket,allowDisabled))return false;
+    try{Config c;fs::path path;if(!Snapshot(c,path,ticket,allowDisabled)||(expected!=UINT64_MAX&&ticket!=expected))return false;
         auto name=Name(key);Entry entry;
         {
             auto diskLock=LockForRead();if(!diskLock.owns_lock())return false;
@@ -303,17 +337,19 @@ bool DiskThumbnailCache::Put(const std::wstring& key,const std::wstring& source,
 }
 bool DiskThumbnailCache::EnsureBackupSpace(const std::wstring& protect){
     std::lock_guard<std::recursive_mutex> budgetLock(BackupStorageMutex());
-    if(Indexing())throw std::runtime_error("ディスクキャッシュの容量を集計中です。集計後に保存してください。");
+    if(Indexing())throw BackupCachePending();
     std::lock_guard<std::mutex> diskLock(io);
     Config c;fs::path path;uint64_t ticket;
     if(!Snapshot(c,path,ticket,true)||c.backupLedger.empty())return false;
+    if(GetInventory(ticket)==Inventory::Preparing)throw BackupCachePending();
+    RequireInventory(ticket);
     if(loadedRoot!=path||loadedEpoch==UINT64_MAX)
         throw std::runtime_error("ディスクキャッシュの容量を集計中か、集計に失敗しました。バックアップは保存できません。");
     bool ok=Trim(ticket,c.limit,0,nullptr,protect);
     Publish(ticket,ok?L"":L"共有容量不足：バックアップを保存できません。");
     return ok;
 }
-void DiskThumbnailCache::Clear(){std::lock_guard<std::mutex> lock(control);++epoch;erase=true;pending=true;status.pending=true;status.indexing=true;if(!maintenance.joinable()){stopping=false;maintenance=std::thread([this]{Maintain();});}wake.notify_one();}
+void DiskThumbnailCache::Clear(){std::lock_guard<std::mutex> lock(control);++epoch;erase=true;pending=true;status.pending=true;status.indexing=true;status.inventoryReady=false;if(!maintenance.joinable()){stopping=false;maintenance=std::thread([this]{Maintain();});}wake.notify_one();idle.notify_all();}
 DiskThumbnailCache::Status DiskThumbnailCache::GetStatus(){std::lock_guard<std::mutex> lock(control);return status;}
 bool DiskThumbnailCache::Indexing(){std::lock_guard<std::mutex> lock(control);return status.indexing;}
 void DiskThumbnailCache::DeleteFiles(const fs::path& path,uint64_t ticket){
@@ -351,6 +387,7 @@ void DiskThumbnailCache::Maintain(){
                     if(epoch==ticket&&!stopping){
                         ResetEntries();folderUses.clear();loadedRoot=path;
                         loadedEpoch=ticket;scanEpoch=UINT64_MAX;
+                        status.inventoryReady=true;
                     }
                 }
             }
@@ -377,7 +414,7 @@ void DiskThumbnailCache::Maintain(){
             std::lock_guard<std::mutex> lock(io);
             std::lock_guard<std::mutex> state(control);
             if(epoch==ticket&&!stopping){
-                if(loadedEpoch==UINT64_MAX){ResetEntries();scanEpoch=UINT64_MAX;}
+                if(loadedEpoch==UINT64_MAX){ResetEntries();scanEpoch=UINT64_MAX;status.inventoryReady=false;}
                 status.bytes=loadedRoot==path?usedBytes:0;
                 status.entries=loadedRoot==path?entries.size():0;
                 status.error=L"キャッシュの確認・整理に失敗しました。";
@@ -387,8 +424,18 @@ void DiskThumbnailCache::Maintain(){
     }
 }
 void DiskThumbnailCache::WaitIdle(){std::unique_lock<std::mutex> lock(control);idle.wait(lock,[&]{return !pending&&!working;});}
-void DiskThumbnailCache::Stop(){ {std::lock_guard<std::mutex> lock(control);stopping=true;++epoch;wake.notify_all();}if(maintenance.joinable())maintenance.join();
+void DiskThumbnailCache::Stop(){ {std::lock_guard<std::mutex> lock(control);stopping=true;++epoch;wake.notify_all();idle.notify_all();}if(maintenance.joinable())maintenance.join();
     std::lock_guard<std::mutex> lock(io);for(auto& touch:dirtyTouches)if(entries.count(touch.first)&&Safe(loadedRoot)&&Safe(loadedRoot/touch.first)){std::error_code error;fs::last_write_time(loadedRoot/touch.first,touch.second,error);}dirtyTouches.clear();
 }
 
-bool DiskThumbnailCache::GetFolders(std::vector<FolderStatus>& result){std::unique_lock<std::mutex> lock(io,std::try_to_lock);if(!lock.owns_lock())return false;std::vector<FolderStatus> rows;rows.reserve(folderStats.size());for(auto& row:folderStats)rows.push_back(row.second);result=std::move(rows);return true;}
+bool DiskThumbnailCache::GetFolders(std::vector<FolderStatus>& result){
+    const auto ticket=Ticket();
+    std::unique_lock<std::mutex> lock(io,std::try_to_lock);
+    if(!lock.owns_lock()||GetInventory(ticket)!=Inventory::Ready)return false;
+    std::vector<FolderStatus> rows;
+    rows.reserve(folderStats.size());
+    for(auto& row:folderStats)rows.push_back(row.second);
+    if(GetInventory(ticket)!=Inventory::Ready)return false;
+    result=std::move(rows);
+    return true;
+}

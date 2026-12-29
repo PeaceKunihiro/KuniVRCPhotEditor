@@ -148,6 +148,8 @@ void Monitor(Config config,bool synthetic=false){
                     if(p.stable<2||now-p.detected<config.graceSeconds*1000LL)continue;
                     auto extension=fs::path(p.item.path).extension().wstring();if(Same(extension,L".webp")){p.item.state=L"対象外";p.item.reason=L"Stage3A自動保存はPNG/JPEGのみ";changed=true;continue;}
                     if(!config.autoRecord){p.item.state=L"保留";p.item.reason=L"メタデータ自動記録OFF";changed=true;continue;}
+                    const auto ledger=Data(L"backups.json");
+                    CheckBackupInventory(ledger);
                     auto editable=InspectEditable(p.item.path);auto decision=Correlate(p.item.path,editable.values[0],editable.values[3],p.detected,log);if(!decision.ready&&steamInput&&log.timeline.PhotoTimes(p.item.path).empty()&&editable.values[0].empty())decision=CorrelateSteam(p.item.path,p.detected,log);if(!decision.ready){p.item.reason=decision.reason;continue;}
                     if(!config.ocrEnabled){decision.record.candidateStatus=L"not-observed";decision.record.candidateReason=L"OCR無効：ログ情報のみ記録";}
                     else if(p.followup){decision.record.candidateStatus=L"skipped-burst";decision.record.candidateReason=L"連写の後続写真：同室者のみ記録";}
@@ -155,11 +157,20 @@ void Monitor(Config config,bool synthetic=false){
                     else {decision.record.candidateReason=L"撮影時インスタンスと連写判定が不整合";}
                     if(key!=ThumbnailCache::Key(p.item.path))continue;
                     {std::lock_guard<std::mutex> lock(mutex);if(stop)break;}
+                    const bool hadIntent=!p.item.output.empty();
                     p.item.output=p.item.path;
                     // Persist intent before the existing verified backup-and-replace transaction.
                     p.item.reason=L"バックアップ作成・上書き保存待ち";persist(true);
                     auto edit=BuildAutomaticEdit(editable,decision.record,config);
-                    auto warning=SaveMetadataOverwrite(p.item.path,editable.fingerprint,edit,true,config.backupLimit,Data(L"backups.json"));
+                    std::wstring warning;
+                    try{
+                        warning=SaveMetadataOverwrite(p.item.path,editable.fingerprint,edit,true,config.backupLimit,ledger);
+                    }catch(const BackupCachePending& e){
+                        if(!hadIntent)p.item.output.clear();
+                        p.item.reason=winrt::to_hstring(e.what()).c_str();
+                        persist(true);
+                        continue;
+                    }
                     person_ocr::Forget(p.item.path);p.item.state=L"完了";p.item.reason=std::wstring(L"AB_バックアップを作成し、撮影画像へ参加者情報を保存（被写体確定ではありません）")+(decision.record.timeSource==L"screenshot-filename"?L"／日時はファイル名から推測":L"")+warning;changed=true;
                 }catch(const JournalFailure&){throw;}catch(const std::exception& e){p.item.reason=winrt::to_hstring(e.what()).c_str();if(now-p.retryAt>config.retrySeconds*1000LL){p.item.state=L"失敗";changed=true;}}
                 catch(const winrt::hresult_error& e){p.item.reason=ErrorText(e.code());if(now-p.retryAt>config.retrySeconds*1000LL){p.item.state=L"失敗";changed=true;}}

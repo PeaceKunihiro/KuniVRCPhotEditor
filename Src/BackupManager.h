@@ -1,6 +1,7 @@
 ﻿#pragma once
 #include "MetadataWriter.h"
 #include <filesystem>
+#include <stdexcept>
 #include <vector>
 struct BackupEntry { std::wstring path, source, fingerprint; unsigned long long created=0; std::wstring sourceFingerprint; };
 struct BackupCandidate { std::wstring path, sourceKey,source; unsigned long long bytes=0; FILETIME modified{}; bool managed=false; };
@@ -15,7 +16,11 @@ std::wstring PruneBackups(const std::wstring& folder,int limit,const std::filesy
 
 #include <mutex>
 class DiskThumbnailCache;
+struct BackupCachePending : std::runtime_error {
+    BackupCachePending():std::runtime_error("ディスクキャッシュの共有容量を集計中です。集計後に再試行してください。"){}
+};
 std::recursive_mutex& BackupStorageMutex();
+void CheckBackupInventory(const std::filesystem::path& ledger);
 std::filesystem::path BackupStorageFolder(const std::filesystem::path& ledger);
 uint64_t BackupStorageUsage(const std::filesystem::path& ledger);
 void ConfigureBackupStorage(const std::filesystem::path& ledger,DiskThumbnailCache* disk);

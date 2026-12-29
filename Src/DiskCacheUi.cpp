@@ -17,7 +17,7 @@ bool SetBookmarkCache(bool enabled,bool notify){
     app.bookmarkCache=enabled;if(enabled)app.diskCache=true;ConfigureDiskCache();SaveSettings();return true;
 }
 namespace {
-void CompleteManualCache(bool cancelled){
+void CompleteManualCache(bool cancelled,const wchar_t* reason=nullptr){
     auto count=app.manualCacheCursor;
     auto text=(cancelled?std::wstring(L"キャッシュ追加を中止しました。"):std::wstring(L"キャッシュ追加が完了しました。"))+
         L"\r\n処理: "+std::to_wstring(count)+L" / "+std::to_wstring(app.manualCacheFiles.size())+
@@ -29,20 +29,15 @@ void CompleteManualCache(bool cancelled){
     bool skipped=(app.memoryCache&&app.manualMemoryCount<count)||(app.manualCacheDisk&&app.manualDiskCount<count);
     if(skipped)text+=L"\r\n容量上限・優先対象・対象外画像・読取り／保存失敗により、保持できない画像があります。既存項目の追い出しは行いません。";
     if(app.manualCacheErrors)text+=L"\r\n読取り／処理失敗: "+std::to_wstring(app.manualCacheErrors)+L"枚";
+    if(reason)text+=L"\r\n"+std::wstring(reason);
     app.manualCacheActive=false;app.manualCacheWaiting=false;app.manualCacheFiles.clear();
     Counts(text);
-    if(app.manualCacheNotify&&!cancelled&&!app.closing)MessageBoxW(app.window,text.c_str(),L"キャッシュする",MB_OK|(skipped?MB_ICONWARNING:MB_ICONINFORMATION));
+    if(app.manualCacheNotify&&(!cancelled||reason)&&!app.closing)MessageBoxW(app.window,text.c_str(),L"キャッシュする",MB_OK|(skipped||reason?MB_ICONWARNING:MB_ICONINFORMATION));
 }
 }
 void StartManualCache(bool notify){
     if(app.manualCacheActive||app.folder.empty()||app.folderPending||app.saving||app.backupBusy)return;
     if(app.mylistView||GuiShellManaging()){Counts(L"通常のフォルダー表示で実行してください。");return;}
-    if(app.diskCache&&app.disk.Indexing()){
-        const wchar_t* message=L"ディスクキャッシュを集計中です。完了後にキャッシュを追加してください。";
-        Counts(message);
-        if(notify)MessageBoxW(app.window,message,L"キャッシュする",MB_OK|MB_ICONINFORMATION);
-        return;
-    }
     if(!app.memoryCache&&!app.diskCache&&!app.mdbEnabled){Counts(L"MDBは無効のため構築をスキップしました。キャッシュ設定で対象を有効にしてください。");if(notify)MessageBoxW(app.window,L"MDBは無効のため構築をスキップしました。キャッシュ設定で対象を有効にしてください。",L"キャッシュする",MB_OK);return;}
     auto files=app.allFiles;
     if(files.empty()){MessageBoxW(app.window,L"表示中のフォルダーに対象画像がありません。",L"キャッシュする",MB_OK|MB_ICONINFORMATION);return;}
@@ -53,6 +48,7 @@ void StartManualCache(bool notify){
     if(app.mdbEnabled)text+=L"・MDB（別途バックグラウンド構築）";else text+=L"\r\nMDBは無効のため構築をスキップします。";
     text+=L"\r\nOFFのキャッシュ設定は変更しません。既存の保持分を残し、設定容量の空きに収まる画像のみ追加します。";
     if(app.bookmarkCache)text+=L"\r\nブックマーク優先は維持し、既存のブックマーク対象キャッシュも削除しません。";
+    if(app.diskCache&&app.disk.Indexing())text+=L"\r\nサムネイルの追加はディスクの集計後に始まります。";
     if(notify)MessageBoxW(app.window,text.c_str(),L"キャッシュする",MB_OK|MB_ICONINFORMATION);
     bool mdbStarted=app.mdbEnabled&&app.mdb.QueueBuild(app.folder,files,notify);
     if(app.mdbEnabled&&!mdbStarted&&notify)MessageBoxW(app.window,L"MDB構築を開始できませんでした。MDB設定を確認してください。",L"MDB構築",MB_OK);
@@ -60,13 +56,17 @@ void StartManualCache(bool notify){
     app.manualCacheFiles=std::move(files);app.manualCacheCursor=app.manualMemoryCount=app.manualDiskCount=app.manualMdbCount=app.manualCacheErrors=0;
     app.manualCacheNotify=notify;app.manualCacheThumbnailGeneration=app.thumbnailGeneration;
     app.manualCacheGeneration=app.generation;app.manualCacheDiskGeneration=app.diskGeneration;
+    app.manualCacheDiskTicket=app.disk.Ticket();
     app.manualCacheDisk=app.diskCache;app.manualCacheMdb=mdbStarted;
     app.manualCacheActive=true;app.manualCacheWaiting=false;
-    Counts(L"キャッシュ追加を開始: "+std::to_wstring(app.manualCacheFiles.size())+L"枚");
+    const auto* state=app.manualCacheDisk&&app.disk.Indexing()?
+        L"ディスクキャッシュの集計待ち: ":L"キャッシュ追加を開始: ";
+    Counts(state+std::to_wstring(app.manualCacheFiles.size())+L"枚");
     ScheduleBookmarkPrefetch();
 }
 void FinishManualCache(const Result& result){
-    if(!app.manualCacheActive||result.job.generation!=app.manualCacheGeneration||result.job.diskGeneration!=app.manualCacheDiskGeneration)return;
+    if(!app.manualCacheActive||result.job.generation!=app.manualCacheGeneration||result.job.diskGeneration!=app.manualCacheDiskGeneration||
+        result.job.thumbnailGeneration!=app.manualCacheThumbnailGeneration)return;
     app.manualCacheWaiting=false;++app.manualCacheCursor;
     app.manualMemoryCount+=result.cacheMemory;app.manualDiskCount+=result.cacheDisk;app.manualMdbCount+=result.cacheMdb;
     if(!result.error.empty())++app.manualCacheErrors;
@@ -75,10 +75,20 @@ void FinishManualCache(const Result& result){
 }
 void ScheduleBookmarkPrefetch(){
     if(app.manualCacheActive){
-        if(app.generation!=app.manualCacheGeneration||app.diskGeneration!=app.manualCacheDiskGeneration||app.thumbnailGeneration!=app.manualCacheThumbnailGeneration){CompleteManualCache(true);}
+        if(app.generation!=app.manualCacheGeneration||app.diskGeneration!=app.manualCacheDiskGeneration||app.thumbnailGeneration!=app.manualCacheThumbnailGeneration||
+            (app.manualCacheDisk&&app.disk.Ticket()!=app.manualCacheDiskTicket)){CompleteManualCache(true);}
         else if(app.manualCacheCursor>=app.manualCacheFiles.size()){CompleteManualCache(false);return;}
         else {
             if(app.manualCacheWaiting||app.closing||app.stopping||app.saving||app.backupBusy)return;
+            if(app.manualCacheDisk){
+                using Inventory=DiskThumbnailCache::Inventory;
+                auto state=app.disk.GetInventory(app.manualCacheDiskTicket);
+                if(state==Inventory::Preparing)return;
+                if(state!=Inventory::Ready){
+                    CompleteManualCache(true,L"ディスクキャッシュの一覧を確認できませんでした。キャッシュ設定を確認してください。");
+                    return;
+                }
+            }
             std::lock_guard<std::mutex> lock(app.mutex);
             if(app.thumbnailActive||std::any_of(app.jobs.begin(),app.jobs.end(),[](auto& j){return j.kind==1;}))return;
             Job job{1,app.generation,0,-1,app.manualCacheFiles[app.manualCacheCursor],L"",app.thumbnailGeneration,256};

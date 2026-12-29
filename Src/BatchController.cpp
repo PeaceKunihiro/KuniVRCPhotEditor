@@ -69,6 +69,7 @@ void RunBatchJob(const Job& job,Result& result,const std::function<void(size_t)>
     if(job.edit.editCandidates)throw std::runtime_error("Model candidates can only be edited for a single image");
     if(job.edit.actions[0]!=EditAction::Keep)throw std::runtime_error("Batch editing cannot change capture date");
     if(job.files.size()!=job.metadata.size()||job.files.size()!=job.destinations.size())throw std::runtime_error("Invalid batch snapshot");
+    if(job.overwrite&&job.autoBackup)CheckBackupInventory(job.destination);
     auto validation=job.edit.Validate();if(!validation.empty())throw std::runtime_error(winrt::to_string(validation));
     // Validate every input and destination before writing the first image.
     struct DestinationLess{bool operator()(const std::wstring& a,const std::wstring& b)const{return _wcsicmp(a.c_str(),b.c_str())<0;}};
@@ -111,6 +112,7 @@ void RunBatchJob(const Job& job,Result& result,const std::function<void(size_t)>
                 prepared.path.clear();app.mdb.Invalidate(job.destinations[i]);app.mdb.Queue(job.destinations[i]);result.files.push_back(job.destinations[i]);if(afterFile)afterFile(i);
                 BatchProgress(job,L"一括保存済み: "+std::to_wstring(result.files.size())+L" / "+std::to_wstring(job.files.size()));
             }catch(const winrt::hresult_error& e){result.error=ErrorText(e.code());break;}
+            catch(const BackupCachePending& error){result.error=winrt::to_hstring(error.what()).c_str();break;}
             catch(const std::exception& error){auto detail=std::wstring(winrt::to_hstring(error.what()).c_str());if(detail.find(L"復旧用原本")!=std::wstring::npos)result.text+=detail;result.error=L"保存できませんでした。入力の変更・アクセス権・空き容量を確認してください。";break;}
         }
         if(app.cancelBatch||app.stopping)break;
