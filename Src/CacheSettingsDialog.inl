@@ -92,7 +92,8 @@ void RefreshCacheUsage(HWND h,int section){
     auto mdb=app.mdb.Status();
     SetDlgItemTextW(h,usageIds[0],UsageLabel(app.cache.Bytes()+app.imageBytes,uint64_t(app.cacheMB)*1000000,1000000,L" MB").c_str());
     static uint64_t backupBytes=0;static std::wstring backupError;{std::unique_lock<std::recursive_mutex> budgetLock(BackupStorageMutex(),std::try_to_lock);if(budgetLock.owns_lock()){try{backupBytes=BackupStorageUsage(AppDataFile(AppDirectory(),L"backups.json"));backupError.clear();}catch(...){backupError=L"AB使用量の確認に失敗しました。\r\n";}}}
-    SetDlgItemTextW(h,usageIds[1],(UsageLabel(disk.bytes+backupBytes,uint64_t(app.diskCacheMiB)*1048576,1048576,L" MiB")+L" / "+std::to_wstring(disk.entries)+L"枚").c_str());
+    SetDlgItemTextW(h,usageIds[1],disk.indexing?L"集計中…":
+        (UsageLabel(disk.bytes+backupBytes,uint64_t(app.diskCacheMiB)*1048576,1048576,L" MiB")+L" / "+std::to_wstring(disk.entries)+L"枚").c_str());
     if(!app.mdbEnabled){
         mdb.bytes=0;
         for(auto name:{L"mdb.sqlite",L"mdb.sqlite-journal",L"mdb.sqlite-wal",L"mdb.sqlite-shm",L"owner.lock"}){
@@ -113,6 +114,7 @@ void RefreshCacheUsage(HWND h,int section){
     swprintf_s(observationUsage,L"%.3f / %d MB (%llu%%)",double(bytes)/1000000,app.observationMB,static_cast<unsigned long long>(bytes*100/(uint64_t(app.observationMB)*1000000)));
     SetDlgItemTextW(h,2423,observationUsage);
     if(section!=1)return;
+    if(disk.indexing){SetDlgItemTextW(h,2110,L"ディスクキャッシュを集計中です。");return;}
     std::vector<DiskThumbnailCache::FolderStatus> folders;
     if(!app.disk.GetFolders(folders))return;
     std::wstring listing=backupError+L"共有使用量：サムネイル "+std::to_wstring(disk.bytes/1024)+L" KiB / AB "+std::to_wstring(backupBytes/1024)+L" KiB\r\nAB保存先："+BackupStorageFolder(AppDataFile(AppDirectory(),L"backups.json")).wstring()+L"\r\n";

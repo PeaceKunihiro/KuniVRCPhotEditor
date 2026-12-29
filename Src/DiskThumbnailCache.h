@@ -10,13 +10,14 @@
 #include <array>
 #include <set>
 #include <ostream>
+#include <functional>
 
 // Disk I/O is confined to thumbnail workers and a maintenance worker.
 class DiskThumbnailCache {
 public:
     using Clock=std::chrono::steady_clock;
     struct Config {bool enabled=false;size_t limit=512ull*1024*1024;int minutes=30,visits=5;bool bookmarkPriority=false;std::vector<std::wstring> bookmarks;std::filesystem::path backupLedger;};
-    struct Status {size_t bytes=0,entries=0;bool pending=false;std::wstring error;};
+    struct Status {size_t bytes=0,entries=0;bool pending=false;std::wstring error;bool indexing=false;};
     ~DiskThumbnailCache(){Stop();}
     void Configure(const std::filesystem::path&,Config);
     void Visit(const std::wstring&,Clock::time_point now=Clock::now());
@@ -36,18 +37,21 @@ public:
     bool EnsureBackupSpace(const std::wstring& protect);
     void Clear();
     Status GetStatus();
+    bool Indexing();
     struct FolderStatus {std::wstring folder;size_t entries=0,bytes=0;};
     bool GetFolders(std::vector<FolderStatus>&);
     void WaitIdle();
     void Stop();
 private:
     friend void RunV0511Tests(const std::filesystem::path&,std::ostream&);
+    friend int DiskStartupTest();
+    std::function<void()> afterScanBatch;
     struct Entry {size_t bytes;std::filesystem::file_time_type used;std::wstring folder;std::wstring key,sourceName;uint64_t sourceSize=0,serial=0;SourceDigest sourceDigest{};bool known=false;};
     std::mutex control,io;
     std::condition_variable wake,idle;
     std::thread maintenance;
     bool stopping=false,pending=false,working=false,erase=false;
-    uint64_t epoch=0,loadedEpoch=UINT64_MAX;
+    uint64_t epoch=0,loadedEpoch=UINT64_MAX,scanEpoch=UINT64_MAX;
     Config config;
     std::filesystem::path root,loadedRoot;
     std::map<std::wstring,std::deque<Clock::time_point>> visits;
@@ -67,8 +71,12 @@ private:
     void Maintain();
     bool Snapshot(Config&,std::filesystem::path&,uint64_t&,bool allowDisabled=false);
     bool ReadCache(const std::wstring&,Pixels&,bool,bool*,SourceDigest*,bool);
-    bool Prepare(const std::filesystem::path&);
-    bool Trim(size_t,size_t extra=0,const std::wstring* incoming=nullptr,const std::wstring& protect=L"");
-    void FolderIndex(const std::filesystem::path&);
-    void Publish(const std::wstring& error=L"");
+    bool Scan(const std::filesystem::path&,uint64_t);
+    bool Readable(const std::filesystem::path&,uint64_t) const;
+    std::unique_lock<std::mutex> LockForRead();
+    bool Current(uint64_t);
+    void DeleteFiles(const std::filesystem::path&,uint64_t);
+    bool Trim(uint64_t,size_t,size_t extra=0,const std::wstring* incoming=nullptr,const std::wstring& protect=L"");
+    void FolderIndex(const std::filesystem::path&,uint64_t);
+    void Publish(uint64_t,const std::wstring& error=L"");
 };

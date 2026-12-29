@@ -65,6 +65,7 @@ void Worker(bool thumbnails,unsigned workerIndex) {
                 std::wstring cacheKey;
                 auto cacheTicket = app.cache.Ticket();
                 auto diskTicket=app.disk.Ticket();
+                const bool diskInitializing=job.kind==1&&app.disk.Indexing();
                 bool cached=false,diskHit=false,known=false,hasDigest=false;
                 SourceDigest sourceDigest{};
                 std::unique_ptr<ThumbnailSource> source;
@@ -100,7 +101,7 @@ void Worker(bool thumbnails,unsigned workerIndex) {
                     result.cacheMemory=app.cache.PutAvailable(cacheKey,result.pixels,cacheTicket);
                     if(job.manualDisk)result.cacheDisk=diskHit||app.disk.Put(cacheKey+L"|256x256|v2",job.path,result.pixels,true,hasDigest?&sourceDigest:nullptr,diskTicket);
                     if(job.manualMdb&&CurrentJob(job))result.cacheMdb=app.mdb.AddAvailable(job.path);
-                }else{if(!job.diskPrefetch)app.cache.Put(cacheKey,result.pixels,cacheTicket);if(!diskHit)app.disk.Put(cacheKey+L"|256x256|v2",job.path,result.pixels,false,hasDigest?&sourceDigest:nullptr,diskTicket);}
+                }else{if(!job.diskPrefetch)app.cache.Put(cacheKey,result.pixels,cacheTicket);if(!diskHit&&!diskInitializing)app.disk.Put(cacheKey+L"|256x256|v2",job.path,result.pixels,false,hasDigest?&sourceDigest:nullptr,diskTicket);}
                     if(hasDigest)app.cache.SetSource(cacheKey,ThumbnailSourceName(job.path),fs::file_size(job.path),sourceDigest,cacheTicket);
                 }
             }

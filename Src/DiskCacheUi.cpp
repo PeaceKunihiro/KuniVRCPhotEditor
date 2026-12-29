@@ -37,6 +37,12 @@ void CompleteManualCache(bool cancelled){
 void StartManualCache(bool notify){
     if(app.manualCacheActive||app.folder.empty()||app.folderPending||app.saving||app.backupBusy)return;
     if(app.mylistView||GuiShellManaging()){Counts(L"通常のフォルダー表示で実行してください。");return;}
+    if(app.diskCache&&app.disk.Indexing()){
+        const wchar_t* message=L"ディスクキャッシュを集計中です。完了後にキャッシュを追加してください。";
+        Counts(message);
+        if(notify)MessageBoxW(app.window,message,L"キャッシュする",MB_OK|MB_ICONINFORMATION);
+        return;
+    }
     if(!app.memoryCache&&!app.diskCache&&!app.mdbEnabled){Counts(L"MDBは無効のため構築をスキップしました。キャッシュ設定で対象を有効にしてください。");if(notify)MessageBoxW(app.window,L"MDBは無効のため構築をスキップしました。キャッシュ設定で対象を有効にしてください。",L"キャッシュする",MB_OK);return;}
     auto files=app.allFiles;
     if(files.empty()){MessageBoxW(app.window,L"表示中のフォルダーに対象画像がありません。",L"キャッシュする",MB_OK|MB_ICONINFORMATION);return;}
@@ -81,7 +87,7 @@ void ScheduleBookmarkPrefetch(){
             app.manualCacheWaiting=true;app.jobs.push_back(std::move(job));app.wake.notify_all();return;
         }
     }
-    if(app.closing||app.stopping||app.folderPending||app.saving||app.backupBusy||app.sorting||app.folder.empty())return;
+    if(app.closing||app.stopping||app.folderPending||app.saving||app.backupBusy||app.sorting||app.folder.empty()||app.disk.Indexing())return;
     size_t limit=app.disk.PrefetchLimit(app.folder);if(!limit||app.diskPrefetchCount>=limit||app.diskPrefetchCursor>=app.allFiles.size())return;
     std::lock_guard<std::mutex> lock(app.mutex);
     if(app.thumbnailActive||std::any_of(app.jobs.begin(),app.jobs.end(),[](auto& j){return j.kind==1;}))return;

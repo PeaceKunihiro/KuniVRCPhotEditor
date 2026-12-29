@@ -230,6 +230,7 @@ void ImportCachePackage(const CacheExchangeOptions& options,DiskThumbnailCache& 
     p.Phase(L"パック全体を検証しています",uint64_t(Number(db,"SELECT COUNT(*) FROM assets")));
     {Query q(db,(std::string("SELECT ")+Columns+" FROM assets").c_str());std::set<std::wstring> seen;while(q.Step()==SQLITE_ROW){p.Check();auto asset=ReadAsset(q);Require(seen.insert(asset.sha).second,"Duplicate cache content");++p.done;}}
     {Query q(db,"SELECT relative,sha FROM paths");std::set<std::wstring> seen;while(q.Step()==SQLITE_ROW){p.Check();auto relative=q.S(0),sha=q.S(1);Require(ValidRelative(relative)&&!Backup(relative)&&seen.insert(Lower(relative)).second,"Invalid or duplicate photo mapping");Digest(sha);Query find(db,"SELECT 1 FROM assets WHERE sha=?");find.S(1,sha);Require(find.Step()==SQLITE_ROW,"Missing cache content");}}
+    if(options.disk&&!preview&&disk.Indexing())throw std::runtime_error("ディスクキャッシュを集計中です。完了後に取り込んでください。");
     auto diskTicket=disk.Ticket(),mdbTicket=mdb.Ticket();p.Phase(L"原画像と照合して取り込んでいます",uint64_t(Number(db,"SELECT COUNT(*) FROM paths")));
     std::map<std::pair<std::wstring,uint64_t>,std::vector<fs::path>> byName;bool indexed=false;std::set<std::wstring> handled;
     auto candidates=[&](const std::wstring& relative,uint64_t size){

@@ -10,6 +10,90 @@ void WriteRecoveryImage(IWICImagingFactory* factory,const fs::path& path,const G
     winrt::check_hresult(frame->WritePixels(72,96*3,UINT(pixels.size()),pixels.data()));winrt::check_hresult(frame->Commit());winrt::check_hresult(encoder->Commit());
 }
 }
+int DiskStartupTest(){
+    auto root=AppDirectory();
+    std::ofstream report(root/L"disk-startup-result.txt");
+    auto check=[&](bool ok,const char* text){
+        if(!ok)throw std::runtime_error(text);
+        report<<"PASS: "<<text<<std::endl;
+    };
+    std::atomic<bool> paused=false,resume=false;
+    struct ResumeScan {
+        std::atomic<bool>& resume;
+        ~ResumeScan(){resume=true;app.disk.WaitIdle();app.disk.afterScanBatch={};}
+    } release{resume};
+    auto wait=[&](const auto& ready){
+        const auto deadline=GetTickCount64()+5000;
+        while(!ready()){
+            if(GetTickCount64()>=deadline)throw std::runtime_error("disk startup fixture timeout");
+            MSG message{};
+            while(PeekMessageW(&message,nullptr,0,0,PM_REMOVE)){
+                TranslateMessage(&message);DispatchMessageW(&message);
+            }
+            Sleep(5);
+        }
+    };
+    try{
+        app.disk.WaitIdle();
+        auto cold=root/L"startup-test-cache";
+        auto photos=root/L"photos";fs::create_directories(photos);
+        ComPtr<IWICImagingFactory> factory;
+        winrt::check_hresult(CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&factory)));
+        auto photo=photos/L"visible.png";WriteRecoveryImage(factory.Get(),photo,GUID_ContainerFormatPng);
+        const auto visibleKey=ThumbnailCache::Key(photo.wstring())+L"|256x256|v2";
+        std::vector<std::wstring> keys;
+        Pixels seed{4,4,std::vector<BYTE>(64,91)},actual;
+        {
+            DiskThumbnailCache disk;
+            disk.Configure(cold,{true,128ull*1024*1024});disk.WaitIdle();
+            for(int i=0;i<80;++i){
+                auto path=(root/(L"seed-"+std::to_wstring(i)+L".png")).wstring();
+                keys.push_back(path+L"|1|0|256x256|v2");
+                if(!disk.Put(keys.back(),path,seed,true))throw std::runtime_error("fixture cache seed failed");
+            }
+        }
+        auto unrelated=cold/L"keep.txt";
+        std::ofstream(unrelated)<<"keep";
+        app.disk.afterScanBatch=[&]{
+            if(resume)return;
+            paused=true;
+            const auto deadline=GetTickCount64()+15000;
+            while(!resume&&GetTickCount64()<deadline)Sleep(1);
+        };
+        app.diskCache=true;app.diskCacheVisits=2;
+        app.disk.Configure(cold,{true,128ull*1024*1024,30,2,false,{},AppDataFile(root,L"backups.json")});
+        wait([&]{return paused.load();});
+        auto published=std::find_if(keys.begin(),keys.end(),[](const auto& key){
+            return app.disk.Probe(key)==DiskThumbnailCache::Presence::Present;
+        });
+        check(app.disk.Indexing()&&published!=keys.end()&&app.disk.Get(*published,actual,false)&&actual.data==seed.data,
+            "a published thumbnail is readable while the remaining index is paused");
+        check(app.disk.GetStatus().entries<keys.size()&&app.disk.Probe(visibleKey)==DiskThumbnailCache::Presence::Pending,
+            "an unpublished key is pending rather than missing");
+        app.disk.Visit(photos.wstring());app.disk.Visit(photos.wstring());
+        check(!app.disk.Put(visibleKey,photo.wstring(),seed,true),"disk writes are refused while capacity is incomplete");
+        bool exportGuard=false,backupGuard=false;
+        try{app.disk.StoredKeys();}catch(const std::runtime_error&){exportGuard=true;}
+        try{app.disk.EnsureBackupSpace(photo.wstring());}catch(const std::runtime_error&){backupGuard=true;}
+        check(exportGuard&&backupGuard,"export and AB capacity checks refuse a partial inventory");
+        ShowWindow(app.window,SW_SHOWNOACTIVATE);
+        OpenFolder(photos.wstring());
+        wait([&]{return !app.folderPending&&app.files.size()==1&&ThumbnailsReady();});
+        check(app.disk.Indexing()&&!app.thumbnailFailed[0]&&app.itemSlots[0]>=0,
+            "normal gallery displays uncached pixels from the original before the disk index completes");
+        app.disk.Clear();resume=true;app.disk.WaitIdle();
+        bool ownedExists=false;
+        for(const auto& item:fs::directory_iterator(cold))if(item.path().extension()==L".dtc")ownedExists=true;
+        check(!app.disk.Indexing()&&app.disk.GetStatus().entries==0&&fs::exists(unrelated)&&
+            !ownedExists,
+            "clear cancels the old scan and removes even unpublished cache files");
+        check(app.disk.Put(visibleKey,photo.wstring(),seed,true)&&app.disk.Get(visibleKey,actual,false),
+            "normal disk writes resume after the new inventory is complete");
+        report<<"ALL PASSED"<<std::endl;return 0;
+    }catch(const std::exception& error){report<<"FAIL: "<<error.what()<<std::endl;}
+    catch(const winrt::hresult_error& error){report<<"FAIL: "<<winrt::to_string(error.message())<<std::endl;}
+    return 1;
+}
 int ThumbnailRecoveryTest(){
     auto root=AppDirectory();std::ofstream report(root/L"thumbnail-recovery-result.txt");
     auto check=[&](bool ok,const char* text){if(!ok)throw std::runtime_error(text);report<<"PASS: "<<text<<std::endl;};
