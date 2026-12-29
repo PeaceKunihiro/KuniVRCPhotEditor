@@ -163,6 +163,7 @@ int DiskStartupTest(){
         bool ownedExists=false;
         for(const auto& item:fs::directory_iterator(second))if(item.path().extension()==L".dtc")ownedExists=true;
         check(!app.disk.Indexing()&&app.disk.GetStatus().entries==0&&fs::exists(second/L"keep.txt")&&
+            !fs::exists(second/L"entries.idx")&&
             !ownedExists,
             "clear cancels the old scan and removes even unpublished cache files");
         check(app.disk.Put(visibleKey,photo.wstring(),seed,true)&&app.disk.Get(visibleKey,actual,false),
@@ -171,6 +172,101 @@ int DiskStartupTest(){
     }catch(const std::exception& error){report<<"FAIL: "<<error.what()<<std::endl;}
     catch(const winrt::hresult_error& error){report<<"FAIL: "<<winrt::to_string(error.message())<<std::endl;}
     return 1;
+}
+void RunDiskIndexTests(const fs::path& root,std::ostream& report){
+    const auto folder=root/(L"disk-index-"+std::to_wstring(GetTickCount64()));
+    const auto cache=folder/L"cache", spare=folder/L"spare", index=cache/L"entries.idx";
+    fs::create_directories(folder);
+    const DiskThumbnailCache::Config config{true,128ull*1024*1024};
+    auto check=[&](bool ok,const char* text){
+        if(!ok)throw std::runtime_error(text);
+        report<<"PASS: "<<text<<std::endl;
+    };
+    auto photo=[&](wchar_t name){return (folder/(std::wstring(1,name)+L".png")).wstring();};
+    auto key=[&](wchar_t name){return photo(name)+L"|17|0|256x256|v2";};
+    const Pixels initial{4,4,std::vector<BYTE>(64,91)},replaced{4,4,std::vector<BYTE>(64,73)};
+    SourceDigest digest{};digest.front()=42;
+    auto open=[&](DiskThumbnailCache& disk,size_t& headers){
+        disk.onHeaderRead=[&headers]{++headers;};
+        disk.Configure(cache,config);disk.WaitIdle();
+    };
+    auto fileFor=[&](const DiskThumbnailCache& disk,const fs::path& base,wchar_t name){
+        auto entry=std::find_if(disk.entries.begin(),disk.entries.end(),[&](const auto& row){return row.second.key==key(name);});
+        if(entry==disk.entries.end())throw std::runtime_error("test disk filename missing");
+        return base/entry->first;
+    };
+    fs::path removed,changed,added;
+    {
+        DiskThumbnailCache disk;
+        disk.Configure(cache,config);disk.WaitIdle();
+        for(wchar_t name:{L'a',L'b',L'c'})check(disk.Put(key(name),photo(name),initial,true,&digest),"cache entry stored");
+        removed=fileFor(disk,cache,L'a');changed=fileFor(disk,cache,L'b');
+        disk.Stop();
+    }
+    check(fs::is_regular_file(index)&&fs::file_size(index)>0,"clean shutdown saves a complete index");
+    fs::remove(index);
+    {
+        size_t headers=0;
+        DiskThumbnailCache disk;open(disk,headers);
+        check(headers==3&&disk.GetStatus().entries==3&&fs::exists(index),"legacy cache rebuilds and saves its index");
+    }
+    {
+        size_t headers=0;
+        DiskThumbnailCache disk;open(disk,headers);
+        Pixels held;
+        check(headers==0&&disk.GetSource(L"c.png",17,digest,held)&&held.data==initial.data,
+            "unchanged entries reopen without header I/O and retain the same-name lookup");
+        disk.WaitIdle();
+    }
+    {
+        DiskThumbnailCache disk;
+        disk.Configure(spare,config);disk.WaitIdle();
+        check(disk.Put(key(L'b'),photo(L'b'),replaced,true,&digest)&&disk.Put(key(L'd'),photo(L'd'),initial,true,&digest),
+            "external replacement and addition fixtures prepared");
+        added=fileFor(disk,spare,L'd');
+        const auto previousTime=fs::last_write_time(changed);
+        fs::copy_file(fileFor(disk,spare,L'b'),changed,fs::copy_options::overwrite_existing);
+        fs::last_write_time(changed,previousTime+std::chrono::seconds(10));
+        fs::remove(removed);
+        fs::copy_file(added,cache/added.filename());
+    }
+    {
+        size_t headers=0;
+        DiskThumbnailCache disk;open(disk,headers);
+        Pixels held;
+        check(headers==2&&disk.GetStatus().entries==3&&disk.GetStatus().indexBytes==fs::file_size(index)&&
+            disk.Probe(key(L'a'))==DiskThumbnailCache::Presence::Missing&&
+            disk.Probe(key(L'd'))==DiskThumbnailCache::Presence::Present&&disk.Get(key(L'b'),held,false)&&held.data==replaced.data,
+            "same-count and same-size edits read only added or changed headers and remove stale entries");
+    }
+    {
+        std::fstream file(index,std::ios::in|std::ios::out|std::ios::binary);
+        file.seekg(20);const char value=char(file.get()^1);file.seekp(20);file.put(value);
+    }
+    {
+        size_t headers=0;
+        DiskThumbnailCache disk;open(disk,headers);
+        check(headers==3&&disk.GetStatus().entries==3,"a damaged index falls back to a complete header scan");
+    }
+    {
+        size_t headers=0;
+        DiskThumbnailCache disk;open(disk,headers);
+        check(headers==0&&disk.GetStatus().entries==3,"a regenerated index is usable on the next start");
+        auto oldSize=fs::file_size(index);
+        HANDLE owner=CreateFileW((cache/L"entries.idx.lock").c_str(),GENERIC_READ|GENERIC_WRITE,0,nullptr,OPEN_EXISTING,0,nullptr);
+        winrt::check_bool(owner!=INVALID_HANDLE_VALUE);
+        struct CloseOwner {HANDLE value;~CloseOwner(){CloseHandle(value);}} lock{owner};
+        check(disk.Put(key(L'e'),photo(L'e'),initial,true,&digest),"another cache entry is stored while the checkpoint is locked");
+        disk.Stop();
+        check(fs::file_size(index)==oldSize&&!fs::exists(cache/L"entries.idx.tmp"),"checkpoint contention keeps the previous index");
+    }
+    {
+        size_t headers=0;
+        DiskThumbnailCache disk;open(disk,headers);
+        check(headers==1&&disk.GetStatus().entries==4,"restart reconciles a cache entry missing from the retained index");
+        disk.Clear();disk.WaitIdle();
+        check(disk.GetStatus().entries==0&&!fs::exists(index),"clear removes the saved entry index");
+    }
 }
 int ThumbnailRecoveryTest(){
     auto root=AppDirectory();std::ofstream report(root/L"thumbnail-recovery-result.txt");

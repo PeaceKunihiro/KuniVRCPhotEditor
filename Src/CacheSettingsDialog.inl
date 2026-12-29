@@ -106,7 +106,7 @@ void RefreshCacheUsage(HWND h,int section){
     if(disk.indexing)diskUsage=L"集計中…";
     else if(!disk.inventoryReady)diskUsage=L"集計できません";
     else if(!backupKnown)diskUsage=backupError.empty()?L"AB使用量を確認中…":L"AB使用量を確認できません";
-    else diskUsage=UsageLabel(disk.bytes+backupBytes,uint64_t(app.diskCacheMiB)*1048576,1048576,L" MiB")+L" / "+std::to_wstring(disk.entries)+L"枚";
+    else diskUsage=UsageLabel(disk.bytes+disk.indexBytes+backupBytes,uint64_t(app.diskCacheMiB)*1048576,1048576,L" MiB")+L" / "+std::to_wstring(disk.entries)+L"枚";
     SetDlgItemTextW(h,usageIds[1],diskUsage.c_str());
     if(!app.mdbEnabled){
         mdb.bytes=0;
@@ -135,7 +135,8 @@ void RefreshCacheUsage(HWND h,int section){
     }
     std::vector<DiskThumbnailCache::FolderStatus> folders;
     if(!app.disk.GetFolders(folders))return;
-    std::wstring listing=L"共有使用量：サムネイル "+std::to_wstring(disk.bytes/1024)+L" KiB / AB "+
+    std::wstring listing=L"共有使用量：サムネイル "+std::to_wstring(disk.bytes/1024)+L" KiB / 索引 "+
+        std::to_wstring((disk.indexBytes+1023)/1024)+L" KiB / AB "+
         (backupKnown?std::to_wstring(backupBytes/1024)+L" KiB":backupError.empty()?L"確認中":backupError)+
         L"\r\nAB保存先："+BackupStorageFolder(AppDataFile(AppDirectory(),L"backups.json")).wstring()+L"\r\n";
     for(auto& f:folders)listing+=f.folder+L"  "+std::to_wstring(f.entries)+L"枚 / "+std::to_wstring((f.bytes+1023)/1024)+L" KiB\r\n";

@@ -11,13 +11,14 @@
 #include <set>
 #include <ostream>
 #include <functional>
+#include <optional>
 
 // Disk I/O is confined to thumbnail workers and a maintenance worker.
 class DiskThumbnailCache {
 public:
     using Clock=std::chrono::steady_clock;
     struct Config {bool enabled=false;size_t limit=512ull*1024*1024;int minutes=30,visits=5;bool bookmarkPriority=false;std::vector<std::wstring> bookmarks;std::filesystem::path backupLedger;};
-    struct Status {size_t bytes=0,entries=0;bool pending=false;std::wstring error;bool indexing=false,inventoryReady=false;};
+    struct Status {size_t bytes=0,entries=0;bool pending=false;std::wstring error;bool indexing=false,inventoryReady=false;size_t indexBytes=0;};
     enum class Inventory { Preparing, Ready, Unavailable, Changed };
     ~DiskThumbnailCache(){Stop();}
     void Configure(const std::filesystem::path&,Config);
@@ -49,8 +50,10 @@ public:
 private:
     friend void RunV0511Tests(const std::filesystem::path&,std::ostream&);
     friend int DiskStartupTest();
+    friend void RunDiskIndexTests(const std::filesystem::path&,std::ostream&);
     std::function<void()> afterScanBatch;
-    struct Entry {size_t bytes;std::filesystem::file_time_type used;std::wstring folder;std::wstring key,sourceName;uint64_t sourceSize=0,serial=0;SourceDigest sourceDigest{};bool known=false;};
+    std::function<void()> onHeaderRead;
+    struct Entry {size_t bytes;std::filesystem::file_time_type used;std::wstring folder;std::wstring key,sourceName;uint64_t sourceSize=0,serial=0;SourceDigest sourceDigest{};bool known=false;std::filesystem::file_time_type diskStamp=used;};
     std::mutex control,io;
     std::condition_variable wake,idle;
     std::thread maintenance;
@@ -64,6 +67,9 @@ private:
     std::map<std::wstring,Entry> entries;
     std::multimap<std::pair<std::wstring,uint64_t>,std::wstring> sources;
     size_t usedBytes=0;
+    size_t indexBytes=0,indexStagingBytes=0;
+    uint64_t indexRevision=0;
+    bool indexDirty=false;
     uint64_t nextSerial=0;
     std::map<std::wstring,std::filesystem::file_time_type> dirtyTouches;
     std::map<std::wstring,FolderStatus> folderStats;
@@ -77,6 +83,10 @@ private:
     Inventory InventoryState(uint64_t expected) const;
     bool ReadCache(const std::wstring&,Pixels&,bool,bool*,SourceDigest*,bool,uint64_t expected=UINT64_MAX);
     bool Scan(const std::filesystem::path&,uint64_t);
+    static void Describe(Entry&);
+    std::optional<std::map<std::wstring,Entry>> LoadEntryIndex(const std::filesystem::path&,uint64_t,size_t&);
+    void SaveEntryIndex(const std::filesystem::path&,const Config&,uint64_t,bool shutdown=false);
+    void FlushTouches(const std::filesystem::path&);
     bool Readable(const std::filesystem::path&,uint64_t) const;
     std::unique_lock<std::mutex> LockForRead();
     bool Current(uint64_t);

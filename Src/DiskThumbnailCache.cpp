@@ -14,15 +14,16 @@ std::array<BYTE,32> Hash(const void* data,size_t bytes){
     return ThumbnailDigest(data,bytes);
 }
 std::wstring Name(const std::wstring& key){auto hash=Hash(key.data(),key.size()*sizeof(wchar_t));std::wstring s=L"k12-";for(auto b:hash){s+=L"0123456789abcdef"[b>>4];s+=L"0123456789abcdef"[b&15];}return s+L".dtc";}
-bool Owned(const fs::path& p){auto s=p.filename().wstring();return s.size()==72&&s.substr(0,4)==L"k12-"&&s.substr(68)==L".dtc"&&s.substr(4,64).find_first_not_of(L"0123456789abcdef")==std::wstring::npos;}
+bool OwnedName(std::wstring_view s){return s.size()==72&&s.substr(0,4)==L"k12-"&&s.substr(68)==L".dtc"&&s.substr(4,64).find_first_not_of(L"0123456789abcdef")==s.npos;}
+bool Owned(const fs::path& p){return OwnedName(p.filename().wstring());}
 bool Safe(const fs::path& p){auto flags=GetFileAttributesW(p.c_str());return flags!=INVALID_FILE_ATTRIBUTES&&!(flags&FILE_ATTRIBUTE_REPARSE_POINT);}
 std::wstring Folder(const std::wstring& value){auto s=NormalizeFolderAddress(value);for(auto& c:s)c=static_cast<wchar_t>(towlower(c));return s;}
 bool Under(const std::wstring& folder,const std::vector<std::wstring>& bookmarks){for(auto& p:bookmarks){const auto& root=p;if(root.empty())continue;if(folder==root||(folder.size()>root.size()&&folder.compare(0,root.size(),root)==0&&(root.back()==L'\\'||folder[root.size()]==L'\\')))return true;}return false;}
 struct Header {uint32_t magic=0x31435444,width=0,height=0,keyChars=0;std::array<BYTE,32> digest{};};
 constexpr size_t MaxPixels=256*256*4;
 }
-void DiskThumbnailCache::ResetEntries(){entries.clear();sources.clear();dirtyTouches.clear();lru.clear();folderStats.clear();usedBytes=0;}
-void DiskThumbnailCache::EraseEntry(std::map<std::wstring,Entry>::iterator i){if(i->second.known){auto range=sources.equal_range({i->second.sourceName,i->second.sourceSize});for(auto j=range.first;j!=range.second;)if(j->second==i->first)j=sources.erase(j);else ++j;}dirtyTouches.erase(i->first);lru.erase({i->second.used,i->first});usedBytes-=i->second.bytes;auto folder=folderStats.find(i->second.folder);if(folder!=folderStats.end()){folder->second.bytes-=i->second.bytes;if(--folder->second.entries==0)folderStats.erase(folder);}entries.erase(i);}
+void DiskThumbnailCache::ResetEntries(){entries.clear();sources.clear();dirtyTouches.clear();lru.clear();folderStats.clear();usedBytes=0;++indexRevision;}
+void DiskThumbnailCache::EraseEntry(std::map<std::wstring,Entry>::iterator i){if(i->second.known){auto range=sources.equal_range({i->second.sourceName,i->second.sourceSize});for(auto j=range.first;j!=range.second;)if(j->second==i->first)j=sources.erase(j);else ++j;}dirtyTouches.erase(i->first);lru.erase({i->second.used,i->first});usedBytes-=i->second.bytes;auto folder=folderStats.find(i->second.folder);if(folder!=folderStats.end()){folder->second.bytes-=i->second.bytes;if(--folder->second.entries==0)folderStats.erase(folder);}entries.erase(i);indexDirty=true;++indexRevision;}
 void DiskThumbnailCache::SetEntry(const std::wstring& name,Entry value){
     auto prior=entries.find(name);if(prior!=entries.end())EraseEntry(prior);
     value.serial=++nextSerial;
@@ -30,6 +31,7 @@ void DiskThumbnailCache::SetEntry(const std::wstring& name,Entry value){
     try{lru.emplace(value.used,name);}catch(...){entries.erase(inserted);loadedEpoch=UINT64_MAX;throw;}
     if(value.known)sources.emplace(std::make_pair(value.sourceName,value.sourceSize),name);
     usedBytes+=value.bytes;auto& folder=folderStats[value.folder];folder.folder=value.folder;++folder.entries;folder.bytes+=value.bytes;
+    indexDirty=true;++indexRevision;
 }
 void DiskThumbnailCache::Configure(const fs::path& path,Config value){
     if(value.limit<cache_capacity::MinDiskBytes||value.limit>cache_capacity::MaxDiskBytes||value.minutes<1||value.minutes>1440||value.visits<2||value.visits>100)throw std::runtime_error("disk cache configuration");
@@ -68,6 +70,7 @@ std::unique_lock<std::mutex> DiskThumbnailCache::LockForRead(){
     else if(!lock.try_lock())return {};
     return lock;
 }
+#include "DiskThumbnailIndex.inl"
 bool DiskThumbnailCache::Scan(const fs::path& path,uint64_t ticket){
     if(path.empty())throw std::runtime_error("empty cache path");
     // Reject junctions/symlinks both at the cache and its executable-directory parent.
@@ -80,6 +83,7 @@ bool DiskThumbnailCache::Scan(const fs::path& path,uint64_t ticket){
         std::lock_guard<std::mutex> state(control);
         if(epoch!=ticket||stopping)return false;
         ResetEntries();loadedRoot=path;loadedEpoch=UINT64_MAX;scanEpoch=ticket;
+        indexBytes=0;indexDirty=false;
         folderUses.clear();status.bytes=0;status.entries=0;status.indexing=true;status.inventoryReady=false;
     }
     auto index=path/L"folders.idx";
@@ -87,6 +91,11 @@ bool DiskThumbnailCache::Scan(const fs::path& path,uint64_t ticket){
         std::ifstream in(index,std::ios::binary);uint32_t magic=0,count=0;in.read(reinterpret_cast<char*>(&magic),4);in.read(reinterpret_cast<char*>(&count),4);std::map<std::wstring,int64_t> parsed;
         if(magic==0x35354644&&count<=4096){for(uint32_t n=0;n<count&&in;++n){uint32_t chars=0;int64_t stamp=0;in.read(reinterpret_cast<char*>(&chars),4);in.read(reinterpret_cast<char*>(&stamp),8);if(!chars||chars>32768){in.setstate(std::ios::failbit);break;}std::wstring name(chars,L'\0');in.read(reinterpret_cast<char*>(name.data()),chars*sizeof(wchar_t));if(in&&name.find(L'\0')==std::wstring::npos)parsed[name]=stamp;else in.setstate(std::ios::failbit);}if(in)savedFolders=std::move(parsed);}
     }
+    size_t savedIndexBytes=0;
+    std::optional<std::map<std::wstring,Entry>> previous;
+    try{previous=LoadEntryIndex(path,ticket,savedIndexBytes);}
+    catch(const std::exception&){ /* Rebuild from the cache files if the advisory index cannot be read. */ }
+    bool indexChanged=!previous||IndexFileBytes(path/EntryIndexTemp)!=0;
     constexpr size_t batchSize=32;
     std::vector<std::pair<std::wstring,Entry>> batch;
     std::vector<fs::path> temporaryFiles;
@@ -101,35 +110,60 @@ bool DiskThumbnailCache::Scan(const fs::path& path,uint64_t ticket){
             folderUses=std::move(savedFolders);
             loadedEpoch=ticket;scanEpoch=UINT64_MAX;
             status.inventoryReady=true;
+            indexBytes=savedIndexBytes;
+            indexDirty=indexChanged;
         }
-        status.bytes=usedBytes;status.entries=entries.size();status.error.clear();
+        status.bytes=usedBytes;status.entries=entries.size();status.indexBytes=indexBytes;status.error.clear();
         return true;
     };
     auto publishBy=Clock::now()+std::chrono::milliseconds(20);
-    for(auto& item:fs::directory_iterator(path)){
-        if(!Current(ticket))return false;
-        if(item.path().extension()==L".tmp"&&Owned(item.path().stem()))temporaryFiles.push_back(item.path());
-        if(Owned(item.path())&&Safe(item.path())&&item.is_regular_file()){
-            auto size=item.file_size();std::wstring folder;std::ifstream in(item.path(),std::ios::binary);Header h{};in.read(reinterpret_cast<char*>(&h),sizeof(h));
-            Entry value{static_cast<size_t>(size),item.last_write_time(),folder};
-            if(in&&(h.magic==0x31435444||h.magic==0x32435444)&&h.keyChars&&h.keyChars<=32768){
-                value.key.resize(h.keyChars);in.read(reinterpret_cast<char*>(value.key.data()),h.keyChars*sizeof(wchar_t));
-                auto end=value.key.find(L'|'),next=value.key.find(L'|',end+1);
-                if(in&&end!=std::wstring::npos&&next!=std::wstring::npos)try{
-                    auto source=value.key.substr(0,end);
-                    value.folder=Folder(fs::path(source).parent_path().wstring());
-                    value.sourceName=ThumbnailSourceName(source);
-                    value.sourceSize=std::stoull(value.key.substr(end+1,next-end-1));
-                    if(h.magic==0x32435444){in.read(reinterpret_cast<char*>(value.sourceDigest.data()),32);value.known=bool(in);}
-                }catch(...){}
+    WIN32_FIND_DATAW item{};
+    struct Enumeration{HANDLE handle;~Enumeration(){if(handle!=INVALID_HANDLE_VALUE)FindClose(handle);}};
+    Enumeration listing{FindFirstFileW((path/L"*").c_str(),&item)};
+    if(listing.handle!=INVALID_HANDLE_VALUE){
+        do{
+            if(!Current(ticket))return false;
+            if(item.dwFileAttributes&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT))continue;
+            std::wstring name=item.cFileName;
+            if(name.size()==76&&name.compare(72,4,L".tmp")==0&&OwnedName(std::wstring_view(name).substr(0,72)))temporaryFiles.push_back(path/name);
+            if(!OwnedName(name))continue;
+            const auto size=size_t((uint64_t(item.nFileSizeHigh)<<32)|item.nFileSizeLow);
+            const auto stamp=FileStamp(item.ftLastWriteTime);
+            auto saved=previous?previous->extract(name):std::map<std::wstring,Entry>::node_type{};
+            if(!saved.empty()&&!saved.mapped().key.empty()&&saved.mapped().bytes==size&&saved.mapped().diskStamp==stamp){
+                batch.emplace_back(std::move(name),std::move(saved.mapped()));
+            }else{
+                indexChanged=true;
+                Entry value{size,stamp,{}};
+                auto file=path/name;
+                if(onHeaderRead)onHeaderRead();
+                IndexHandle input(CreateFileW(file.c_str(),GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_DELETE,
+                    nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT|FILE_FLAG_SEQUENTIAL_SCAN,nullptr));
+                if(input.value==INVALID_HANDLE_VALUE&&GetLastError()==ERROR_FILE_NOT_FOUND)continue;
+                if(PlainIndexFile(input.value,false)){
+                    auto read=[&](void* target,DWORD bytes){DWORD done=0;return ReadFile(input.value,target,bytes,&done,nullptr)&&done==bytes;};
+                    Header h{};
+                    if(read(&h,sizeof(h))&&(h.magic==0x31435444||h.magic==0x32435444)&&h.keyChars&&h.keyChars<=32768){
+                        std::wstring key(h.keyChars,L'\0');
+                        if(read(key.data(),DWORD(key.size()*sizeof(wchar_t)))&&key.find(L'\0')==key.npos){
+                            value.known=h.magic==0x32435444&&read(value.sourceDigest.data(),DWORD(value.sourceDigest.size()));
+                            if(h.magic==0x31435444||value.known){value.key=std::move(key);Describe(value);}
+                        }
+                    }
+                }
+                batch.emplace_back(std::move(name),std::move(value));
             }
-            batch.emplace_back(item.path().filename().wstring(),std::move(value));
-        }
-        if(!batch.empty()&&(batch.size()==batchSize||Clock::now()>=publishBy)){
-            if(!publishBatch(false))return false;
-            if(afterScanBatch)afterScanBatch();
-            publishBy=Clock::now()+std::chrono::milliseconds(20);
-        }
+            if(batch.size()==batchSize||Clock::now()>=publishBy){
+                if(!publishBatch(false))return false;
+                if(afterScanBatch)afterScanBatch();
+                publishBy=Clock::now()+std::chrono::milliseconds(20);
+            }
+        }while(FindNextFileW(listing.handle,&item));
+        if(GetLastError()!=ERROR_NO_MORE_FILES)throw std::runtime_error("cache directory enumeration");
+    }else if(GetLastError()!=ERROR_FILE_NOT_FOUND)throw std::runtime_error("cache directory open");
+    if(previous&&!previous->empty())indexChanged=true;
+    if(!Safe(path.parent_path())||!Safe(path)){
+        throw std::runtime_error("redirected cache");
     }
     if(!publishBatch(true))return false;
     for(const auto& temp:temporaryFiles){
@@ -155,21 +189,22 @@ void DiskThumbnailCache::FolderIndex(const fs::path& path,uint64_t ticket){
 void DiskThumbnailCache::Publish(uint64_t ticket,const std::wstring& error){
     std::lock_guard<std::mutex> lock(control);
     if(epoch==ticket&&!stopping){
-        status.bytes=usedBytes;status.entries=entries.size();status.error=error;
+        status.bytes=usedBytes;status.entries=entries.size();status.indexBytes=indexBytes;status.error=error;
         if(loadedEpoch==UINT64_MAX)status.inventoryReady=false;
     }
 }
 bool DiskThumbnailCache::Trim(uint64_t ticket,size_t limit,size_t extra,const std::wstring* incoming,const std::wstring& protect){
     Config shared;{std::lock_guard<std::mutex> lock(control);if(epoch!=ticket||stopping)return false;shared=config;}
+    const auto reserved=FolderIndexReserve+indexBytes+indexStagingBytes;
     if(!shared.backupLedger.empty()){
-        auto available=limit>2*1024*1024?limit-2*1024*1024:0;
+        auto available=limit>reserved?limit-reserved:0;
         if(!protect.empty()&&fs::file_size(protect)>available)return false;
         auto backups=BackupStorageUsage(shared.backupLedger);
         if(backups+usedBytes+extra>available){if(!Current(ticket))return false;auto allowance=available>usedBytes+extra?available-usedBytes-extra:0;TrimBackupStorage(shared.backupLedger,allowance,protect);backups=BackupStorageUsage(shared.backupLedger);}
         if(backups>available||extra>available-backups)return false;
         limit-=backups;
     }
-    limit=limit>2*1024*1024?limit-2*1024*1024:0;
+    limit=limit>reserved?limit-reserved:0;
     if(usedBytes+extra<=limit)return true;
     const auto& c=shared;
     auto rank=[&](const std::wstring& f){bool priority=c.bookmarkPriority&&!f.empty()&&folderUses.count(f)&&Under(f,c.bookmarks);return std::make_pair(priority,priority?folderUses[f]:int64_t(0));};
@@ -314,7 +349,7 @@ bool DiskThumbnailCache::Put(const std::wstring& key,const std::wstring& source,
         Header h;h.width=pixels.width;h.height=pixels.height;h.keyChars=static_cast<uint32_t>(key.size());if(sourceDigest)h.magic=0x32435444;
         h.digest=sourceDigest?ThumbnailBoundDigest(*sourceDigest,pixels.data):Hash(pixels.data.data(),pixels.data.size());
         size_t bytes=sizeof(h)+key.size()*sizeof(wchar_t)+(sourceDigest?32:0)+pixels.data.size();
-        if(explicitFill){auto old=entries.find(name);size_t prior=old==entries.end()?0:old->second.bytes;size_t budget=c.limit;if(!c.backupLedger.empty()){auto backups=BackupStorageUsage(c.backupLedger);budget=backups<budget?budget-backups:0;}size_t limit=budget>2*1024*1024?budget-2*1024*1024:0;
+        if(explicitFill){auto old=entries.find(name);size_t prior=old==entries.end()?0:old->second.bytes;size_t budget=c.limit;if(!c.backupLedger.empty()){auto backups=BackupStorageUsage(c.backupLedger);budget=backups<budget?budget-backups:0;}const auto reserved=FolderIndexReserve+indexBytes+indexStagingBytes;size_t limit=budget>reserved?budget-reserved:0;
             if(bytes>limit||usedBytes-prior>limit-bytes)return false;
         }
         if(entries.count(name)){
@@ -367,9 +402,24 @@ void DiskThumbnailCache::DeleteFiles(const fs::path& path,uint64_t ticket){
         if(error)throw std::runtime_error("cache delete");
     }
 }
+void DiskThumbnailCache::FlushTouches(const fs::path& path){
+    for(auto& touch:dirtyTouches){
+        auto entry=entries.find(touch.first);
+        if(entry==entries.end()||!Safe(path)||!Safe(path/touch.first))continue;
+        std::error_code error;
+        fs::last_write_time(path/touch.first,touch.second,error);
+        if(!error){
+            entry->second.diskStamp=touch.second;
+            indexDirty=true;
+            ++indexRevision;
+        }
+    }
+    dirtyTouches.clear();
+}
 void DiskThumbnailCache::Maintain(){
     for(;;){Config c;fs::path path;bool clear;uint64_t ticket;
         {std::unique_lock<std::mutex> lock(control);wake.wait_for(lock,std::chrono::milliseconds(250),[&]{return stopping||pending;});if(stopping)break;if(!pending)continue;c=config;path=root;clear=erase;ticket=epoch;pending=false;working=true;}
+        bool checkpoint=false;
         try{
             bool needsScan;
             {
@@ -380,12 +430,13 @@ void DiskThumbnailCache::Maintain(){
             const bool exists=fs::exists(path);
             if(clear&&exists)DeleteFiles(path,ticket);
             if(Current(ticket)&&needsScan){
-                if(c.enabled||exists)Scan(path,ticket);
+                if(c.enabled||exists)checkpoint=Scan(path,ticket);
                 else{
                     std::lock_guard<std::mutex> lock(io);
                     std::lock_guard<std::mutex> state(control);
                     if(epoch==ticket&&!stopping){
                         ResetEntries();folderUses.clear();loadedRoot=path;
+                        indexBytes=0;indexDirty=false;
                         loadedEpoch=ticket;scanEpoch=UINT64_MAX;
                         status.inventoryReady=true;
                     }
@@ -399,12 +450,7 @@ void DiskThumbnailCache::Maintain(){
                         if(!Safe(path.parent_path())||!Safe(path))throw std::runtime_error("redirected cache");
                         FolderIndex(path,ticket);
                     }
-                    for(auto& touch:dirtyTouches){
-                        if(entries.count(touch.first)&&Safe(path)&&Safe(path/touch.first)){
-                            std::error_code ec;fs::last_write_time(path/touch.first,touch.second,ec);
-                        }
-                    }
-                    dirtyTouches.clear();
+                    FlushTouches(path);
                     if(!clear&&(c.enabled||!c.backupLedger.empty())&&Current(ticket)&&!Trim(ticket,c.limit))
                         throw std::runtime_error("cache trim");
                     Publish(ticket);
@@ -420,12 +466,26 @@ void DiskThumbnailCache::Maintain(){
                 status.error=L"キャッシュの確認・整理に失敗しました。";
             }
         }
-        {std::lock_guard<std::mutex> lock(control);if(epoch==ticket){erase=false;status.indexing=false;}working=false;status.pending=pending;idle.notify_all();}
+        {std::lock_guard<std::mutex> lock(control);if(epoch==ticket){erase=false;status.indexing=false;}idle.notify_all();}
+        if(checkpoint)SaveEntryIndex(path,c,ticket);
+        {std::lock_guard<std::mutex> lock(control);working=false;status.pending=pending;idle.notify_all();}
     }
 }
 void DiskThumbnailCache::WaitIdle(){std::unique_lock<std::mutex> lock(control);idle.wait(lock,[&]{return !pending&&!working;});}
-void DiskThumbnailCache::Stop(){ {std::lock_guard<std::mutex> lock(control);stopping=true;++epoch;wake.notify_all();idle.notify_all();}if(maintenance.joinable())maintenance.join();
-    std::lock_guard<std::mutex> lock(io);for(auto& touch:dirtyTouches)if(entries.count(touch.first)&&Safe(loadedRoot)&&Safe(loadedRoot/touch.first)){std::error_code error;fs::last_write_time(loadedRoot/touch.first,touch.second,error);}dirtyTouches.clear();
+void DiskThumbnailCache::Stop(){
+    uint64_t ticket;
+    {std::lock_guard<std::mutex> lock(control);if(stopping)return;stopping=true;ticket=++epoch;wake.notify_all();idle.notify_all();}
+    if(maintenance.joinable())maintenance.join();
+    try{
+        fs::path path;
+        Config c;
+        {std::lock_guard<std::mutex> state(control);if(epoch!=ticket)return;path=root;c=config;}
+        {
+            std::lock_guard<std::mutex> lock(io);
+            if(loadedRoot==path&&loadedEpoch!=UINT64_MAX&&Safe(path.parent_path()))FlushTouches(path);
+        }
+        SaveEntryIndex(path,c,ticket,true);
+    }catch(...){ /* The next start reconciles any writes since the previous checkpoint. */ }
 }
 
 bool DiskThumbnailCache::GetFolders(std::vector<FolderStatus>& result){

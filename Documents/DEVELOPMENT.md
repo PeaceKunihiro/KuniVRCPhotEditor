@@ -10,7 +10,7 @@ v0.31.1は境界ドラッグの配置後、描画抑制の外で親／子を同�
 
 v0.31.2の対象確認はDebugの `--display-reuse-test` を個別実行。仮一覧の画像要求抑止、検索→分類のソート1回、表示済みスロット再利用、画像変更・古い結果・取消を確認する。ログはself-test-data/display-reuse-result.txt。[実装記録](DISPLAY_REUSE_IMPLEMENTATION.md)。全体試験には自動追加していない。
 
-現行ソースはv0.34.2、Stable収録版はv0.30.0です。Stableへの収録はユーザーが実施。起動案内は[Stableの簡易手順](../Stable/readme.md)を参照してください。
+現行ソースはv0.34.3、Stable収録版はv0.30.0です。Stableへの収録はユーザーが実施。起動案内は[Stableの簡易手順](../Stable/readme.md)を参照してください。
 
 サムネイル上限・メモリ警告の対象確認はDebugの `--thumbnail-limit-test` を個別実行します。ログは `self-test-data/thumbnail-limit-result.txt` です。[判定条件と確認範囲](THUMBNAIL_LIMIT_AND_MEMORY_PLAN.md)
 
@@ -36,7 +36,7 @@ GUI整理前の資料：[v0.17.0の画面・ダイアログ機能一覧と呼出
 
 VS2022でリポジトリ直下の `KuniVRCPhotEditor.sln` を開き、Debug／x64を選びます。Ctrl＋Shift＋Bでビルド、Ctrl＋F5で起動します。
 
-`build.cmd Debug` と `build.cmd Release` でx64を生成します。出力は構成別に `x64\Debug` と `x64\Release` 配下の `KuniVRCPhotEditor_vN.M.X.exe` です。ディスクキャッシュの起動時走査と、手動追加・共有・AB保存の集計中の動作は `--disk-startup-test` で確認できます。build.cmdはこの開発PCのVS2022 Community配置を使用します。
+`build.cmd Debug` と `build.cmd Release` でx64を生成します。出力は構成別に `x64\Debug` と `x64\Release` 配下の `KuniVRCPhotEditor_vN.M.X.exe` です。ディスクキャッシュの起動時走査と、手動追加・共有・AB保存の集計中の動作は `--disk-startup-test` で確認できます。索引の再利用、差分、破損からの復旧は `--disk-index-test` で確認できます。build.cmdはこの開発PCのVS2022 Community配置を使用します。
 
 全体テストの指示がある場合に使用する `build.cmd Release Test` は、Release x64をビルドした後、`verify.cmd` を呼び出します。マイリスト（処理・UI）、サムネイルキャッシュ、キャッシュ交換（処理・UI）、自己試験、UI試験、即時終了試験（3回）を実行します。第3引数に `Photos` を指定した場合は、最後に `--photos-test` も実行します。Debugも同じ範囲です。
 

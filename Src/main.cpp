@@ -15,12 +15,26 @@ int BrowserLayoutTest();
 void RunThumbnailPerformanceTests(const fs::path&,std::ostream&);
 void RunImageDecodeTests(const fs::path&,std::ostream&);
 void RunCacheCapacityTests(const fs::path&,std::ostream&);
+void RunDiskIndexTests(const fs::path&,std::ostream&);
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command, int show) {
     winrt::init_apartment(winrt::apartment_type::single_threaded);
     INITCOMMONCONTROLSEX controls{ sizeof(controls), ICC_LISTVIEW_CLASSES | ICC_TAB_CLASSES }; InitCommonControlsEx(&controls);
     if(!LoadLibraryW(L"Msftedit.dll"))return 1;
     int decoderResult=0;if(mylist::DispatchDecoder(command,decoderResult)){winrt::uninit_apartment();return decoderResult;}
     int updateResult=0;if(DispatchSelfUpdate(command,updateResult)){winrt::uninit_apartment();return updateResult;}
+    if(std::wstring(command)==L"--disk-index-test"){
+        wchar_t exe[32768]{};
+        if(!GetModuleFileNameW(nullptr,exe,ARRAYSIZE(exe)))return 1;
+        const auto root=fs::path(exe).parent_path()/L"self-test-data";
+        fs::create_directories(root);
+        std::ofstream report(root/L"disk-index-result.txt");
+        int code=0;
+        try{RunDiskIndexTests(root,report);report<<"ALL PASSED\n";}
+        catch(const std::exception& e){report<<"FAIL: "<<e.what()<<'\n';code=1;}
+        catch(const winrt::hresult_error& e){report<<"FAIL: "<<winrt::to_string(e.message())<<'\n';code=1;}
+        winrt::uninit_apartment();
+        return code;
+    }
     if(std::wstring(command)==L"--stage3-journal-test"){
         wchar_t executable[32768]{};
         if(!GetModuleFileNameW(nullptr,executable,ARRAYSIZE(executable)))return 1;
