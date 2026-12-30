@@ -84,7 +84,7 @@ void ScheduleThumbnails() {
         if(app.thumbnailBudgetLimited)app.wantedItems.resize(app.slotLimit);
         app.wantedFirst=app.wantedItems.empty()?0:app.wantedItems.front();app.wantedLast=app.wantedItems.empty()?-1:app.wantedItems.back();
         HideExcessThumbnails();
-        CancelUnwantedThumbnails();std::lock_guard<std::mutex> lock(app.mutex);app.jobs.erase(std::remove_if(app.jobs.begin(),app.jobs.end(),[&](const Job& j){if(j.kind!=1||j.diskPrefetch)return false;if(WantedThumbnail(j.index)&&CurrentJob(j)&&OwnThumbnailRequest(j))return false;ReleaseThumbnailRequest(j,true);return true;}),app.jobs.end());
+        CancelUnwantedThumbnails();std::lock_guard<std::mutex> lock(app.mutex);app.jobs.erase(std::remove_if(app.jobs.begin(),app.jobs.end(),[&](const Job& j){if(j.kind!=JobKind::Thumbnail||j.diskPrefetch)return false;if(WantedThumbnail(j.index)&&CurrentJob(j)&&OwnThumbnailRequest(j))return false;ReleaseThumbnailRequest(j,true);return true;}),app.jobs.end());
         for(int i:app.wantedItems)if(!app.thumbnailDone[i]&&!app.thumbnailRequests[i])app.jobs.push_back(ThumbnailJob(i));
         UpdateMdbDisplayPriority();app.wake.notify_all();ThumbnailCompletionStatus();return;
     }
@@ -112,7 +112,7 @@ void ScheduleThumbnails() {
     HideExcessThumbnails();
     CancelUnwantedThumbnails();std::lock_guard<std::mutex> lock(app.mutex);
     app.jobs.erase(std::remove_if(app.jobs.begin(), app.jobs.end(), [&](const Job& j) {
-        if (j.kind != 1 || j.diskPrefetch) return false;
+        if (j.kind != JobKind::Thumbnail || j.diskPrefetch) return false;
         if(WantedThumbnail(j.index)&&CurrentJob(j)&&OwnThumbnailRequest(j))return false;
         ReleaseThumbnailRequest(j,true);return true;
     }), app.jobs.end());
@@ -201,7 +201,7 @@ void ApplyThumbnailSize(bool force,int newBudgetMB) {
 void InstallThumbnails(HIMAGELIST images,int slots,size_t retained) {
     KillTimer(app.window,ZoomTimer);
     ++app.thumbnailGeneration; app.currentThumbnailGeneration = app.thumbnailGeneration;
-    { std::lock_guard<std::mutex> lock(app.mutex); app.jobs.erase(std::remove_if(app.jobs.begin(), app.jobs.end(), [](auto& j) { return j.kind == 1; }), app.jobs.end()); }
+    { std::lock_guard<std::mutex> lock(app.mutex); app.jobs.erase(std::remove_if(app.jobs.begin(), app.jobs.end(), [](auto& j) { return j.kind == JobKind::Thumbnail; }), app.jobs.end()); }
     app.activeThumbnailWidth = app.thumbnailWidth;
     auto previous = ListView_SetImageList(app.list, images, LVSIL_NORMAL); app.thumbs = images;
     if (previous) ImageList_Destroy(previous);

@@ -5,6 +5,7 @@
 #include <vector>
 
 struct Result;
+struct Job;
 
 INT_PTR ShowCacheLimitDialog(int& mb);
 void UpdateThumbnailSpacing();
@@ -24,4 +25,5 @@ HWND CreateImageGrid(HWND parent,int id,bool sharedImages=false);
 void SetImageGridSpacing(HWND,int width,bool hideNames,int extraLines=0);
 void UpdateMdbDisplayPriority();
 void CheckMemoryWarning();
+bool OwnThumbnailRequest(const Job& job);
 void AcceptThumbnailResult(Result& result);

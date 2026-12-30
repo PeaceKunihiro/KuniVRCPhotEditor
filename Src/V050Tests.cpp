@@ -52,17 +52,17 @@ void RunV0513UiTests(const fs::path& root,std::ostream& report){
     auto pixels=app.previewPixels.data;auto originalSelection=app.selection;auto sourceKey=app.previewSourceKey;
     for(bool dark:{true,false}){app.darkTheme=dark;ApplyTheme();MoveWindow(app.preview,0,0,700,400,FALSE);RedrawWindow(app.preview,nullptr,nullptr,RDW_INVALIDATE|RDW_UPDATENOW);LoadOriginalPreview();check(app.previewPixels.data==pixels&&app.selection==originalSelection,"v0513 theme and shrink retain current original without new decode");}
     MoveWindow(app.preview,0,0,600,400,FALSE);select(L"portrait.jpg");check(app.previewPixels.width==512&&app.previewPixels.height==1024&&!app.previewOriginal,"v0513 selection releases previous original and restores portrait preview");
-    Result stale;stale.job={5,app.generation,originalSelection,0,(folder/L"wide.png").wstring(),L""};stale.job.sourceKey=sourceKey;stale.pixels={1,1,{0,0,0,255}};
+    Result stale;stale.job={JobKind::Preview,app.generation,originalSelection,0,(folder/L"wide.png").wstring(),L""};stale.job.sourceKey=sourceKey;stale.pixels={1,1,{0,0,0,255}};
     {std::lock_guard<std::mutex> lock(app.mutex);app.results.push_back(std::move(stale));}Results();check(app.previewPixels.height==1024&&!app.previewOriginal,"v0513 late result for previous selection ignored");
     MoveWindow(app.preview,0,0,700,1300,FALSE);wait([&]{return app.previewOriginal;});check(app.previewPixels.width==900&&app.previewPixels.height==1800,"v0513 height over 1024 automatically loads JPEG original after debounce");
     MoveWindow(app.preview,0,0,600,400,FALSE);select(L"wide.png");pixels=app.previewPixels.data;
-    Result failure;failure.job={5,app.generation,app.selection,app.selected,app.files[app.selected],L""};failure.job.sourceKey=app.previewSourceKey;failure.error=L"test decode failure";
+    Result failure;failure.job={JobKind::Preview,app.generation,app.selection,app.selected,app.files[app.selected],L""};failure.job.sourceKey=app.previewSourceKey;failure.error=L"test decode failure";
     {std::lock_guard<std::mutex> lock(app.mutex);app.results.push_back(std::move(failure));}Results();check(app.previewPixels.data==pixels&&app.metadataReady&&!app.previewOriginal,"v0513 original decode failure preserves fallback and edit state");
     select(L"transparent.webp");check(app.previewPixels.width==320&&app.previewPixels.height==160,"v0513 small WebP preview retains source aspect");
     MoveWindow(app.preview,0,0,1400,900,FALSE);LoadOriginalPreview();wait([&]{return app.previewOriginal;});check(app.previewPixels.width==320&&app.previewPixels.height==160&&app.previewPixels.data[3]==128,"v0513 original WebP decode preserves size and transparency without upsampling pixels");
     MoveWindow(app.preview,0,0,600,400,FALSE);select(L"wide.png");
     app.layout=L"none";MoveWindow(app.preview,0,0,1400,900,FALSE);LoadOriginalPreview();check(!app.previewOriginalRequested,"v0513 hidden side view does not request original");
-    app.layout=L"right";LoadOriginalPreview();auto oldJob=Job{5,app.generation,app.selection,app.selected,app.files[app.selected],L""};Select(-1,false);check(!CurrentJob(oldJob)&&app.previewPixels.data.empty()&&!app.previewOriginal,"v0513 deselection cancels old preview work and releases pixels");
+    app.layout=L"right";LoadOriginalPreview();auto oldJob=Job{JobKind::Preview,app.generation,app.selection,app.selected,app.files[app.selected],L""};Select(-1,false);check(!CurrentJob(oldJob)&&app.previewPixels.data.empty()&&!app.previewOriginal,"v0513 deselection cancels old preview work and releases pixels");
     ResetViewer();app.layout=L"right";GuiShellSelect(previousCategory);report<<"v0513 preview cases complete\n";
 }
 int PreviewTest(){auto root=AppDirectory();TestReport report(root/L"v0513-result.txt");try{RunV0513UiTests(root,report);report<<"ALL PASSED\n";return 0;}catch(const std::exception& e){report<<"FAIL: "<<e.what()<<std::endl;return 1;}}

@@ -64,8 +64,8 @@ void RefreshHistory() {
     InvalidateRect(app.history, nullptr, TRUE);
 }
 void Queue(Job job, bool priority) {
-    if(job.kind==0||job.kind==6)job.sortMode=app.sortMode;
-    if(job.kind==2){job.previewImage=SidePreviewEnabled();try{job.sourceKey=ThumbnailCache::Key(job.path);}catch(...){}}
+    if(job.kind==JobKind::OpenFolder||job.kind==JobKind::Search)job.sortMode=app.sortMode;
+    if(job.kind==JobKind::ImageInformation){job.previewImage=SidePreviewEnabled();try{job.sourceKey=ThumbnailCache::Key(job.path);}catch(...){}}
     { std::lock_guard<std::mutex> lock(app.mutex); if (priority) app.jobs.push_front(std::move(job)); else app.jobs.push_back(std::move(job)); }
     app.wake.notify_all();
 }
@@ -79,10 +79,17 @@ void Results() {
     app.wake.notify_all();
     for (auto& result : results) {
         auto& job = result.job;
-        if(job.kind==FolderRefreshJob){FinishFolderRefresh(std::move(result));continue;}
-        if(HandleMdbApplyResult(result))continue;
-        if(job.kind==-1){AcceptBackdrop(result);continue;}
-        if(job.kind==5){
+        switch (job.kind) {
+        case JobKind::RefreshFolder:
+            FinishFolderRefresh(std::move(result));
+            continue;
+        case JobKind::ApplyMdb:
+            HandleMdbApplyResult(result);
+            continue;
+        case JobKind::Backdrop:
+            AcceptBackdrop(result);
+            continue;
+        case JobKind::Preview: {
             if(!SidePreviewEnabled()||!CurrentJob(job)||job.index!=app.selected||job.sourceKey!=app.previewSourceKey)continue;
             try{if(job.sourceKey!=ThumbnailCache::Key(job.path))result.error=L"ファイルが変更されました。ロードで再読込みしてください。";}catch(...){result.error=L"ファイルを確認できません。ロードで再読込みしてください。";}
             if(result.error.empty()&&!result.pixels.data.empty()){
@@ -92,33 +99,55 @@ void Results() {
             }else Counts(L"元画像を読み込めません。プレビュー表示を継続します: "+result.error);
             continue;
         }
-        if(job.kind==13){if(!CurrentJob(job)||job.searchGeneration!=app.currentSearchGeneration)continue;if(result.progress){Counts(result.text);continue;}
+        case JobKind::Category:
+            if(!CurrentJob(job))continue;
+            if(result.progress){Counts(result.text);continue;}
             app.sorting=false;EnableWindow(app.list,TRUE);StopActivity();SetWindowTextW(app.searchButton,L"検索");UpdateEditorControls();
             if(!result.error.empty()){ScheduleThumbnails();Counts(L"カテゴリ表示に失敗: "+result.error);continue;}
             if(app.categoryMode==2){app.personRecords=std::move(result.personRecords);if(!app.priorityPerson.empty())BuildPersonView(app.personRecords,app.idNames.Snapshot(),app.priorityPerson,result);}else {app.personRecords.clear();app.priorityPerson.clear();}
             app.categoryCommitting=true;app.mdbRows=std::move(result.mdbRows);CommitDisplay(std::move(result.files),job.preserve,false,true);app.categoryCommitting=false;Layout();Counts(L"カテゴリ表示完了");continue;
-        }
-        if(job.kind==12){
-            if(!CurrentJob(job)||job.searchGeneration!=app.currentSearchGeneration)continue;
+        case JobKind::Sort: {
+            if(!CurrentJob(job))continue;
             app.sorting=false;EnableWindow(app.list,TRUE);StopActivity();UpdateEditorControls();
             if(!result.error.empty()){Counts(L"並べ替え失敗: "+result.error);continue;}
             FlushSelectionUpdate();auto preserve=app.selected>=0?app.files[app.selected]:L"";app.restoreSelection=SelectedFiles();
             app.allFiles=std::move(result.files);std::unordered_set<std::wstring> visible(job.destinations.begin(),job.destinations.end());std::vector<std::wstring> files;for(auto& file:app.allFiles)if(visible.count(file))files.push_back(file);
             ResetCategoryView();app.categoryMode=0;app.sortMode=job.sortMode;CommitDisplay(std::move(files),preserve,false,true);SaveSettings();Layout();Counts(L"並べ替え完了");continue;
         }
-        if(job.kind==6){if(!CurrentJob(job)||job.searchGeneration!=app.currentSearchGeneration)continue;
+        case JobKind::Search:
+            if(!CurrentJob(job))continue;
             if(result.progress){Counts(result.text);continue;}
             app.searching=false;SetWindowTextW(app.searchButton,L"検索");
             if(!result.error.empty()){Counts(L"検索失敗: "+result.error);continue;}
             if(!GuardTransition([query=job.query,preserve=job.preserve]{StartSearch(query,preserve);}))continue;
             app.appliedQuery=job.query;CommitDisplay(std::move(result.files),job.preserve,false,false,job.sortMode);Counts((!job.preserve.empty()&&std::none_of(app.files.begin(),app.files.end(),[&](auto& file){return Same(file,job.preserve);})?L"選択画像は検索条件に一致しません。 ":L"")+std::wstring(L"検索完了: ")+std::to_wstring(app.files.size())+L"件"+(result.failures?L"（一部のメタデータを取得できませんでした）":L""));continue;
+        case JobKind::ReadBatch:
+        case JobKind::SaveBatch:
+            HandleBatchResult(result);
+            continue;
+        case JobKind::ListBackups:
+            app.backupBusy = false;
+            UpdateEditorControls();
+            if (CurrentJob(job) && result.error.empty()) ChooseBackupDeletion(result.backups);
+            else Counts(L"バックアップ一覧取得失敗: " + result.error);
+            continue;
+        case JobKind::DeleteBackups:
+        case JobKind::PruneBackups:
+        case JobKind::MigrateBackups: {
+            app.backupBusy = false;
+            UpdateEditorControls();
+            app.cache.Clear();
+            if (!app.folder.empty()) OpenFolder(app.folder, true, L"", false);
+            auto message = result.error.empty() ? L"バックアップ整理完了。削除できなかった件数: " +
+                std::to_wstring(result.failures) : L"バックアップ整理失敗: " + result.error;
+            if (!result.text.empty()) message += L"\r\n" + result.text;
+            Counts(message);
+            if (result.failures || !result.error.empty() || !result.text.empty())
+                MessageBoxW(app.window, message.c_str(), L"バックアップ整理", MB_OK | MB_ICONWARNING);
+            continue;
         }
-        if(job.kind==4&&result.progress){if(app.saving)SetActivity(result.text);continue;}
-        if(HandleBatchResult(result))continue;
-        if(job.kind>=7){if(job.kind==7){app.backupBusy=false;UpdateEditorControls();if(CurrentJob(job)&&result.error.empty())ChooseBackupDeletion(result.backups);else Counts(L"バックアップ一覧取得失敗: "+result.error);}
-            else{app.backupBusy=false;UpdateEditorControls();app.cache.Clear();if(!app.folder.empty())OpenFolder(app.folder,true,L"",false);auto message=result.error.empty()?L"バックアップ整理完了。削除できなかった件数: "+std::to_wstring(result.failures):L"バックアップ整理失敗: "+result.error;if(!result.text.empty())message+=L"\r\n"+result.text;Counts(message);if(result.failures||!result.error.empty()||!result.text.empty())MessageBoxW(app.window,message.c_str(),L"バックアップ整理",MB_OK|MB_ICONWARNING);}continue;
-        }
-        if (job.kind == 4) {
+        case JobKind::SaveMetadata:
+            if (result.progress) { if (app.saving) SetActivity(result.text); continue; }
             StopActivity();app.saving=false; app.editorUi.Enable(true);
             if(!result.error.empty()) {
                 app.afterSave={}; SetWindowTextW(app.editStatus,(L"保存失敗: "+result.error).c_str()); UpdateEditorControls();
@@ -131,29 +160,21 @@ void Results() {
                 Counts(L"保存完了: "+job.destination);if(!result.text.empty())MessageBoxW(app.window,result.text.c_str(),L"保存後の確認",MB_OK|MB_ICONWARNING);
             }
             continue;
-        }
-        if (job.kind == 3) {
+        case JobKind::LaunchViewer:
             if (!result.error.empty()) {
                 if(result.text==L"中止")Counts(L"画像アプリの呼び出しを中止しました。");
                 else{Counts(L"画像アプリを開けませんでした。");FinishImageViewerRequest(job.path,result.error,result.text==L"choose-exe");}
             } else Counts(result.text+L"へ画像の起動要求を渡しました。");
             continue;
-        }
-        if (!CurrentJob(job)) continue;
-        if((job.kind==1||job.kind==2)&&!job.sourceKey.empty()){
-            bool changed=false;
-            try{changed=job.sourceKey!=ThumbnailCache::Key(job.path);}catch(...){changed=true;}
-            if(changed){result.error=L"ファイルが外部で変更・削除されました。ロードで再読込みしてください。";
-                if(!job.diskPrefetch&&job.index==app.selected){++app.previewRevision;app.previewPixels={};app.previewFailed=true;InvalidateRect(app.preview,nullptr,TRUE);}}
-        }
-        if (job.kind == 0) {
+        case JobKind::OpenFolder:
+            if (!CurrentJob(job)) continue;
             app.folderPending = false;
             if (!result.error.empty()) {
                 // A failed folder change keeps the old list, including unfinished work.
                 for(auto& request:app.thumbnailRequests)if(request)request->store(true);
                 app.thumbnailRequests.assign(app.files.size(),nullptr);ScheduleThumbnails();
                 if (app.selected >= 0 && !IsFolderItem(app.selected) && app.previewPixels.data.empty())
-                    Queue({ 2, app.generation, app.selection, app.selected, app.files[app.selected], L"" }, true);
+                    Queue({ JobKind::ImageInformation, app.generation, app.selection, app.selected, app.files[app.selected], L"" }, true);
                 SetWindowTextW(app.path,app.folder.c_str());UpdateNavigationControls();Counts(L"フォルダーを開けません: " + result.error); continue;
             }
             app.folderRefreshDue=0;
@@ -165,10 +186,31 @@ void Results() {
             app.recent.insert(app.recent.begin(),app.folder);if(app.recent.size()>HistoryLimit)app.recent.resize(HistoryLimit);
             RefreshHistory();SetWindowTextW(app.path,app.folder.c_str());SaveSettings();app.mdb.Reconcile(app.folder,app.allFiles);app.mdb.QueueCached(app.allFiles);
             if(app.appliedQuery.empty())CommitDisplay(app.allFiles,job.preserve);else StartSearch(app.appliedQuery,job.preserve);
-        } else if (job.kind == 1) {
-            if(job.manualCache){FinishManualCache(result);continue;}
-            if(job.diskPrefetch){ScheduleBookmarkPrefetch();continue;}
-            AcceptThumbnailResult(result);
+            continue;
+        case JobKind::Thumbnail:
+        case JobKind::ImageInformation:
+            break; // Both results verify the source before updating the image controls.
+        }
+        if (!CurrentJob(job)) continue;
+        if (job.kind == JobKind::Thumbnail && !job.diskPrefetch && !OwnThumbnailRequest(job)) continue;
+        if (!job.sourceKey.empty()) {
+            bool changed;
+            try { changed = job.sourceKey != ThumbnailCache::Key(job.path); }
+            catch (...) { changed = true; }
+            if (changed) {
+                result.error = L"ファイルが外部で変更・削除されました。ロードで再読込みしてください。";
+                if (!job.diskPrefetch && job.index == app.selected) {
+                    ++app.previewRevision;
+                    app.previewPixels = {};
+                    app.previewFailed = true;
+                    InvalidateRect(app.preview, nullptr, TRUE);
+                }
+            }
+        }
+        if (job.kind == JobKind::Thumbnail) {
+            if (job.manualCache) FinishManualCache(result);
+            else if (job.diskPrefetch) ScheduleBookmarkPrefetch();
+            else AcceptThumbnailResult(result);
         } else if (job.selection == app.selection && job.index == app.selected) {
             ApplyImageInformationResult(result);
         }
@@ -258,7 +300,7 @@ void RunOptionAction(UINT action){
     else if(action==24){perf::ShowDialog(app.window);}
     else if(action==23){try{mylist::Show(app.window,SelectedFiles());}catch(const std::exception& e){MessageBoxW(app.window,winrt::to_hstring(e.what()).c_str(),L"マイリスト",MB_OK|MB_ICONERROR);}}
     else if(action==22){ShowExportSettings();}
-    else if(action==21){try{if(app.saving||app.backupBusy)return;auto ledger=AppDataFile(AppDirectory(),L"backups.json");auto records=ReadBackupLedger(ledger);size_t count=0;for(auto& e:records)if(fs::path(e.path).parent_path()!=BackupStorageFolder(ledger))++count;auto message=std::to_wstring(count)+L"件の旧管理バックアップをautobackupへ移行します。元画像との対応は保持し、容量超過時は古いABから整理します。移行元は検証後にごみ箱へ移動します。続けますか？";if(!count){MessageBoxW(app.window,L"移行対象はありません。",L"バックアップ移行",MB_OK);return;}if(MessageBoxW(app.window,message.c_str(),L"バックアップ移行",MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2)!=IDYES)return;Job job{15,app.generation};job.destination=ledger.wstring();app.backupBusy=true;UpdateEditorControls();Queue(std::move(job));}catch(const std::exception& e){MessageBoxW(app.window,winrt::to_hstring(e.what()).c_str(),L"バックアップ移行",MB_OK|MB_ICONERROR);}catch(...){MessageBoxW(app.window,L"バックアップ管理記録を確認してください。",L"バックアップ移行",MB_OK|MB_ICONERROR);}}
+    else if(action==21){try{if(app.saving||app.backupBusy)return;auto ledger=AppDataFile(AppDirectory(),L"backups.json");auto records=ReadBackupLedger(ledger);size_t count=0;for(auto& e:records)if(fs::path(e.path).parent_path()!=BackupStorageFolder(ledger))++count;auto message=std::to_wstring(count)+L"件の旧管理バックアップをautobackupへ移行します。元画像との対応は保持し、容量超過時は古いABから整理します。移行元は検証後にごみ箱へ移動します。続けますか？";if(!count){MessageBoxW(app.window,L"移行対象はありません。",L"バックアップ移行",MB_OK);return;}if(MessageBoxW(app.window,message.c_str(),L"バックアップ移行",MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2)!=IDYES)return;Job job{JobKind::MigrateBackups,app.generation};job.destination=ledger.wstring();app.backupBusy=true;UpdateEditorControls();Queue(std::move(job));}catch(const std::exception& e){MessageBoxW(app.window,winrt::to_hstring(e.what()).c_str(),L"バックアップ移行",MB_OK|MB_ICONERROR);}catch(...){MessageBoxW(app.window,L"バックアップ管理記録を確認してください。",L"バックアップ移行",MB_OK|MB_ICONERROR);}}
     else if(action==19){ChooseBackdrop();}
     else if(action==20){ClearBackdrop();}
     else if(action==18){ShowFontDialog();}

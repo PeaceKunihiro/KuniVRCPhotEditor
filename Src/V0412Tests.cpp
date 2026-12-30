@@ -1,4 +1,4 @@
-﻿#include "ViewerRuntime.h"
+#include "ViewerRuntime.h"
 #include "resource.h"
 #include <iostream>
 void CaptureV0412Ui(const fs::path&,HWND);
@@ -189,7 +189,7 @@ void RunV055UiTests(const fs::path& directory,std::ostream& report){
     bookmarkMenu=BuildBookmarkMenu();check(app.bookmarkCache&&app.diskCache&&(GetMenuState(bookmarkMenu,2,MF_BYCOMMAND)&MF_CHECKED),"v055 dialog updates shared bookmark toggle");DestroyMenu(bookmarkMenu);
     OpenFolder(book.wstring(),true);pump([]{return !app.folderPending&&app.diskPrefetchCursor==80&&app.thumbnailActive==0&&app.disk.GetStatus().entries>=80;});
     check(app.allFiles.size()==80&&app.disk.GetStatus().entries==80,"v055 one load caches offscreen images without traversing nested folder");
-    auto prior=app.disk.GetStatus().entries;auto stale=Job{1,app.generation,0,-1,(book/L"100.jpg").wstring(),L"",app.thumbnailGeneration,256};stale.diskPrefetch=true;stale.diskGeneration=app.diskGeneration;
+    auto prior=app.disk.GetStatus().entries;auto stale=Job{JobKind::Thumbnail,app.generation,0,-1,(book/L"100.jpg").wstring(),L"",app.thumbnailGeneration,256};stale.diskPrefetch=true;stale.diskGeneration=app.diskGeneration;
     SetBookmarkCache(false,false);app.disk.WaitIdle();check(app.diskCache&&!app.bookmarkCache&&!CurrentJob(stale)&&app.disk.GetStatus().entries==prior,"v055 bookmark OFF preserves cache and cancels old prefetch");
     SetBookmarkCache(true,false);ShowDiskCacheDialog([&](HWND h){CheckDlgButton(h,2100,BST_UNCHECKED);SendMessageW(h,WM_COMMAND,MAKEWPARAM(2100,BN_CLICKED),0);check(IsDlgButtonChecked(h,2106)==BST_UNCHECKED,"v055 master OFF clears priority checkbox");SendMessageW(h,WM_COMMAND,IDOK,0);});
     check(!app.diskCache&&!app.bookmarkCache,"v055 master OFF applies both settings");

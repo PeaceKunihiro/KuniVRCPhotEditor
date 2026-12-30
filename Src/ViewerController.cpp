@@ -15,8 +15,8 @@ void Select(int index,bool reveal) {
     InvalidateRect(app.preview,nullptr,TRUE);
     ShowSummary({}, L"メタデータを読み込んでいます…");
     SetWindowTextW(app.details, L"プレビュー・メタデータを読み込んでいます…"); Counts(L"読込み中");
-    { std::lock_guard<std::mutex> lock(app.mutex); app.jobs.erase(std::remove_if(app.jobs.begin(), app.jobs.end(), [](auto& j) { return j.kind == 2 || j.kind == 5; }), app.jobs.end()); }
-    Queue({ 2, app.generation, app.selection, index, app.files[index], L"" }, true);
+    { std::lock_guard<std::mutex> lock(app.mutex); app.jobs.erase(std::remove_if(app.jobs.begin(), app.jobs.end(), [](auto& j) { return j.kind == JobKind::ImageInformation || j.kind == JobKind::Preview; }), app.jobs.end()); }
+    Queue({ JobKind::ImageInformation, app.generation, app.selection, index, app.files[index], L"" }, true);
     if(reveal)ListView_EnsureVisible(app.list,index,FALSE);ScheduleThumbnails();
 }
 void OpenFolder(const std::wstring& path, bool reload, const std::wstring& preserveOverride,bool userLoad,int navigationIndex) {
@@ -29,10 +29,10 @@ void OpenFolder(const std::wstring& path, bool reload, const std::wstring& prese
         ++app.generation; app.currentGeneration = app.generation;
         if (reload) app.cache.Clear();
         ResetCategoryView();app.folderPending = true;app.mdb.SetDisplayBusy(true);app.mdb.QueueCached({});
-        { std::lock_guard<std::mutex> lock(app.mutex); app.jobs.erase(std::remove_if(app.jobs.begin(), app.jobs.end(), [](auto& j) { return j.kind != 3 && j.kind != -1 && j.kind != FolderRefreshJob; }), app.jobs.end()); }
+        { std::lock_guard<std::mutex> lock(app.mutex); app.jobs.erase(std::remove_if(app.jobs.begin(), app.jobs.end(), [](auto& j) { return j.kind != JobKind::LaunchViewer && j.kind != JobKind::Backdrop && j.kind != JobKind::RefreshFolder; }), app.jobs.end()); }
         // The visible list is committed only after enumeration succeeds.
         auto preserve = !preserveOverride.empty()?preserveOverride:reload && app.selected >= 0 ? app.files[app.selected] : L"";
-        Job folderJob{0,app.generation,0,-1,normalized,preserve};folderJob.clearSearch=!reload;folderJob.navigationIndex=navigationIndex;folderJob.userLoad=userLoad&&preserveOverride.empty();UpdateNavigationControls();Queue(std::move(folderJob), true); Counts(L"フォルダーを読み込んでいます…");
+        Job folderJob{JobKind::OpenFolder,app.generation,0,-1,normalized,preserve};folderJob.clearSearch=!reload;folderJob.navigationIndex=navigationIndex;folderJob.userLoad=userLoad&&preserveOverride.empty();UpdateNavigationControls();Queue(std::move(folderJob), true); Counts(L"フォルダーを読み込んでいます…");
     } catch (...) { Counts(L"無効なフォルダーパスです。現在の一覧を保持します。"); }
 }
 
@@ -63,7 +63,7 @@ void StartSave() {
     std::error_code destinationError;bool exists=fs::exists(destination,destinationError);
     if(destinationError){app.afterSave={};SetWindowTextW(app.editStatus,L"保存先を確認できません。アクセス権とパスを確認してください。");return;}
     if(exists&&!overwrite){app.afterSave={};SetWindowTextW(app.editStatus,L"既存ファイルには上書きできません。別の名前を指定してください。");return;}
-    Job job{4,app.generation,app.selection,app.selected,source,L""};job.edit=edit;job.fingerprint=app.editable.fingerprint;job.destination=destination;job.overwrite=overwrite;job.autoBackup=app.autoBackup;job.backupLimit=app.backupLimit;job.preserve=AppDataFile(AppDirectory(),L"backups.json").wstring();
+    Job job{JobKind::SaveMetadata,app.generation,app.selection,app.selected,source,L""};job.edit=edit;job.fingerprint=app.editable.fingerprint;job.destination=destination;job.overwrite=overwrite;job.autoBackup=app.autoBackup;job.backupLimit=app.backupLimit;job.preserve=AppDataFile(AppDirectory(),L"backups.json").wstring();
     CancelSearch();SetActivity(L"保存中：コピー検証・上書き処理を実行しています…");app.saving=true;app.editorUi.Enable(false);SetWindowTextW(app.editStatus,L"保存中…コピーを検証しています。");UpdateEditorControls();Queue(std::move(job),true);
 }
 bool GuardTransition(std::function<void()> action,bool replaceSort) {
@@ -83,7 +83,7 @@ void ResetViewer() {
     if(!GuardTransition([]{ResetViewer();}))return;
     CancelMdbApply(L"リセットにより中止しました。");CancelSearch();StopActivity();
     ++app.generation;app.currentGeneration=app.generation;
-    {std::lock_guard<std::mutex> lock(app.mutex);app.jobs.erase(std::remove_if(app.jobs.begin(),app.jobs.end(),[](auto& j){return j.kind!=3&&j.kind!=-1&&j.kind!=FolderRefreshJob;}),app.jobs.end());}
+    {std::lock_guard<std::mutex> lock(app.mutex);app.jobs.erase(std::remove_if(app.jobs.begin(),app.jobs.end(),[](auto& j){return j.kind!=JobKind::LaunchViewer&&j.kind!=JobKind::Backdrop&&j.kind!=JobKind::RefreshFolder;}),app.jobs.end());}
     app.wake.notify_all();ResetCategoryView();app.mdb.QueueCached({});app.folderPending=false;app.mylistView=false;app.folder.clear();app.last.clear();app.allFiles.clear();app.directories.clear();app.folderItems.clear();app.navigation.clear();app.navigationIndex=-1;UpdateNavigationControls();app.restoreSelection.clear();app.appliedQuery.clear();
     SetWindowTextW(app.path,L"");SetWindowTextW(app.searchEdit,L"");SendMessageW(app.history,CB_SETCURSEL,-1,0);
     CommitDisplay({},L"");app.selectionPending=false;app.cache.Clear();

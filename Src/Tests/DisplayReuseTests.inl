@@ -12,6 +12,16 @@ void RunDisplayReuseTests(const fs::path& fixture,std::ostream& report){
     check(app.selected>=0&&Same(app.files[app.selected],selected)&&app.itemSlots[app.selected]==slot,"sort retains selection and its image-list slot");
     Result late;late.job=stale;late.pixels={4,4,std::vector<BYTE>(64,255)};{std::lock_guard<std::mutex> lock(app.mutex);app.results.push_front(std::move(late));}Results();
     check(stale.cancelled->load()&&app.itemSlots[app.selected]==slot&&app.thumbnailDone[app.selected],"old generation result cannot replace a retained thumbnail");
+    Result replaced;
+    replaced.job = {JobKind::Thumbnail, app.generation, 0, app.selected, selected,
+        L"", app.thumbnailGeneration};
+    replaced.job.cancelled = std::make_shared<std::atomic<bool>>(false);
+    replaced.job.sourceKey = L"old fingerprint";
+    const auto previewRevision = app.previewRevision;
+    { std::lock_guard<std::mutex> lock(app.mutex); app.results.push_front(std::move(replaced)); }
+    Results();
+    check(app.previewRevision == previewRevision && !app.previewFailed,
+        "thumbnail result without request ownership cannot invalidate the current preview");
     {std::ofstream out(fs::path(selected),std::ios::binary|std::ios::app);out.put('\0');}
     app.deferThumbnails=true;CommitDisplay(app.files,selected,false,true);app.deferThumbnails=false;
     auto changed=std::find(app.files.begin(),app.files.end(),selected)-app.files.begin();
@@ -21,7 +31,7 @@ void RunDisplayReuseTests(const fs::path& fixture,std::ostream& report){
     jobs=app.thumbnailJobsIssued;CancelSearch();SendMessageW(app.window,WM_TIMER,ThumbnailTimer,0);wait([&]{return ThumbnailsReady()&&app.thumbnailActive==0;});
     check(app.thumbnailJobsIssued==jobs+1&&!app.thumbnailFailed[changed],"cancelling preparation resumes only the changed source request");
     app.deferThumbnails=true;CommitDisplay(app.files,selected);app.deferThumbnails=false;app.sorting=true;app.categoryMode=1;
-    Result failure;failure.job={13,app.generation};failure.job.searchGeneration=app.searchGeneration;failure.error=L"synthetic category failure";{std::lock_guard<std::mutex> lock(app.mutex);app.results.push_front(std::move(failure));}Results();
+    Result failure;failure.job={JobKind::Category,app.generation};failure.job.searchGeneration=app.searchGeneration;failure.error=L"synthetic category failure";{std::lock_guard<std::mutex> lock(app.mutex);app.results.push_front(std::move(failure));}Results();
     wait([&]{return !app.sorting&&ThumbnailsReady()&&app.thumbnailActive==0;});check(!app.thumbnailFailed[0]&&!app.thumbnailFailed[1]&&!app.thumbnailFailed[2],"category failure resumes thumbnails in the fallback flat list");app.categoryMode=0;
     app.mdbEnabled=true;app.mdb.Configure(root/L"MetadataDB",{true,0,100},[](const std::wstring& path){MdbRecord row;row.path=path;row.terms={{0,L"test-tag",L"test-tag"}};return row;},{});app.mdb.ConfigureAutomatic(false,0);app.mdb.WaitIdle();
     for(auto& path:app.allFiles)app.mdb.Read(path);auto parsed=app.mdb.Status().parsed;

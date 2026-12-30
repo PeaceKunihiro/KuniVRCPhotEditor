@@ -10,8 +10,7 @@ bool FolderRefreshBusy(){
 }
 
 bool CurrentFolderRefresh(const Job& job){
-    return CanRefreshFolder()&&job.generation==app.generation&&job.searchGeneration==app.searchGeneration&&
-        job.folderRefreshRevision==app.folderRefreshRevision&&job.path==app.folder&&
+    return CanRefreshFolder()&&CurrentJob(job)&&job.path==app.folder&&
         job.sortMode==app.sortMode&&job.categoryMode==(app.mdbEnabled?app.categoryMode:0)&&
         job.useMdb==app.mdbEnabled&&job.showBackupImages==app.showBackupImages&&
         job.metadataSearch==app.metadataSearch&&job.query==app.appliedQuery;
@@ -86,7 +85,7 @@ stage3::RecordingWithVrchat();
     }
     if(app.folderRefreshPending||now<app.folderRefreshDue)return;
 
-    Job job{FolderRefreshJob,app.generation};
+    Job job{JobKind::RefreshFolder,app.generation};
     job.path=app.folder;
     job.files=app.allFiles;
     job.query=app.appliedQuery;

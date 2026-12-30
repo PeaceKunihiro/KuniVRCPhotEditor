@@ -164,14 +164,14 @@ void FinishImageViewerRequest(const std::wstring& path,const std::wstring& error
     if(!chooseExecutable){MessageBoxW(app.window,(path+L"\r\n\r\n"+error).c_str(),L"画像アプリ起動エラー",MB_OK|MB_ICONWARNING);return;}
     if(!ShowImageViewerSettings(path+L"\r\n"+error))return;
     try{auto executable=ReadImageViewerExecutable(AppDirectory());if(executable.empty()){Counts(L"EXE未指定のため画像の呼び出しを中止しました。");return;}
-        Job job{3,app.generation,0,-1,path,L"exe-only"};job.destination=executable;Queue(std::move(job),true);Counts(L"指定EXEへ画像を渡しています…");}
+        Job job{JobKind::LaunchViewer,app.generation,0,-1,path,L"exe-only"};job.destination=executable;Queue(std::move(job),true);Counts(L"指定EXEへ画像を渡しています…");}
     catch(const std::exception& e){MessageBoxW(app.window,winrt::to_hstring(e.what()).c_str(),L"画像アプリ設定エラー",MB_OK|MB_ICONWARNING);}catch(const winrt::hresult_error& e){MessageBoxW(app.window,e.message().c_str(),L"画像アプリ設定エラー",MB_OK|MB_ICONWARNING);}
 }
 void RequestPhotos(int index){
     if(index<0||index>=static_cast<int>(app.files.size())||IsFolderItem(index))return;
     if(app.editing&&app.editorUi.Read().Changed())MessageBoxW(app.window,L"Windowsフォトへ渡すのは保存済み画像です。未保存の編集内容は反映されません。",L"未保存の変更",MB_OK|MB_ICONINFORMATION);
     Counts(L"画像アプリを呼び出しています…");
-    if(app.photosRequest)app.photosRequest(app.files[index]);else{Job job{3,app.generation,0,index,app.files[index],L""};try{job.destination=ReadImageViewerExecutable(AppDirectory());}catch(...){Counts(L"指定EXE設定を読み込めません。Windowsフォトと既定アプリで試行します。");}Queue(std::move(job),true);}
+    if(app.photosRequest)app.photosRequest(app.files[index]);else{Job job{JobKind::LaunchViewer,app.generation,0,index,app.files[index],L""};try{job.destination=ReadImageViewerExecutable(AppDirectory());}catch(...){Counts(L"指定EXE設定を読み込めません。Windowsフォトと既定アプリで試行します。");}Queue(std::move(job),true);}
 }
 void LaunchSelectedPhotos(){FlushSelectionUpdate();RequestPhotos(app.selected);}
 

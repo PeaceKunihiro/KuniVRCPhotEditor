@@ -1,6 +1,7 @@
+bool OwnThumbnailRequest(const Job& job){return job.index>=0&&job.index<int(app.thumbnailRequests.size())&&job.cancelled&&app.thumbnailRequests[job.index]==job.cancelled;}
+
 namespace {
 constexpr unsigned ThumbnailRegistrationLimit=3;
-bool OwnThumbnailRequest(const Job& job){return job.index>=0&&job.index<int(app.thumbnailRequests.size())&&job.cancelled&&app.thumbnailRequests[job.index]==job.cancelled;}
 void ReleaseThumbnailRequest(const Job& job,bool cancel=false){
     if(cancel&&job.cancelled)job.cancelled->store(true);
     if(OwnThumbnailRequest(job))app.thumbnailRequests[job.index].reset();

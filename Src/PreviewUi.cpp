@@ -1,4 +1,4 @@
-﻿#include "ViewerRuntime.h"
+#include "ViewerRuntime.h"
 void DrawPreviewBitmap(HDC dc,const RECT& rect,const Pixels& pixels,const BYTE* data){if(!pixels.width||!pixels.height||!data)return;double scale=std::min(double(rect.right-rect.left)/pixels.width,double(rect.bottom-rect.top)/pixels.height);int width=int(pixels.width*scale),height=int(pixels.height*scale);BITMAPINFO info{};info.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);info.bmiHeader.biWidth=pixels.width;info.bmiHeader.biHeight=-LONG(pixels.height);info.bmiHeader.biPlanes=1;info.bmiHeader.biBitCount=32;SetStretchBltMode(dc,HALFTONE);StretchDIBits(dc,rect.left+(rect.right-rect.left-width)/2,rect.top+(rect.bottom-rect.top-height)/2,width,height,0,0,pixels.width,pixels.height,data,&info,DIB_RGB_COLORS,SRCCOPY);}
 namespace {
 struct CompositeCache {std::shared_ptr<const Pixels> frame;uint64_t revision=UINT64_MAX;COLORREF background=0;bool live=false;std::vector<BYTE> bytes;};
@@ -19,7 +19,7 @@ void ScheduleOriginalPreview(){
 void LoadOriginalPreview(){
     if(!NeedsOriginalPreview()||!app.previewDedicated||app.previewOriginalRequested||app.previewSourceKey.empty())return;
     app.previewOriginalRequested=true;
-    Job job{5,app.generation,app.selection,app.selected,app.files[app.selected],L""};job.sourceKey=app.previewSourceKey;
+    Job job{JobKind::Preview,app.generation,app.selection,app.selected,app.files[app.selected],L""};job.sourceKey=app.previewSourceKey;
     Queue(std::move(job),true);Counts(L"元画像を読込み中…（プレビュー表示）");
 }
 void RefreshPreview(){

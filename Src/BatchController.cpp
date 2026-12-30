@@ -1,4 +1,4 @@
-﻿#include "ViewerRuntime.h"
+#include "ViewerRuntime.h"
 #include "ImageExport.h"
 #include <imm.h>
 #include <future>
@@ -19,7 +19,7 @@ void BeginMetadataEdit() {
         if(!app.metadataReady)return;app.editing=true;app.editorUi.Load(app.editable);
         SetWindowTextW(app.editStatus,L"編集中（原本は保存まで変更しません）。");UpdateEditorControls();Layout();return;
     }
-    CancelSearch();app.batchLoading=true;Job job{10,app.generation,app.selection};job.files=files;
+    CancelSearch();app.batchLoading=true;Job job{JobKind::ReadBatch,app.generation,app.selection};job.files=files;
     SetActivity(L"編集用メタデータ読込み中 0 / "+std::to_wstring(files.size())+L"件");Queue(std::move(job));UpdateEditorControls();
 }
 void QueueProgress(Result result) {
@@ -46,13 +46,13 @@ void CheckSource(const std::wstring& path) {
 }
 }
 void RunBatchJob(const Job& job,Result& result,const std::function<void(size_t)>& afterFile,const std::function<void(size_t)>& beforePrepare) {
-    if(job.kind==10) {
+    if(job.kind==JobKind::ReadBatch) {
         result.metadata.resize(job.files.size());
         std::atomic<size_t> next{0},done{0};std::atomic<bool> failed{false};
         std::vector<std::exception_ptr> errors(job.files.size());std::vector<std::future<void>> workers;
         for(size_t worker=0;worker<std::min(size_t(2),job.files.size());++worker)workers.push_back(std::async(std::launch::async,[&]{
             auto hr=RoInitialize(RO_INIT_MULTITHREADED);
-            while(!app.stopping&&!failed&&job.selection==app.currentSelection&&job.generation==app.currentGeneration){
+            while(!app.stopping&&!failed&&CurrentJob(job)){
                 auto i=next.fetch_add(1);if(i>=job.files.size())break;
                 struct Busy{Busy(){auto n=++app.batchReadActive;auto p=app.batchReadPeak.load();while(p<n&&!app.batchReadPeak.compare_exchange_weak(p,n)){}}~Busy(){--app.batchReadActive;}} busy;
                 try{winrt::check_hresult(hr);if(beforePrepare)beforePrepare(i);CheckSource(job.files[i]);result.metadata[i]=InspectEditable(job.files[i]);
@@ -138,7 +138,7 @@ void StartBatchSave() {
             if(FAILED(hr)&&hr!=HRESULT_FROM_WIN32(ERROR_CANCELLED))SetWindowTextW(app.editStatus,ErrorText(hr).c_str());}
         if(folder.empty()){app.afterSave={};return;}
     }
-    Job job{11,app.generation,app.selection};job.files=app.batchFiles;job.metadata=app.batchMetadata;job.edit=edit;
+    Job job{JobKind::SaveBatch,app.generation,app.selection};job.files=app.batchFiles;job.metadata=app.batchMetadata;job.edit=edit;
     job.overwrite=mode==1;job.autoBackup=app.autoBackup;job.backupLimit=app.backupLimit;job.destination=AppDataFile(AppDirectory(),L"backups.json").wstring();
     std::wstring names;
     for(auto& source:job.files){auto p=fs::path(source);job.destinations.push_back(job.overwrite?source:(fs::path(folder)/(p.stem().wstring()+L"_edited"+p.extension().wstring())).wstring());names+=p.filename().wstring()+L"\r\n";}
@@ -152,9 +152,9 @@ void StartBatchSave() {
 }
 std::wstring BatchResultCounts(size_t total,size_t success,bool failed){size_t failures=failed&&success<total?1:0;return L"対象: "+std::to_wstring(total)+L"件\r\n成功: "+std::to_wstring(success)+L"件\r\n失敗: "+std::to_wstring(failures)+L"件\r\n未処理: "+std::to_wstring(total-success-failures)+L"件";}
 bool HandleBatchResult(Result& result) {
-    auto& job=result.job;if(job.kind!=10&&job.kind!=11)return false;
-    if(job.kind==10) {
-        if(job.selection!=app.selection||job.generation!=app.generation)return true;
+    auto& job=result.job;if(job.kind!=JobKind::ReadBatch&&job.kind!=JobKind::SaveBatch)return false;
+    if(job.kind==JobKind::ReadBatch) {
+        if(!CurrentJob(job))return true;
         if(result.progress){if(app.batchLoading)SetActivity(result.text);return true;}
         StopActivity();app.batchLoading=false;
         if(result.error.empty()&&result.metadata.size()==job.files.size()) {

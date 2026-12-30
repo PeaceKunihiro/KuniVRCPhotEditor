@@ -381,7 +381,7 @@ int UiTest() {
         NMITEMACTIVATE blank{}; blank.hdr.hwndFrom = app.list; blank.hdr.code = NM_DBLCLK; blank.iItem = -1;
         SendMessageW(app.window, WM_NOTIFY, Images, reinterpret_cast<LPARAM>(&blank));
         { std::lock_guard<std::mutex> lock(app.mutex);
-          require(std::none_of(app.jobs.begin(), app.jobs.end(), [](auto& job) { return job.kind == 3; }), "blank double click does not launch Photos"); }
+          require(std::none_of(app.jobs.begin(), app.jobs.end(), [](auto& job) { return job.kind == JobKind::LaunchViewer; }), "blank double click does not launch Photos"); }
         require(TabCtrl_GetItemCount(app.metadataTabs) == 4 && TabCtrl_GetCurSel(app.metadataTabs) == 0, "simple/details/OCR/observation tabs created with simple default");
         int xmpIndex = -1;
         for (int i = 0; i < static_cast<int>(app.files.size()); ++i) if (fs::path(app.files[i]).filename() == L"xmp-日本語.png") xmpIndex = i;
@@ -666,7 +666,7 @@ int UiTest() {
         bool helpShown=false;ShowQuickHelp([&](HWND h){auto c=GetDlgItem(h,1901);helpShown=IsWindowVisible(c)&&(GetWindowLongPtrW(c,GWL_STYLE)&ES_READONLY)&&Text(c)==QuickHelpText();CaptureUiTest(directory/L"v049-help.png",h);});require(helpShown,"v0.4.9 quick help dialog is scrollable read-only text");
         app.editable=InspectEditable((directory/L"v048-record.png").wstring());app.editorUi.Load(app.editable);app.editing=true;SetWindowTextW(GetDlgItem(app.editorUi.Window(),1001),L"reset unsaved");app.confirmChanges=[]{return 3;};auto beforeReset=app.generation;ResetViewer();require(app.generation==beforeReset&&app.editing,"v0.4.9 reset cancellation preserves unsaved edit");app.confirmChanges={};app.editing=false;
         app.saving=true;ResetViewer();require(app.generation==beforeReset,"v0.4.9 reset blocked during saving");app.saving=false;app.backupBusy=true;ResetViewer();require(app.generation==beforeReset,"v0.4.9 reset blocked during backup");app.backupBusy=false;
-        auto recent=app.recent;auto bookmarks=app.bookmarks;auto generation=app.generation;app.editing=false;app.folderPending=true;Result stale;stale.job={0,generation};stale.files={L"stale.png"};{std::lock_guard<std::mutex> lock(app.mutex);app.results.push_back(stale);}ResetViewer();Results();require(app.files.empty()&&app.allFiles.empty()&&app.folder.empty()&&app.last.empty()&&!app.folderPending&&Text(app.path).empty()&&SendMessageW(app.history,CB_GETCURSEL,0,0)==CB_ERR&&app.recent==recent&&app.bookmarks==bookmarks,"v0.4.9 reset clears view and rejects stale enumeration while preserving history");CaptureUiTest(directory/L"v049-reset.png");}
+        auto recent=app.recent;auto bookmarks=app.bookmarks;auto generation=app.generation;app.editing=false;app.folderPending=true;Result stale;stale.job={JobKind::OpenFolder,generation};stale.files={L"stale.png"};{std::lock_guard<std::mutex> lock(app.mutex);app.results.push_back(stale);}ResetViewer();Results();require(app.files.empty()&&app.allFiles.empty()&&app.folder.empty()&&app.last.empty()&&!app.folderPending&&Text(app.path).empty()&&SendMessageW(app.history,CB_GETCURSEL,0,0)==CB_ERR&&app.recent==recent&&app.bookmarks==bookmarks,"v0.4.9 reset clears view and rejects stale enumeration while preserving history");CaptureUiTest(directory/L"v049-reset.png");}
         {
             auto metadata=InspectEditable((directory/L"stage3-tests"/L"v0414-record-writer-alpha.png").wstring());
             app.editorUi.Load(metadata);app.editing=true;app.layout=L"right";TabCtrl_SetCurSel(app.metadataTabs,1);Layout();ApplyTheme();

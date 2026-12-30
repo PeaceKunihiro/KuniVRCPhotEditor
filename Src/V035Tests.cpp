@@ -1,4 +1,4 @@
-﻿#include "ViewerRuntime.h"
+#include "ViewerRuntime.h"
 #include "WebPMetadata.h"
 #include "WebPFixtures.h"
 void RunV035Tests(const fs::path& directory,std::ostream& report) {
@@ -33,14 +33,14 @@ void RunV035Tests(const fs::path& directory,std::ostream& report) {
     auto malformed=samples[0];malformed[4]^=1;auto broken=directory/L"v035-broken.webp";write(broken,malformed);bool rejected=false;try{InspectEditable(broken.wstring());}catch(...){rejected=true;}require(rejected,"malformed WebP container rejected before editing");
     auto batchDirectory=directory/L"v035-batch";fs::create_directories(batchDirectory);
     std::vector<std::wstring> sources;for(auto name:{L"sample.jpg",L"sample-日本語.png",L"v035-source-0.webp"}){auto path=batchDirectory/name;fs::copy_file(directory/name,path,fs::copy_options::overwrite_existing);sources.push_back(path.wstring());}
-    Job batch{11,app.generation};batch.files=sources;batch.edit.actions[2]=EditAction::Set;batch.edit.values[2]=L"一括ワールド";batch.edit.actions[5]=EditAction::Append;batch.edit.values[5]=L"一括タグ";
+    Job batch{JobKind::SaveBatch,app.generation};batch.files=sources;batch.edit.actions[2]=EditAction::Set;batch.edit.values[2]=L"一括ワールド";batch.edit.actions[5]=EditAction::Append;batch.edit.values[5]=L"一括タグ";
     for(size_t i=0;i<sources.size();++i){batch.metadata.push_back(InspectEditable(sources[i]));auto output=batchDirectory/(L"out-"+std::to_wstring(i)+fs::path(sources[i]).extension().wstring());fs::remove(output);batch.destinations.push_back(output.wstring());}
     std::mutex preparing;std::condition_variable together;unsigned arrived=0;std::vector<DWORD> threads;
     Result saved;RunBatchJob(batch,saved,{},[&](size_t i){if(i>=2)return;std::unique_lock<std::mutex> lock(preparing);threads.push_back(GetCurrentThreadId());++arrived;together.notify_all();if(!together.wait_for(lock,std::chrono::seconds(3),[&]{return arrived==2;}))throw std::runtime_error("parallel preparation timeout");});
     require(threads.size()==2&&threads[0]!=threads[1],"two independent COM worker threads prepare batch images concurrently");require(saved.files.size()==3,"mixed PNG JPEG WebP batch save succeeds");
     for(size_t i=0;i<sources.size();++i){auto actual=InspectEditable(batch.destinations[i]);require(actual.values[0]==batch.metadata[i].values[0]&&actual.values[1]==batch.metadata[i].values[1]&&actual.values[2]==L"一括ワールド"&&actual.values[5].find(L"一括タグ")!=std::wstring::npos,"batch keeps per-image capture date and unchanged author");}
     auto large=samples[0]+WebPChunk("KNWN",std::string(4*1024*1024,'x'));WebPPut(large,4,static_cast<uint32_t>(large.size()-8));auto largePath=(batchDirectory/L"inspection-large.webp").wstring();write(largePath,large);
-    Job readJob{10,app.generation,app.currentSelection};for(int i=0;i<80;++i)readJob.files.push_back(i%4==3?largePath:batch.files[i%4]);
+    Job readJob{JobKind::ReadBatch,app.generation,app.currentSelection};for(int i=0;i<80;++i)readJob.files.push_back(i%4==3?largePath:batch.files[i%4]);
     auto started=GetTickCount64();std::vector<EditableMetadata> sequential;for(auto& path:readJob.files)sequential.push_back(InspectEditable(path));auto sequentialMs=GetTickCount64()-started;
     arrived=0;app.batchReadPeak=0;Result inspected;started=GetTickCount64();RunBatchJob(readJob,inspected,{},[&](size_t i){if(i>1)return;std::unique_lock<std::mutex> lock(preparing);++arrived;together.notify_all();if(!together.wait_for(lock,std::chrono::seconds(3),[&]{return arrived==2;}))throw std::runtime_error("parallel inspection timeout");});
     require(inspected.metadata.size()==80&&app.batchReadPeak==2,"80-image metadata inspection uses bounded parallel workers");

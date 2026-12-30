@@ -122,7 +122,7 @@ void GuiShellSelect(int category){
     if(SidePreviewEnabled()&&!app.previewDedicated&&app.selected>=0&&!IsFolderItem(app.selected)&&app.selected<int(app.files.size())){
         // Reuse the bounded preview-only job; do not reselect the image, which
         // would discard an in-progress metadata edit.
-        try{app.previewSourceKey=ThumbnailCache::Key(app.files[app.selected]);Job job{5,app.generation,app.selection,app.selected,app.files[app.selected]};job.width=1024;job.sourceKey=app.previewSourceKey;Queue(std::move(job),true);}catch(...){}
+        try{app.previewSourceKey=ThumbnailCache::Key(app.files[app.selected]);Job job{JobKind::Preview,app.generation,app.selection,app.selected,app.files[app.selected]};job.width=1024;job.sourceKey=app.previewSourceKey;Queue(std::move(job),true);}catch(...){}
     }
     SaveSettings();
 }

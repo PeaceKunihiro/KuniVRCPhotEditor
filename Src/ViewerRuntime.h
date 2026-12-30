@@ -54,6 +54,7 @@
 #include <memory>
 #include <unordered_set>
 #include <cmath>
+#include <exception>
 
 using Microsoft::WRL::ComPtr;
 namespace fs = std::filesystem;
@@ -68,7 +69,47 @@ constexpr UINT_PTR ActivityTimer = 3;
 constexpr UINT_PTR RecordTimer=4;
 constexpr int ThumbnailSlots = 2048;
 enum { PathEdit = 101, OpenPath, Browse, History, Placement, Images, Details, MetadataTabs, Options, Bookmarks, EditMetadata, SaveMetadata, CancelMetadata, SearchEdit, SearchButton, Help, PersonSettings, RecordToggle, RecordIndicator, ResetView, SortMenu, HistoryBack, HistoryForward, ViewMenu, CategoryMenu, SearchMode, MyListsMenu };
-struct Job { int kind = 0; unsigned generation = 0, selection = 0; int index = -1; std::wstring path, preserve; unsigned thumbnailGeneration = 0; int width = 128; MetadataEdit edit; std::wstring fingerprint, destination, sourceKey; bool previewImage=true; bool userLoad=true, overwrite=false, autoBackup=true, metadataSearch=false; int backupLimit=10; unsigned searchGeneration=0; std::vector<std::wstring> files; std::vector<BackupCandidate> backups; std::wstring query; std::vector<EditableMetadata> metadata; std::vector<std::wstring> destinations; bool hideFileNames=true; uint64_t updateAttemptUtc=0,updateSuccessUtc=0;
+enum class JobKind {
+    OpenFolder, Thumbnail, ImageInformation, LaunchViewer, SaveMetadata, Preview, Backdrop,
+    Search, Sort, Category, ApplyMdb, RefreshFolder,
+    ListBackups, DeleteBackups, PruneBackups, MigrateBackups, ReadBatch, SaveBatch
+};
+
+enum class JobLane { Image, Thumbnail, Search, FolderRefresh };
+
+constexpr JobLane LaneFor(JobKind kind) {
+    switch (kind) {
+    case JobKind::OpenFolder:
+    case JobKind::ImageInformation:
+    case JobKind::LaunchViewer:
+    case JobKind::SaveMetadata:
+    case JobKind::Preview:
+    case JobKind::Backdrop:
+        return JobLane::Image;
+    case JobKind::Thumbnail:
+        return JobLane::Thumbnail;
+    case JobKind::RefreshFolder:
+        return JobLane::FolderRefresh;
+    case JobKind::Search:
+    case JobKind::Sort:
+    case JobKind::Category:
+    case JobKind::ApplyMdb:
+    case JobKind::ListBackups:
+    case JobKind::DeleteBackups:
+    case JobKind::PruneBackups:
+    case JobKind::MigrateBackups:
+    case JobKind::ReadBatch:
+    case JobKind::SaveBatch:
+        return JobLane::Search;
+    }
+    std::terminate();
+}
+
+constexpr bool IsDisplayJob(JobKind kind) {
+    return kind == JobKind::Search || kind == JobKind::Sort || kind == JobKind::Category;
+}
+
+struct Job { JobKind kind = JobKind::OpenFolder; unsigned generation = 0, selection = 0; int index = -1; std::wstring path, preserve; unsigned thumbnailGeneration = 0; int width = 128; MetadataEdit edit; std::wstring fingerprint, destination, sourceKey; bool previewImage=true; bool userLoad=true, overwrite=false, autoBackup=true, metadataSearch=false; int backupLimit=10; unsigned searchGeneration=0; std::vector<std::wstring> files; std::vector<BackupCandidate> backups; std::wstring query; std::vector<EditableMetadata> metadata; std::vector<std::wstring> destinations; bool hideFileNames=true; uint64_t updateAttemptUtc=0,updateSuccessUtc=0;
     int categoryMode=0; int sortMode=0; int navigationIndex=-1; bool clearSearch=false,diskPrefetch=false,useMdb=false,manualCache=false,manualDisk=false,manualMdb=false; unsigned diskGeneration=0,applyGeneration=0,applyDelayMs=0;int backdropTheme=-1;unsigned backdropThemeRevision=0; std::shared_ptr<std::atomic<bool>> cancelled; int imagePriority=1;
     unsigned folderRefreshRevision=0;
     bool showBackupImages=false;
@@ -79,7 +120,6 @@ struct Job { int kind = 0; unsigned generation = 0, selection = 0; int index = -
 // Pending copies are removed even when a worker result is cancelled or discarded.
 struct BackdropCopy {fs::path path;bool retained=false;~BackdropCopy(){if(!retained&&!path.empty())DeleteFileW(path.c_str());}};
 struct Result { std::shared_ptr<BackdropCopy> backdropCopy; std::vector<std::wstring> directories; Job job; std::vector<std::wstring> files; Pixels pixels; std::wstring text, error; PhotoSummary summary; EditableMetadata editable; std::wstring editError; std::vector<BackupCandidate> backups; int failures=0; bool progress=false,cacheMemory=false,cacheDisk=false,cacheMdb=false; std::vector<EditableMetadata> metadata; std::vector<MdbRow> mdbRows;MdbRecord mdbRecord;std::vector<MdbRecord> personRecords; };
-constexpr int FolderRefreshJob=16;
 struct State {
     HWND shellPane{},shellToggle{};
     int shellCategory=0,settingsSections=63,windowWidth=1280,windowHeight=720;
@@ -246,6 +286,7 @@ bool IsPhotosId(const std::wstring& id);
 HRESULT FindPhotosAppId(std::wstring& id);
 HRESULT ActivatePhotos(const std::wstring& path, std::wstring& detail, HRESULT (*findApp)(std::wstring&) = FindPhotosAppId);
 bool CurrentJob(const Job& job);
+void DeliverJobResult(Result result);
 void Worker(bool thumbnails = false,unsigned workerIndex=0);
 void Select(int index,bool reveal=true);
 void ScheduleSelectionUpdate();

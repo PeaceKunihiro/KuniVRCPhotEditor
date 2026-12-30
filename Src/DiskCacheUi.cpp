@@ -90,8 +90,8 @@ void ScheduleBookmarkPrefetch(){
                 }
             }
             std::lock_guard<std::mutex> lock(app.mutex);
-            if(app.thumbnailActive||std::any_of(app.jobs.begin(),app.jobs.end(),[](auto& j){return j.kind==1;}))return;
-            Job job{1,app.generation,0,-1,app.manualCacheFiles[app.manualCacheCursor],L"",app.thumbnailGeneration,256};
+            if(app.thumbnailActive||std::any_of(app.jobs.begin(),app.jobs.end(),[](auto& j){return j.kind==JobKind::Thumbnail;}))return;
+            Job job{JobKind::Thumbnail,app.generation,0,-1,app.manualCacheFiles[app.manualCacheCursor],L"",app.thumbnailGeneration,256};
             job.diskPrefetch=true;job.manualCache=true;job.diskGeneration=app.diskGeneration;
             job.manualDisk=app.manualCacheDisk;job.manualMdb=false;
             app.manualCacheWaiting=true;app.jobs.push_back(std::move(job));app.wake.notify_all();return;
@@ -100,8 +100,8 @@ void ScheduleBookmarkPrefetch(){
     if(app.closing||app.stopping||app.folderPending||app.saving||app.backupBusy||app.sorting||app.folder.empty()||app.disk.Indexing())return;
     size_t limit=app.disk.PrefetchLimit(app.folder);if(!limit||app.diskPrefetchCount>=limit||app.diskPrefetchCursor>=app.allFiles.size())return;
     std::lock_guard<std::mutex> lock(app.mutex);
-    if(app.thumbnailActive||std::any_of(app.jobs.begin(),app.jobs.end(),[](auto& j){return j.kind==1;}))return;
-    Job job{1,app.generation,0,-1,app.allFiles[app.diskPrefetchCursor++],L"",app.thumbnailGeneration,256};job.diskPrefetch=true;job.diskGeneration=app.diskGeneration;
+    if(app.thumbnailActive||std::any_of(app.jobs.begin(),app.jobs.end(),[](auto& j){return j.kind==JobKind::Thumbnail;}))return;
+    Job job{JobKind::Thumbnail,app.generation,0,-1,app.allFiles[app.diskPrefetchCursor++],L"",app.thumbnailGeneration,256};job.diskPrefetch=true;job.diskGeneration=app.diskGeneration;
     ++app.diskPrefetchCount;app.jobs.push_back(std::move(job));app.wake.notify_all();
 }
 void ShowDiskCacheDialog(const std::function<void(HWND)>& inspect){ShowCacheSettings(1,inspect);}

@@ -1,4 +1,4 @@
-﻿#include "ViewerRuntime.h"
+#include "ViewerRuntime.h"
 #include <chrono>
 #include <limits>
 #include <stdexcept>
@@ -52,14 +52,14 @@ void RunV0420Tests(const fs::path& folder,std::ostream& report){
 
 void RunV0420UiTests(std::ostream& report){
     const unsigned id=std::numeric_limits<unsigned>::max();
-    for(int i=0;i<1000;++i){Result r;r.job.kind=6;r.job.generation=app.generation;r.job.searchGeneration=id;r.progress=true;r.text=std::to_wstring(i);QueueProgress(std::move(r));}
-    {std::lock_guard<std::mutex> lock(app.mutex);size_t count=0;for(const auto& r:app.results)if(r.job.kind==6&&r.job.searchGeneration==id){++count;if(r.text!=L"999"||!r.job.files.empty())throw std::runtime_error("progress did not retain latest lightweight message");}
+    for(int i=0;i<1000;++i){Result r;r.job.kind=JobKind::Search;r.job.generation=app.generation;r.job.searchGeneration=id;r.progress=true;r.text=std::to_wstring(i);QueueProgress(std::move(r));}
+    {std::lock_guard<std::mutex> lock(app.mutex);size_t count=0;for(const auto& r:app.results)if(r.job.kind==JobKind::Search&&r.job.searchGeneration==id){++count;if(r.text!=L"999"||!r.job.files.empty())throw std::runtime_error("progress did not retain latest lightweight message");}
         if(count!=1)throw std::runtime_error("progress queue was not coalesced");
-        Result done;done.job.kind=6;done.job.generation=app.generation;done.job.searchGeneration=id;done.files={L"completed"};app.results.push_back(std::move(done));}
-    Result next;next.job.kind=6;next.job.generation=app.generation;next.job.searchGeneration=id;next.progress=true;next.text=L"latest";QueueProgress(std::move(next));
-    {std::lock_guard<std::mutex> lock(app.mutex);size_t completions=0;for(const auto& r:app.results)if(r.job.kind==6&&r.job.searchGeneration==id&&!r.progress&&r.files==std::vector<std::wstring>{L"completed"})++completions;
+        Result done;done.job.kind=JobKind::Search;done.job.generation=app.generation;done.job.searchGeneration=id;done.files={L"completed"};app.results.push_back(std::move(done));}
+    Result next;next.job.kind=JobKind::Search;next.job.generation=app.generation;next.job.searchGeneration=id;next.progress=true;next.text=L"latest";QueueProgress(std::move(next));
+    {std::lock_guard<std::mutex> lock(app.mutex);size_t completions=0;for(const auto& r:app.results)if(r.job.kind==JobKind::Search&&r.job.searchGeneration==id&&!r.progress&&r.files==std::vector<std::wstring>{L"completed"})++completions;
         if(completions!=1)throw std::runtime_error("coalescing lost completion");
-        app.results.erase(std::remove_if(app.results.begin(),app.results.end(),[&](const auto& r){return r.job.kind==6&&r.job.searchGeneration==id;}),app.results.end());}
+        app.results.erase(std::remove_if(app.results.begin(),app.results.end(),[&](const auto& r){return r.job.kind==JobKind::Search&&r.job.searchGeneration==id;}),app.results.end());}
     report<<"PASS: v0.4.20 progress coalesces 1000 updates and preserves completion\n";
     bool visible=IsWindowVisible(app.window)!=FALSE;ShowWindow(app.window,SW_SHOWNOACTIVATE);
     struct RestoreVisible{bool visible;~RestoreVisible(){if(!visible)ShowWindow(app.window,SW_HIDE);}} restore{visible};

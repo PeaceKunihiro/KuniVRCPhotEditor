@@ -1,4 +1,4 @@
-﻿#include "ViewerRuntime.h"
+#include "ViewerRuntime.h"
 #include "MdbApply.h"
 namespace {
 constexpr int Run=2451,Description=2450,Note=2452,Output=2453;
@@ -59,7 +59,7 @@ void CreateMdbApplyUi(){
 void LayoutMdbApplyUi(RECT page,bool visible){if(!pane)return;if(!visible||!app.mdbEnabled){ShowWindow(pane,SW_HIDE);return;}MoveWindow(pane,page.left,page.top,std::max(1L,page.right-page.left),std::max(1L,page.bottom-page.top),TRUE);ShowWindow(pane,visible&&app.mdbEnabled?SW_SHOW:SW_HIDE);if(visible)SetWindowPos(pane,HWND_TOP,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);ArrangePane();}
 bool MdbApplyBusy(){return pending.active;}
 bool MdbApplyCurrent(const Job& job){return !app.stopping&&job.applyGeneration==token&&job.generation==app.currentGeneration&&job.selection==app.currentSelection;}
-void CancelMdbApply(const std::wstring& reason){if(!pending.active)return;pending.active=false;++token;{std::lock_guard<std::mutex> lock(app.mutex);app.jobs.erase(std::remove_if(app.jobs.begin(),app.jobs.end(),[](auto& j){return j.kind==14;}),app.jobs.end());}if(!reason.empty())message=reason;if(confirmation)EndDialog(confirmation,IDCANCEL);app.wake.notify_all();}
+void CancelMdbApply(const std::wstring& reason){if(!pending.active)return;pending.active=false;++token;{std::lock_guard<std::mutex> lock(app.mutex);app.jobs.erase(std::remove_if(app.jobs.begin(),app.jobs.end(),[](auto& j){return j.kind==JobKind::ApplyMdb;}),app.jobs.end());}if(!reason.empty())message=reason;if(confirmation)EndDialog(confirmation,IDCANCEL);app.wake.notify_all();}
 void RefreshMdbApplyUi(){
     static unsigned shownSelection=UINT_MAX,shownGeneration=UINT_MAX;
     bool selectionChanged=shownSelection!=app.currentSelection||shownGeneration!=app.currentGeneration;
@@ -71,14 +71,14 @@ void RefreshMdbApplyUi(){
 }
 void StartMdbApply(){
     FlushSelectionUpdate();RefreshMdbApplyUi();if(pending.active||!Reason().empty())return;
-    try{Job job{14,app.generation,app.selection,app.selected,app.files[app.selected]};job.sourceKey=MdbRevision(job.path);if(job.sourceKey.empty())throw std::runtime_error("image revision unavailable");job.applyGeneration=++token;job.applyDelayMs=hooks.delayMs;pending={true,job.applyGeneration,job.generation,job.selection,job.path,job.sourceKey};message.clear();Queue(std::move(job));RefreshMdbApplyUi();}catch(...){message=L"画像の変更情報を取得できません。再読み込みしてから実行してください。";RefreshMdbApplyUi();}
+    try{Job job{JobKind::ApplyMdb,app.generation,app.selection,app.selected,app.files[app.selected]};job.sourceKey=MdbRevision(job.path);if(job.sourceKey.empty())throw std::runtime_error("image revision unavailable");job.applyGeneration=++token;job.applyDelayMs=hooks.delayMs;pending={true,job.applyGeneration,job.generation,job.selection,job.path,job.sourceKey};message.clear();Queue(std::move(job));RefreshMdbApplyUi();}catch(...){message=L"画像の変更情報を取得できません。再読み込みしてから実行してください。";RefreshMdbApplyUi();}
 }
 void ReadMdbApply(const Job& job,Result& result){
     for(unsigned elapsed=0;elapsed<job.applyDelayMs&&MdbApplyCurrent(job);elapsed+=10)Sleep(10);if(!MdbApplyCurrent(job))return;
     if(job.sourceKey!=MdbRevision(job.path))throw std::runtime_error("image changed before extraction");auto cached=app.mdb.Read(job.path,-1,false);if(cached.failed)throw std::runtime_error("metadata read failed");result.mdbRecord=PhotoNameInput(ReadPhotoSummary(job.path));result.mdbRecord.path=job.path;result.mdbRecord.revision=job.sourceKey;if(job.sourceKey!=MdbRevision(job.path))throw std::runtime_error("image changed during extraction");
 }
 bool HandleMdbApplyResult(Result& result){
-    if(result.job.kind!=14)return false;auto& job=result.job;if(!pending.active||job.applyGeneration!=pending.ticket)return true;
+    if(result.job.kind!=JobKind::ApplyMdb)return false;auto& job=result.job;if(!pending.active||job.applyGeneration!=pending.ticket)return true;
     if(!MdbApplyCurrent(job)||!SameContext()){CancelMdbApply(L"選択が変更されたため中止しました。");RefreshMdbApplyUi();return true;}
     try{if(!result.error.empty())throw std::runtime_error(winrt::to_string(result.error));if(job.sourceKey!=MdbRevision(job.path))throw std::runtime_error("image changed; reload and retry");app.idNames.Load(AppDataFile(AppDirectory(),L"IdDisplayNames.json"));if(!app.idNames.Error().empty())throw std::runtime_error("name table is protected after a read failure");auto plan=BuildPhotoNamePlan(result.mdbRecord,app.idNames.Snapshot());
         if(plan.changes.empty()){message=L"対応表の変更は不要です。\r\n"+PhotoNamePlanSummary(plan);pending.active=false;RefreshMdbApplyUi();return true;}
