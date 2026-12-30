@@ -72,6 +72,7 @@ constexpr LaunchOption Options[]{
     {L"--stage3-evaluate", Action::Stage3Evaluate, 4},
     {L"--disk-index-test", Action::DiskIndex},
     {L"--stage3-journal-test", Action::Journal},
+    {L"--recording-settings-test", stage3::RecordingSettingsTest},
     {L"--image-viewer-launch-test", Action::ImageViewerLaunch},
     {L"--cache-capacity-test", Action::CacheCapacity},
     {L"--image-decode-test", Action::ImageDecode},

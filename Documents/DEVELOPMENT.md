@@ -10,11 +10,13 @@ v0.31.1は境界ドラッグの配置後、描画抑制の外で親／子を同�
 
 v0.31.2の対象確認はDebugの `--display-reuse-test` を個別実行。仮一覧の画像要求抑止、検索→分類のソート1回、表示済みスロット再利用、画像変更・古い結果・取消を確認する。ログはself-test-data/display-reuse-result.txt。[実装記録](DISPLAY_REUSE_IMPLEMENTATION.md)。全体試験には自動追加していない。
 
-現行ソースはv0.34.9、最新のStable収録版はv0.34.2です。初の正式版は保留中です。[リファクタリング案](REFACTORING_PLAN.md) · [候補版の移行確認記録](UPDATELOG.md#v100候補)
+現行ソースはv0.34.10、最新のStable収録版はv0.34.2です。初の正式版は保留中です。[リファクタリング案](REFACTORING_PLAN.md) · [候補版の移行確認記録](UPDATELOG.md#v100候補)
 
 起動時の `--` オプションは一度だけ判定します。未認識のオプション、引数の過不足、必須引数の空欄は、設定読込み前に終了コード2と診断を返します。個別試験オプションとログ名は試験対応ビルドで維持します。
 
 配布用Releaseは試験本体と試験専用引数を含みません。個別試験にはDebug、または `build.cmd Release TestBuild` で生成する最適化済みの `x64/Release/KuniVRCPhotEditor_vN.M.X-tests.exe` を使います。`verify.cmd Release` は試験用EXEを選びます。試験用Releaseの製品名は `KuniVRCPhotEditor Test` です。自己更新とマイリスト画像デコードに使う内部コマンド、および画面から使うOCRのテストキャプチャは配布用にも含まれます。
+
+人物記録の設定画面と監視・バックアップだけを確認するときは `--recording-settings-test` を使います。ジャーナルの容量超過や復旧は `--stage3-journal-test` で確認できます。
 
 v0.34.6以降の開発用試験は毎回 `self-test-data/r-<PID>-<時刻>` に隔離します。古い試験記録に出てくる固定パスは当時の配置です。EXEの標準出力は今回のフォルダーを返し、詳細ログと `test-result.txt` がそこに保存されます。結果は成功0、失敗1、試験全体のスキップ3です。明示的なパスを受け取る `--stage3-evaluate` の詳細レポートは指定先に出力します。
 

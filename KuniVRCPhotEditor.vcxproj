@@ -318,4 +318,11 @@
     <ClCompile Include="Src\ViewerImageGrid.cpp" />
     <ClInclude Include="Src\ViewerImageGrid.h" />
   </ItemGroup>
+
+  <ItemGroup>
+    <ClCompile Include="Src\MyListPlayer.cpp" />
+    <ClInclude Include="Src\MyListPlayer.h" />
+    <ClCompile Include="Src\RecordingSettingsUi.cpp" />
+    <ClInclude Include="Src\PhotoMonitorInternal.h" />
+  </ItemGroup>
 </Project>

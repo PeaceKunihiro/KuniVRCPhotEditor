@@ -43,6 +43,9 @@ bool SeparateFolders(const std::filesystem::path& input,const std::filesystem::p
 void EvaluateReferences(const std::filesystem::path& log,const std::filesystem::path& photos,const std::filesystem::path& samples,std::ostream& report);
 void RunJournalTests(const std::filesystem::path& directory,std::ostream& report);
 void RunMonitorTests(const std::filesystem::path& directory,std::ostream& report);
+#ifdef KUNI_ENABLE_TESTS
+int RecordingSettingsTest();
+#endif
 void ShowMonitorDialog();std::wstring MonitorStatus();void Shutdown();void RunTests(const std::filesystem::path& directory,std::ostream& report);
 bool RecordingOcr();bool Stopping();void RequestStop();
 bool Recording();void ToggleRecording();void AutoTick();

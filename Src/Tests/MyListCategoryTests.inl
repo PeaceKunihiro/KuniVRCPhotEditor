@@ -36,7 +36,7 @@ void CategoryUiTest(const fs::path& photo,std::ostream& report){
   ToggleEditing();check(!Editing()&&IsWindowVisible(app.list)&&app.mylistView,"OFF keeps normal thumbnails visible");
   for(int control:{ImageActions,PlayActions,ZipActions,Settings})check(IsWindowVisible(GetDlgItem(h,control))&&IsWindowEnabled(GetDlgItem(h,control)),"OFF manager retains common action button");
   ListView_SetItemState(app.list,0,LVIS_SELECTED|LVIS_FOCUSED,LVIS_SELECTED|LVIS_FOCUSED);check(Selection(*s).size()==1&&Selection(*s)[0].list==id,"OFF image actions use selection from normal list");
-  SendMessageW(h,WM_COMMAND,Play,0);check(s->playing&&s->separate&&IsWindowVisible(s->separate),"OFF playback command opens existing image display window");
+  SendMessageW(h,WM_COMMAND,Play,0);check(s->player.playing&&s->player.separate&&IsWindowVisible(s->player.separate),"OFF playback command opens existing image display window");
   ToggleEditing();GuiShellSelect(3);check(pixel()==ThemeBackground(),"leaving category suspends editing highlight");GuiShellSelect(2);
   app.shellCollapsed=true;::Layout();check(pixel()==ThemeBackground(),"collapsed category suspends editing highlight");app.shellCollapsed=false;::Layout();
   ToggleEditing();auto count=s->store->Lists().size();Show(app.window,{}, {},true);check(s->createSelected&&Editing(),"new-list entry reuses the active controller as an editable draft");ToggleEditing();check(!Editing()&&!s->createSelected&&s->store->Lists().size()==count,"leaving a draft restores OFF controls without creating an empty list");

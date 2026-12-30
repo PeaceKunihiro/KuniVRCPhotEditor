@@ -37,4 +37,11 @@
     <ClCompile Include="Src\ViewerImageGrid.cpp"><Filter>ソース ファイル</Filter></ClCompile>
     <ClInclude Include="Src\ViewerImageGrid.h"><Filter>ヘッダー ファイル</Filter></ClInclude>
   </ItemGroup>
+
+  <ItemGroup>
+    <ClCompile Include="Src\MyListPlayer.cpp"><Filter>ソース ファイル</Filter></ClCompile>
+    <ClInclude Include="Src\MyListPlayer.h"><Filter>ヘッダー ファイル</Filter></ClInclude>
+    <ClCompile Include="Src\RecordingSettingsUi.cpp"><Filter>ソース ファイル</Filter></ClCompile>
+    <ClInclude Include="Src\PhotoMonitorInternal.h"><Filter>ヘッダー ファイル</Filter></ClInclude>
+  </ItemGroup>
 </Project>

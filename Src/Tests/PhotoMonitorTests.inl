@@ -71,4 +71,32 @@ void RunMonitorTests(const fs::path& directory,std::ostream& report){
     }
 
 }
-void RunMonitorUiTests(const fs::path& folder,std::ostream& report,const std::function<void(HWND)>& capture){auto previous=testDataRoot;auto priorOpen=monitorDialogOpen;struct Restore{fs::path path;bool open;~Restore(){testDataRoot=path;monitorDialogOpen=open;}}restore{previous,priorOpen};testDataRoot=folder/L"v048-ui-settings";fs::create_directories(testDataRoot);monitorDialogOpen=true;DialogState d;d.fixture=true;d.capture=capture;d.config.logFolder=d.config.photoFolder=folder.wstring();auto priorHigh=person_ocr::GetSettings().showHighPrecision;struct Template{DLGTEMPLATE dialog;WORD menu,cls,title;}t{{WS_POPUP|WS_CAPTION|WS_SYSMENU|DS_MODALFRAME|DS_CENTER,0,0,0,0,350,270},0,0,0};DialogBoxIndirectParamW(GetModuleHandleW(nullptr),&t.dialog,app.window,Dialog,reinterpret_cast<LPARAM>(&d));SetHighPrecisionVisible(priorHigh);if(!d.fixtureOk)throw std::runtime_error("v0.4.8 ID settings UI defaults/save");report<<"PASS: v0.4.8 person settings checkbox defaults and save roundtrip\n";}
+void RunMonitorUiTests(const fs::path& folder, std::ostream& report, const std::function<void(HWND)>& capture) {
+    struct Restore {
+        fs::path path;
+        ~Restore() { testDataRoot = std::move(path); }
+    } restore{testDataRoot};
+    testDataRoot = folder / L"v048-ui-settings";
+    fs::create_directories(testDataRoot);
+    CheckRecordingSettingsDialog(folder, capture);
+    report << "PASS: recording settings checkbox defaults and save roundtrip\n";
+}
+
+int RecordingSettingsTest() {
+    const auto root = AppDirectory();
+    TestReport report(root / L"recording-settings-result.txt");
+    try {
+        RunMonitorUiTests(root, report, [](HWND) {});
+        WriteTestImage(root / L"xmp-日本語.png");
+        WriteTestImage(root / L"sample.jpg");
+        WriteTestImage(root / L"writer-alpha.png");
+        const auto fixture = root / L"monitor-check";
+        fs::create_directories(fixture);
+        RunMonitorTests(fixture, report);
+        report << "ALL PASSED\n";
+        return 0;
+    } catch (const std::exception& error) {
+        report << "FAIL: " << error.what() << '\n';
+        return 1;
+    }
+}
