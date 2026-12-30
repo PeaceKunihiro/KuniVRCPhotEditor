@@ -4,8 +4,8 @@ VRChatの写真を閲覧・整理し、メタデータを編集するWindows用�
 
 | 版 | 利用案内 |
 | --- | --- |
-| **開発版 v0.34.3** | 現行ソースの機能と操作は[利用ガイド](Documents/USER_GUIDE.md)を参照 |
-| **Stable収録版 v0.30.0** | [v0.30.0のEXE](Stable/KuniVRCPhotEditor_v0.30.0.exe)を収録。起動と基本操作は[Stableの簡易手順](Stable/readme.md)を参照 |
+| **開発版 v1.0.0候補** | v0.34.3と同じ機能。操作と0.xからの手動移行は[利用ガイド](Documents/USER_GUIDE.md)を参照 |
+| **Stable収録版 v0.34.2** | [v0.34.2のEXE](Stable/KuniVRCPhotEditor_v0.34.2.exe)を収録。[Stableの簡易手順](Stable/readme.md)はv0.30.0向け |
 
 ## 初めて使う
 
@@ -16,7 +16,7 @@ VRChatの写真を閲覧・整理し、メタデータを編集するWindows用�
 
 設定はEXE配下の `Data/settings.json` に保存されます。ReleaseにはWebPデコーダーが組み込まれており、OCRにはWindowsの対応言語モデルが必要です。配布時は `THIRD_PARTY_NOTICES.md`、`libwebp-COPYING.txt`、`libwebp-PATENTS.txt` を同梱します。ライセンスは［設定］→［ヘルプ・バージョン情報］→［ライセンス情報…］で確認できます。
 
-## 開発版 v0.34.3でできること
+## 開発版 v1.0.0候補でできること
 
 - PNG／JPEG／WebPのサムネイル閲覧、プレビュー、メタデータ編集、検索、MDB分類。
 - フォルダーへ追加した画像の自動表示、マイリスト、画像一覧の右クリックからのスライドショウ。
@@ -28,7 +28,7 @@ VRChatの写真を閲覧・整理し、メタデータを編集するWindows用�
 
 ## GUIサンプル（v0.30.0）
 
-v0.31.0ではカテゴリ内の操作を見出しと可変列で整理し、アイコンにカテゴリ名を併記しました。[変更内容と確認範囲](Documents/GUI_REDESIGN_IMPLEMENTATION.md)を参照してください。以下は差し替え保留のv0.30.0参考実画面で、同版のStable収録版の参考にも使えます。表示は撮影時の設定によります。ファイル画面のアドレス欄はぼかしています。
+v0.31.0ではカテゴリ内の操作を見出しと可変列で整理し、アイコンにカテゴリ名を併記しました。[変更内容と確認範囲](Documents/GUI_REDESIGN_IMPLEMENTATION.md)を参照してください。以下は差し替え保留のv0.30.0参考実画面です。表示は撮影時の設定によります。ファイル画面のアドレス欄はぼかしています。
 
 ![v0.30.0 ファイルカテゴリ・通常表示（アドレス欄をぼかし処理）](Images/gui-v0.30.0/file-path-blurred.png)
 

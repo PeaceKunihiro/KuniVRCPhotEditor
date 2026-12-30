@@ -10,7 +10,7 @@ v0.31.1は境界ドラッグの配置後、描画抑制の外で親／子を同�
 
 v0.31.2の対象確認はDebugの `--display-reuse-test` を個別実行。仮一覧の画像要求抑止、検索→分類のソート1回、表示済みスロット再利用、画像変更・古い結果・取消を確認する。ログはself-test-data/display-reuse-result.txt。[実装記録](DISPLAY_REUSE_IMPLEMENTATION.md)。全体試験には自動追加していない。
 
-現行ソースはv0.34.3、Stable収録版はv0.30.0です。Stableへの収録はユーザーが実施。起動案内は[Stableの簡易手順](../Stable/readme.md)を参照してください。
+現行ソースはv1.0.0候補（v0.34.3ベース）、最新のStable収録版はv0.34.2です。Stableへの収録はユーザーが判断します。[候補版の移行確認](UPDATELOG.md#v100候補)を参照してください。
 
 サムネイル上限・メモリ警告の対象確認はDebugの `--thumbnail-limit-test` を個別実行します。ログは `self-test-data/thumbnail-limit-result.txt` です。[判定条件と確認範囲](THUMBNAIL_LIMIT_AND_MEMORY_PLAN.md)
 
