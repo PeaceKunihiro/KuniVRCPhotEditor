@@ -38,6 +38,9 @@ void RunV0513UiTests(const fs::path& root,std::ostream& report){
     make(L"wide.png",1800,900,GUID_ContainerFormatPng);make(L"portrait.jpg",900,1800,GUID_ContainerFormatJpeg);
     {std::ofstream file(folder/L"transparent.webp",std::ios::binary);file.write(reinterpret_cast<const char*>(LosslessWebP),sizeof(LosslessWebP));}
     app.layout=L"right";app.categoryMode=0;app.sortMode=0;app.mdbEnabled=false;app.appliedQuery.clear();app.autoThumbnails=false;
+    const int previousCategory = app.shellCategory;
+    TabCtrl_SetCurSel(app.metadataTabs, 0);
+    GuiShellSelect(4);
     OpenFolder(folder.wstring());wait([&]{return !app.folderPending;});
     auto select=[&](const wchar_t* file){auto i=std::find(app.files.begin(),app.files.end(),(folder/file).wstring());check(i!=app.files.end(),"v0513 fixture in list");Select(int(i-app.files.begin()),false);wait([&]{return app.previewDedicated;});};
     MoveWindow(app.preview,0,0,600,400,FALSE);select(L"wide.png");
@@ -60,6 +63,6 @@ void RunV0513UiTests(const fs::path& root,std::ostream& report){
     MoveWindow(app.preview,0,0,600,400,FALSE);select(L"wide.png");
     app.layout=L"none";MoveWindow(app.preview,0,0,1400,900,FALSE);LoadOriginalPreview();check(!app.previewOriginalRequested,"v0513 hidden side view does not request original");
     app.layout=L"right";LoadOriginalPreview();auto oldJob=Job{5,app.generation,app.selection,app.selected,app.files[app.selected],L""};Select(-1,false);check(!CurrentJob(oldJob)&&app.previewPixels.data.empty()&&!app.previewOriginal,"v0513 deselection cancels old preview work and releases pixels");
-    ResetViewer();app.layout=L"right";Layout();report<<"v0513 preview cases complete\n";
+    ResetViewer();app.layout=L"right";GuiShellSelect(previousCategory);report<<"v0513 preview cases complete\n";
 }
 int PreviewTest(){auto root=AppDirectory();TestReport report(root/L"v0513-result.txt");try{RunV0513UiTests(root,report);report<<"ALL PASSED\n";return 0;}catch(const std::exception& e){report<<"FAIL: "<<e.what()<<std::endl;return 1;}}

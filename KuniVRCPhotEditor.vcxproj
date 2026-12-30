@@ -309,4 +309,13 @@
   <ItemGroup>
     <ClInclude Include="Src\Tests\*.inl" />
   </ItemGroup>
+
+  <ItemGroup>
+    <ClCompile Include="Src\ViewerConfiguration.cpp" />
+    <ClInclude Include="Src\ViewerConfiguration.h" />
+    <ClCompile Include="Src\ViewerImageInformation.cpp" />
+    <ClInclude Include="Src\ViewerImageInformation.h" />
+    <ClCompile Include="Src\ViewerImageGrid.cpp" />
+    <ClInclude Include="Src\ViewerImageGrid.h" />
+  </ItemGroup>
 </Project>

@@ -29,7 +29,7 @@ bool MatchesSearch(const Job& job,const std::wstring& file,IWICImagingFactory* f
             ComPtr<IWICMetadataQueryReader> reader;
             if(SUCCEEDED(decoder->GetMetadataQueryReader(&reader))){
                 int count=0;bool unsupported=false,failed=false;
-                Metadata(reader.Get(),L"",metadata,0,count,unsupported,failed);
+                ReadWicMetadata(reader.Get(),L"",metadata,0,count,unsupported,failed);
             }
         }
     }
@@ -148,67 +148,6 @@ void CancelSearch(){
     SetWindowTextW(app.searchButton,L"検索");EnableWindow(app.list,TRUE);if(busy){SaveSettings(false);StopActivity();SetTimer(app.window,ThumbnailTimer,30,nullptr);}UpdateEditorControls();UpdateMdbDisplayPriority();app.wake.notify_all();
 }
 void StartSearch(const std::wstring& query,const std::wstring& preserve){FlushSelectionUpdate();if(app.folder.empty()||app.folderPending||app.saving||app.backupBusy)return;if(!GuardTransition([query,preserve]{StartSearch(query,preserve);}))return;auto category=app.categoryMode;CancelSearch();app.categoryMode=category;Job job{6,app.generation};job.query=query;job.metadataSearch=app.metadataSearch;job.useMdb=app.mdbEnabled;for(auto& file:app.allFiles)if(ShowImage(file))job.files.push_back(file);job.searchGeneration=app.searchGeneration;job.preserve=!preserve.empty()?preserve:app.selected>=0?app.files[app.selected]:L"";app.searchQuery=query;app.searching=true;app.mdb.SetDisplayBusy(true);UpdateEditorControls();SetWindowTextW(app.searchButton,L"中止");Queue(std::move(job));Counts(L"検索中…");}
-void CommitDisplay(std::vector<std::wstring> files,const std::wstring& preserve,bool keepView,bool reuseThumbnails,int sortedMode){
-    CaptureCategoryState();
-    if(app.categoryMode&&app.mdbEnabled&&!app.categoryCommitting&&!files.empty()){
-        // Preserve the existing transition/selection behavior without decoding the temporary flat list.
-        {struct Guard{bool committing=app.categoryCommitting,deferred=app.deferThumbnails;Guard(){app.categoryCommitting=true;app.deferThumbnails=true;}~Guard(){app.categoryCommitting=committing;app.deferThumbnails=deferred;}} guard;
-         app.mdbRows.clear();CommitDisplay(files,preserve,false,true);}
-        app.restoreSelection=SelectedFiles();StartCategory(files,preserve,sortedMode);return;
-    }
-    if(!app.categoryCommitting)app.mdbRows.clear();app.mdbSelectionChanges.clear();
-    files.erase(std::remove_if(files.begin(),files.end(),[](auto& path){return app.folderItems.count(path)||!ShowImage(path);}),files.end());
-    if(!app.mylistView&&!app.folder.empty())files.insert(files.begin(),app.directories.begin(),app.directories.end());
-    std::wstring anchor;
-    int anchorY=0;
-    std::unordered_multimap<std::wstring,std::pair<int,std::wstring>> retained;
-    size_t slotCount=0;
-    if(keepView){
-        RECT client{};GetClientRect(app.list,&client);
-        int closest=INT_MAX;
-        for(int i=ListView_GetNextItem(app.list,-1,LVNI_VISIBLEONLY);i>=0&&i<int(app.files.size());i=ListView_GetNextItem(app.list,i,LVNI_VISIBLEONLY)){
-            RECT bounds{},intersection{};
-            if(!ListView_GetItemRect(app.list,i,&bounds,LVIR_BOUNDS)||!IntersectRect(&intersection,&client,&bounds)||bounds.top>=closest)continue;
-            closest=bounds.top;anchor=app.files[i];anchorY=bounds.top;
-        }
-    }
-    if(keepView||reuseThumbnails){
-        slotCount=app.slotOwners.size();
-        for(int slot=0;slot<int(slotCount);++slot){
-            int owner=app.slotOwners[slot];
-            if(owner<0||owner>=int(app.files.size())||!app.thumbnailDone[owner]||app.thumbnailFailed[owner]||app.thumbnailKeys[owner].empty())continue;
-            try{if(app.thumbnailKeys[owner]==ThumbnailCache::Key(app.files[owner]))retained.emplace(app.files[owner],std::make_pair(slot,app.thumbnailKeys[owner]));}catch(...){} // Changed/missing sources must be requested again.
-        }
-    }
-    ++app.thumbnailGeneration;app.currentThumbnailGeneration=app.thumbnailGeneration;
-    app.updatingSelection=true;
-    if(keepView)SendMessageW(app.list,WM_SETREDRAW,FALSE,0);
-    ListView_EnableGroupView(app.list,FALSE);ListView_RemoveAllGroups(app.list);ListView_DeleteAllItems(app.list);Select(-1);app.files=std::move(files);app.loaded=0;ResetThumbnailTracking();
-    if(keepView||reuseThumbnails)app.slotOwners.resize(slotCount,-1);
-    auto placeholder=Thumbnail({},app.activeThumbnailWidth);ImageList_Replace(app.thumbs,0,placeholder,nullptr);DeleteObject(placeholder);
-    int selected=-1;SendMessageW(app.list,WM_SETREDRAW,FALSE,0);
-    int anchorIndex=-1;
-    for(int i=0;i<static_cast<int>(app.files.size());++i){
-        const auto& path=app.files[i];
-        auto name=fs::path(path).filename().wstring();
-        auto saved=retained.find(path);
-        LVITEMW item{};item.mask=LVIF_TEXT|LVIF_IMAGE;item.iItem=i;item.iImage=saved==retained.end()?0:saved->second.first+1;item.pszText=name.data();
-        if(ListView_InsertItem(app.list,&item)>=0&&saved!=retained.end()){
-            int slot=saved->second.first;app.itemSlots[i]=slot;app.slotOwners[slot]=i;
-            app.thumbnailKeys[i]=std::move(saved->second.second);app.thumbnailDone[i]=true;++app.loaded;
-            retained.erase(saved);
-        }
-        if(Same(path,preserve))selected=i;
-        if(anchorIndex<0&&!anchor.empty()&&path==anchor)anchorIndex=i;
-    }
-    SetupMdbGroups();SendMessageW(app.list,WM_SETREDRAW,TRUE,0);ArrangeImages();InvalidateRect(app.list,nullptr,TRUE);Counts(app.files.empty()?L"該当する画像がありません":L"サムネイル読込み中");if(selected>=0){ListView_SetItemState(app.list,selected,LVIS_SELECTED|LVIS_FOCUSED,LVIS_SELECTED|LVIS_FOCUSED);if(!keepView&&!app.categoryMode)ListView_EnsureVisible(app.list,selected,FALSE);}if(!app.restoreSelection.empty()){auto restore=std::move(app.restoreSelection);app.restoreSelection.clear();app.updatingSelection=true;int focus=-1;auto key=[](std::wstring path){if(!path.empty())CharLowerBuffW(path.data(),static_cast<DWORD>(path.size()));return path;};std::unordered_set<std::wstring> selectedPaths;for(auto& path:restore)selectedPaths.insert(key(path));for(int i=0;i<static_cast<int>(app.files.size());++i)if(selectedPaths.count(key(app.files[i]))){ListView_SetItemState(app.list,i,LVIS_SELECTED,LVIS_SELECTED);if(focus<0||Same(app.files[i],preserve))focus=i;}app.updatingSelection=false;if(focus>=0){ListView_SetItemState(app.list,focus,LVIS_FOCUSED,LVIS_FOCUSED);ListView_SetSelectionMark(app.list,focus);Select(focus,false);}}app.updatingSelection=false;app.mdbSelectionChanges.clear();app.selectionPending=false;app.selectionCountsDirty=true;
-    if(anchorIndex>=0){
-        ListView_EnsureVisible(app.list,anchorIndex,FALSE);
-        RECT bounds{};
-        if(ListView_GetItemRect(app.list,anchorIndex,&bounds,LVIR_BOUNDS))ListView_Scroll(app.list,0,bounds.top-anchorY);
-    }
-    int focus=ListView_GetNextItem(app.list,-1,LVNI_FOCUSED);if(focus>=0&&app.selected!=focus)Select(focus,false);ScheduleThumbnails();
-}
 void SearchWorker(){WorkerLifetime lifetime;auto initialized=RoInitialize(RO_INIT_MULTITHREADED);ComPtr<IWICImagingFactory> factory;CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&factory));
     while(!app.stopping){Job job;{std::unique_lock<std::mutex> lock(app.mutex);auto next=[&]{
         auto foreground=std::find_if(app.jobs.begin(),app.jobs.end(),[](const Job& j){return j.kind>=6&&j.kind!=FolderRefreshJob;});
@@ -259,6 +198,3 @@ void RequestSort(int mode){
 }
 
 // Narrow integration check for display reuse; synthetic input and DB only.
-#ifdef KUNI_ENABLE_TESTS
-#include "Tests/DisplayReuseTests.inl"
-#endif

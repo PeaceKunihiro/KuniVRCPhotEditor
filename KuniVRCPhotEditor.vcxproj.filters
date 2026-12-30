@@ -28,4 +28,13 @@
     <ClCompile Include="Src\PerformanceTests.cpp" />
   </ItemGroup>
   <ItemGroup><ClCompile Include="Src\MyListGrid.cpp"/><ClInclude Include="Src\MyListGrid.h"/></ItemGroup>
-<ItemGroup><ClInclude Include="Src\CacheCapacity.h"><Filter>ヘッダー ファイル</Filter></ClInclude></ItemGroup><ItemGroup><ClCompile Include="Src\PhotosLauncherTests.cpp"><Filter>ソース ファイル</Filter></ClCompile><ClInclude Include="Src\PhotosLauncher.h"><Filter>ヘッダー ファイル</Filter></ClInclude></ItemGroup><ItemGroup><ClCompile Include="Src\ThumbnailRecoveryTests.cpp"><Filter>ソース ファイル</Filter></ClCompile><ClInclude Include="Src\FolderRefresh.inl"><Filter>ヘッダー ファイル</Filter></ClInclude><ClInclude Include="Src\ThumbnailFlow.inl"><Filter>ヘッダー ファイル</Filter></ClInclude></ItemGroup><ItemGroup><ClInclude Include="Src\DiskThumbnailIndex.inl"><Filter>ヘッダー ファイル</Filter></ClInclude></ItemGroup></Project>
+<ItemGroup><ClInclude Include="Src\CacheCapacity.h"><Filter>ヘッダー ファイル</Filter></ClInclude></ItemGroup><ItemGroup><ClCompile Include="Src\PhotosLauncherTests.cpp"><Filter>ソース ファイル</Filter></ClCompile><ClInclude Include="Src\PhotosLauncher.h"><Filter>ヘッダー ファイル</Filter></ClInclude></ItemGroup><ItemGroup><ClCompile Include="Src\ThumbnailRecoveryTests.cpp"><Filter>ソース ファイル</Filter></ClCompile><ClInclude Include="Src\FolderRefresh.inl"><Filter>ヘッダー ファイル</Filter></ClInclude><ClInclude Include="Src\ThumbnailFlow.inl"><Filter>ヘッダー ファイル</Filter></ClInclude></ItemGroup><ItemGroup><ClInclude Include="Src\DiskThumbnailIndex.inl"><Filter>ヘッダー ファイル</Filter></ClInclude></ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="Src\ViewerConfiguration.cpp"><Filter>ソース ファイル</Filter></ClCompile>
+    <ClInclude Include="Src\ViewerConfiguration.h"><Filter>ヘッダー ファイル</Filter></ClInclude>
+    <ClCompile Include="Src\ViewerImageInformation.cpp"><Filter>ソース ファイル</Filter></ClCompile>
+    <ClInclude Include="Src\ViewerImageInformation.h"><Filter>ヘッダー ファイル</Filter></ClInclude>
+    <ClCompile Include="Src\ViewerImageGrid.cpp"><Filter>ソース ファイル</Filter></ClCompile>
+    <ClInclude Include="Src\ViewerImageGrid.h"><Filter>ヘッダー ファイル</Filter></ClInclude>
+  </ItemGroup>
+</Project>

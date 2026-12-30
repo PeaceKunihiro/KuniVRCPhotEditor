@@ -29,6 +29,8 @@ void RetryThumbnailRegistration(const Job& job){
         SetTimer(app.window,ThumbnailTimer,60,nullptr);
     }else{MarkThumbnailFailure(job.index);Counts(L"サムネイルの一覧登録に3回失敗しました。画像欄の表示エラーを確認してください。");ThumbnailCompletionStatus();}
 }
+}
+
 void AcceptThumbnailResult(Result& result){
     auto& job=result.job;
     if(!OwnThumbnailRequest(job))return;
@@ -70,5 +72,4 @@ void AcceptThumbnailResult(Result& result){
     if(retried){app.dirtyImageLabels.push_back(job.index);ArrangeImages();}
     if(SidePreviewEnabled()&&job.index==app.selected&&!app.previewDedicated){++app.previewRevision;app.previewPixels=std::move(result.pixels);perf::Retain(app.previewPixels);InvalidateRect(app.preview,nullptr,TRUE);UpdateEditorControls();}
     ThumbnailCompletionStatus();
-}
 }

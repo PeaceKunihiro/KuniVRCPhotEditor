@@ -4,6 +4,9 @@
 #endif
 #define NOMINMAX
 #include "MetadataModel.h"
+#include "ViewerImageGrid.h"
+#include "ViewerImageInformation.h"
+#include "ViewerConfiguration.h"
 #include "UiFont.h"
 #include "Backdrop.h"
 #include "UiRepaint.h"
@@ -214,8 +217,6 @@ int ThumbnailRecoveryTest();
 void LaunchSelectedPhotos();
 void RequestPhotos(int index);
 Pixels DisplayedThumbnail(int index);
-INT_PTR ShowCacheLimitDialog(int& mb);
-void RefreshSummaryLinks();
 HWND AppControl(int);HWND SideHit(POINT);
 bool SidePreviewEnabled();void CreateSideView();void LayoutSideView(bool final=false);void RunSideRedrawTests(std::ostream&);void RunGuiRedesignTests(const fs::path&,std::ostream&);bool SideWheel(HWND,WPARAM,LPARAM);void ResetSideScroll();void EnsureSideVisible(HWND);
 void ShowFontDialog(const std::function<void(HWND)>& inspect={});void SetAppFont(const std::wstring&,int,bool persist=true);
@@ -226,7 +227,6 @@ void ScheduleOriginalPreview();
 void LoadOriginalPreview();
 void RunV0513UiTests(const fs::path&,std::ostream&);
 int PreviewTest();
-void ShowSummary(const PhotoSummary& summary, const std::wstring& message = L"");
 std::wstring ErrorText(HRESULT hr);
 std::wstring Text(HWND control);
 void Status(const std::wstring& message);
@@ -239,15 +239,8 @@ void Counts(const std::wstring& message = L"");
 bool Same(const std::wstring& a, const std::wstring& b);
 std::wstring Normalize(const std::wstring& value);
 void RefreshHistory();
-int ReadThumbnailWidth(const JsonObject& object);
-void LoadSettings();
-ViewerSettings CaptureViewerSettings();
-bool SaveSettings(bool notify=true);
 void ToggleFileNames();
 std::wstring FolderPickerStart();
-Pixels Decode(IWICImagingFactory* factory, IWICBitmapFrameDecode* frame, UINT maxWidth, UINT maxHeight);
-void Metadata(IWICMetadataQueryReader* reader, const std::wstring& prefix, std::wstring& output, int depth, int& count, bool& unsupported, bool& failed);
-std::wstring Info(IWICBitmapDecoder* decoder, IWICBitmapFrameDecode* frame, const std::wstring& path);
 void Queue(Job job, bool priority = false);
 bool IsPhotosId(const std::wstring& id);
 HRESULT FindPhotosAppId(std::wstring& id);
@@ -270,29 +263,13 @@ std::wstring QuickHelpText();
 void ShowQuickHelp(const std::function<void(HWND)>& inspect = {});
 void OpenFolder(const std::wstring& path, bool reload = false, const std::wstring& preserveOverride = L"",bool userLoad=true,int navigationIndex=-1);
 HBITMAP Thumbnail(const Pixels& pixels, int width = 128);
-void UpdateThumbnailSpacing();
-void ArrangeImages();
-void ResetThumbnailTracking();
-void ScheduleThumbnails();
-size_t ImageListBytes(HIMAGELIST images);
-HIMAGELIST CreateThumbnails(int width, int& slots, size_t& retained);
-void ApplyThumbnailSize(bool force = false,int newBudgetMB=0);
-HIMAGELIST CreateThumbnailsForBudget(int width,int mb,int& slots,size_t& retained);
-void InstallThumbnails(HIMAGELIST images,int slots,size_t retained);
-int WheelThumbnailWidth(int width, int& remainder, int delta);
-LRESULT CALLBACK ImagesProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam, UINT_PTR id, DWORD_PTR);
 void Results();
 void Layout();
-void LayoutSimple();
-LRESULT CALLBACK SimpleProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
-LRESULT CALLBACK SummaryValueProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam, UINT_PTR id, DWORD_PTR);
 LRESULT CALLBACK PreviewProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
 void BrowseFolder();
 void LoadAddress(const std::wstring& address);
 bool AddBookmark(const std::wstring& address);
 void RemoveBookmark(size_t index);
-INT_PTR CALLBACK CacheDialog(HWND dialog, UINT message, WPARAM wparam, LPARAM lparam);
-void ChangeCacheLimit(int mb);
 void RunThumbnailLimitChecks(std::ostream& report);
 void ToggleHistorySaving();
 HMENU BuildOptionsMenu();
@@ -301,7 +278,6 @@ HMENU BuildBookmarkMenu();
 void BookmarkMenu();
 HWND Control(LPCWSTR type, LPCWSTR text, DWORD style, int id);
 LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
-void UpdateEditorControls(const MetadataEdit* snapshot=nullptr,const std::wstring* validation=nullptr);
 void StartSave();
 bool GuardTransition(std::function<void()> action,bool replaceSort=false);
 int SelfTest();
@@ -313,7 +289,6 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command, int show);
 void SearchWorker();
 void StartSearch(const std::wstring& query,const std::wstring& preserve=L"");
 void CancelSearch();
-void CommitDisplay(std::vector<std::wstring> files,const std::wstring& preserve,bool keepView=false,bool reuseThumbnails=false,int sortedMode=-1);
 void RunDisplayReuseTests(const fs::path&,std::ostream&);
 bool BrowserImageExtension(const fs::path&);
 bool SearchContains(const std::wstring& text,const std::wstring& query);
@@ -374,8 +349,6 @@ int UpdateDialogTest();
 int LicenseDialogTest();
 
 int ThumbnailHeight(int);
-HWND CreateImageGrid(HWND parent,int id,bool sharedImages=false);
-void SetImageGridSpacing(HWND,int width,bool hideNames,int extraLines=0);
 void CreateRecordingTooltip();
 void UpdateRecordingTooltip(bool recording,bool enabled);
 bool RecordingTooltipNotify(NMHDR*);
@@ -386,7 +359,6 @@ void DrawTileSelection(HDC,int);
 
 int BookmarkCacheTest();
 
-void UpdateMdbDisplayPriority();
 void ConfigureMdb();void ShowMdbDialog(const std::function<void(HWND)>& inspect = {});void MdbTick();
 void RequestCategory(int);void StartCategory(const std::vector<std::wstring>&,const std::wstring&,int sortedMode=-1);void RunCategory(const Job&,Result&);
 void BuildPersonView(const std::vector<MdbRecord>&,const IdNameTable&,const std::wstring&,Result&,const std::function<bool()>& active={});
