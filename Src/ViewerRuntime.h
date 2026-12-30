@@ -1,4 +1,5 @@
 #pragma once
+#include "TestSupport.h"
 #define NOMINMAX
 #include "MetadataModel.h"
 #include "UiFont.h"

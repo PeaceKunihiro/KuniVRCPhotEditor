@@ -14,7 +14,7 @@ void WriteRecoveryImage(IWICImagingFactory* factory,const fs::path& path,const G
 }
 int DiskStartupTest(){
     auto root=AppDirectory();
-    std::ofstream report(root/L"disk-startup-result.txt");
+    TestReport report(root/L"disk-startup-result.txt");
     auto check=[&](bool ok,const char* text){
         if(!ok)throw std::runtime_error(text);
         report<<"PASS: "<<text<<std::endl;
@@ -269,7 +269,7 @@ void RunDiskIndexTests(const fs::path& root,std::ostream& report){
     }
 }
 int ThumbnailRecoveryTest(){
-    auto root=AppDirectory();std::ofstream report(root/L"thumbnail-recovery-result.txt");
+    auto root=AppDirectory();TestReport report(root/L"thumbnail-recovery-result.txt");
     auto check=[&](bool ok,const char* text){if(!ok)throw std::runtime_error(text);report<<"PASS: "<<text<<std::endl;};
     auto pump=[] {MSG msg{};while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)){if(!IsDialogMessageW(app.window,&msg)){TranslateMessage(&msg);DispatchMessageW(&msg);}}};
     auto wait=[&](const std::function<bool()>& ready){auto until=GetTickCount64()+30000;while(!ready()){if(GetTickCount64()>until)throw std::runtime_error("thumbnail recovery timeout");MsgWaitForMultipleObjectsEx(0,nullptr,10,QS_ALLINPUT,MWMO_INPUTAVAILABLE);pump();}};

@@ -1,4 +1,4 @@
-﻿#include "MyListInternal.h"
+#include "MyListInternal.h"
 namespace mylist {
 namespace {
 void Execute(const fs::path& file,const char* sql){sqlite3* db=nullptr;SqlCheck(sqlite3_open16(file.c_str(),&db));try{Sql(db,sql);}catch(...){sqlite3_close_v2(db);throw;}sqlite3_close_v2(db);}
@@ -29,7 +29,7 @@ void RunTests(const fs::path& root,std::ostream& report){
   seven.encrypted=true;auto encrypted=base/L"encrypted.zip";ExportZip(*store,first,encrypted,seven,L"MyList test 123",p);id=ImportZip(*receiving,encrypted,base/L"encrypted-images",seven,L"MyList test 123",p);check(receiving->Items(id).size()==copy.size(),"AES ZIP password via stdin with separated binary stream");
   std::atomic<bool> stop{false};bool capped=false;try{RunSevenZipSeparated(seven,{L"i"},{},L"",stop,{},8,10000);}catch(...){capped=true;}check(capped,"R05 text output cap is a detected failure");
  }
- auto repo=root.parent_path().parent_path().parent_path();for(auto& input:{repo/L"Images"/L"back_img.webp"})if(fs::exists(input)){auto budget=AvailableRam();auto ram=ReserveRam(budget);auto pixels=DecodeImage(input,128,128,budget,p);check(pixels.width&&pixels.height&&!pixels.data.empty(),"isolated WebP decoder returns bounded image pixels");}
+ auto repo=TestRepository();for(auto& input:{repo/L"Images"/L"back_img.webp"})if(fs::exists(input)){auto budget=AvailableRam();auto ram=ReserveRam(budget);auto pixels=DecodeImage(input,128,128,budget,p);check(pixels.width&&pixels.height&&!pixels.data.empty(),"isolated WebP decoder returns bounded image pixels");}
  check(Hash(a,p)==original&&Hash(restored,p)==original,"original and restored image bytes unchanged after operations");
 }
 }

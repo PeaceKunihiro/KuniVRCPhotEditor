@@ -1,4 +1,4 @@
-﻿#include "ViewerRuntime.h"
+#include "ViewerRuntime.h"
 void CaptureV0412Ui(const fs::path&,HWND);
 void RunV063SettingsTests(std::ostream& report){
     auto check=[&](bool ok,const char* text){if(!ok)throw std::runtime_error(text);report<<"PASS: v063 "<<text<<std::endl;};
@@ -9,7 +9,7 @@ void RunV063SettingsTests(std::ostream& report){
 void RunV063UiTests(const fs::path& root,std::ostream& report){
     auto check=[&](bool ok,const char* text){if(!ok)throw std::runtime_error(text);report<<"PASS: v063 "<<text<<std::endl;};auto pump=[](){MSG m{};while(PeekMessageW(&m,nullptr,0,0,PM_REMOVE)){TranslateMessage(&m);DispatchMessageW(&m);}};auto wait=[&](auto ready){auto end=GetTickCount64()+20000;while(!ready()){pump();if(GetTickCount64()>end)throw std::runtime_error("v063 timeout");Sleep(10);}};
     KillTimer(app.window,RecordTimer);struct Restore{~Restore(){ClearBackdrop(false);app.darkTheme=false;ApplyTheme();Layout();SetTimer(app.window,RecordTimer,500,nullptr);}} restore;
-    auto sample=root.parent_path().parent_path().parent_path()/L"Images"/L"back_img.webp";
+    auto sample=TestRepository()/L"Images"/L"back_img.webp";
     app.darkTheme=false;ApplyTheme();RequestBackdrop(sample.wstring());wait([&]{return !app.backgroundLoading;});auto a=app.backgroundPath;NewOptionsAction(6);check(app.darkTheme&&app.backgroundThemes.at(a),"manual night switch updates the active background preference");
     RequestBackdrop((root/L"v060-background.png").wstring());wait([&]{return !app.backgroundLoading;});auto b=app.backgroundPath;NewOptionsAction(6);check(!app.darkTheme&&!app.backgroundThemes.at(b),"manual light switch is recorded for a different background");
     RequestBackdrop((root/L"v060-background.jpg").wstring());wait([&]{return !app.backgroundLoading;});auto c=app.backgroundPath;auto order=app.backgroundCopies;auto disk=[&](){std::ifstream file(app.settings,std::ios::binary);return ParseViewerSettings(std::string((std::istreambuf_iterator<char>(file)),{}));};check(disk().backgroundCopies==order&&disk().backgroundThemes==app.backgroundThemes,"pruned history and all associated themes persist after background application");
@@ -30,4 +30,4 @@ void RunV063UiTests(const fs::path& root,std::ostream& report){
     app.backgroundThemes.erase(b);SaveSettings(false);ShowBackdropDialog([&](HWND h){check(Text(GetDlgItem(h,2810)).find(L"未記録")!=std::wstring::npos,"legacy history is labelled as an unrecorded theme");SendMessageW(h,WM_COMMAND,2810,0);check(Text(GetDlgItem(h,2805)).find(L"現在")!=std::wstring::npos,"legacy history previews the current theme fallback");SendMessageW(h,WM_COMMAND,IDOK,0);});wait([&]{return !app.backgroundLoading;});check(app.darkTheme&&app.backgroundThemes.at(b),"applying legacy history records the current theme without guessing its past state");
     ShowBackdropDialog([&](HWND h){SendMessageW(h,WM_COMMAND,2802,0);SendMessageW(h,WM_COMMAND,IDOK,0);});check(!HasBackdrop()&&app.darkTheme&&!app.backgroundCopies.empty(),"clearing the background keeps the theme and recent history");
 }
-int V063Test(){auto root=AppDirectory();std::ofstream report(root/L"v063-result.txt");try{RunV063SettingsTests(report);RunV060UiTests(root,report);RunV063UiTests(root,report);report<<"ALL PASSED\n";return 0;}catch(const std::exception& e){report<<"FAIL: "<<e.what()<<std::endl;return 1;}}
+int V063Test(){auto root=AppDirectory();TestReport report(root/L"v063-result.txt");try{RunV063SettingsTests(report);RunV060UiTests(root,report);RunV063UiTests(root,report);report<<"ALL PASSED\n";return 0;}catch(const std::exception& e){report<<"FAIL: "<<e.what()<<std::endl;return 1;}}

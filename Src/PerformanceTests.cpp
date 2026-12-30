@@ -13,6 +13,20 @@ void Fixture(const fs::path& path){
 }
 uint64_t CpuTime(){FILETIME a,b,k,u;GetProcessTimes(GetCurrentProcess(),&a,&b,&k,&u);return (uint64_t(k.dwHighDateTime)<<32|k.dwLowDateTime)+(uint64_t(u.dwHighDateTime)<<32|u.dwLowDateTime);}
 }
+std::vector<fs::path> MakeBenchmarkFiles(const fs::path& folder,unsigned count){
+    mylist::Directory(folder);
+    const auto source=folder/L"source.png";
+    Fixture(source);
+    std::vector<fs::path> files;
+    files.reserve(count);
+    for(unsigned i=0;i<count;++i){
+        auto file=folder/(std::to_wstring(i)+L".png");
+        fs::copy_file(source,file);
+        files.push_back(std::move(file));
+    }
+    return files;
+}
+
 void RunTests(const fs::path& root,std::ostream& report){
  auto check=[&](bool ok,const char* text){Need(ok,text);report<<"PASS: "<<text<<std::endl;};
  check(Limit(0,{2,2})==2&&Limit(1,{2,2})==2&&Limit(2,{2,2})==2&&Limit(1,{2,4})==4&&Limit(0,{8,16})==4&&Limit(1,{8,16})==8&&Limit(2,{8,16})==16,"CPU mode limits handle small CPUs and high never below standard");auto cpu=Hardware();report<<"CPU physical="<<cpu.physical<<" logical="<<cpu.logical<<std::endl;check(cpu.physical>=1&&cpu.logical>=cpu.physical,"native topology detection returns usable counts");
@@ -29,8 +43,8 @@ void RunTests(const fs::path& root,std::ostream& report){
  mylist::UpdateRamBudget(64*image::MiB,0,true);Configure(2);auto before=Acquire(nullptr,r);Configure(0);check(Snapshot().active==1&&Snapshot().limit==Limit(0,cpu),"mode can change while work is running");before.reset();
  held=mylist::ReserveRam(64*image::MiB);auto stoppingTask=std::async(std::launch::async,[&]{try{Acquire(&info,r);return false;}catch(const image::Error& e){return e.kind==image::Failure::Cancelled;}});Until([]{return Snapshot().waiting>0;});Stop();check(stoppingTask.get()&&Snapshot().active==0,"shutdown wakes pending work");held.reset();Configure(0);
  // Synthetic, explicitly OS-warm benchmark. Application caches are bypassed by direct Load.
- auto base=root/(L"performance-"+mylist::Unique());mylist::Directory(base);Fixture(base/L"source.png");unsigned count=std::clamp(cpu.logical*2,12u,48u);std::vector<fs::path> files;for(unsigned i=0;i<count;++i){auto file=base/(std::to_wstring(i)+L".png");fs::copy_file(base/L"source.png",file);files.push_back(file);}mylist::UpdateRamBudget(512*image::MiB,0,true);
- std::ofstream csv(base/L"benchmark.csv");csv<<"mode,repeat,limit,files,total_ms,first_ms,cpu_percent_machine,peak_sample_private_bytes,peak_sample_ws_bytes,process_read_transfer_bytes,physical_disk_bytes,ui_latency\n";
+ auto base=root/L"performance-images";unsigned count=std::clamp(cpu.logical*2,12u,48u);auto files=MakeBenchmarkFiles(base,count);mylist::UpdateRamBudget(512*image::MiB,0,true);
+ TestReport csv(base/L"benchmark.csv");csv<<"mode,repeat,limit,files,total_ms,first_ms,cpu_percent_machine,peak_sample_private_bytes,peak_sample_ws_bytes,process_read_transfer_bytes,physical_disk_bytes,ui_latency\n";
  for(int mode=0;mode<3;++mode)for(int repeat=0;repeat<3;++repeat){
   for(auto& file:files){std::ifstream in(file,std::ios::binary);std::vector<char> buffer(65536);while(in.read(buffer.data(),buffer.size())||in.gcount()){} }
   Configure(mode);std::atomic<unsigned> done=0;std::atomic<uint64_t> first=0;std::atomic<uint64_t> localPeak=0;std::vector<std::future<void>> work;auto began=GetTickCount64(),cpuBefore=CpuTime();IO_COUNTERS ioBefore{};GetProcessIoCounters(GetCurrentProcess(),&ioBefore);

@@ -493,10 +493,10 @@ INT_PTR CALLBACK TestHoldDialog(HWND h,UINT message,WPARAM wp,LPARAM lp){
 }
 }
 int ImageExportTest(){
-    auto root=AppDirectory();std::ofstream report(root/L"export-result.txt");
+    auto root=AppDirectory();TestReport report(root/L"export-result.txt");
     auto check=[&](bool ok,const char* text){if(!ok)throw std::runtime_error(text);report<<"PASS: "<<text<<std::endl;};
     try{
-        auto base=root/(L"export-tests-"+Unique());fs::create_directories(base/L"a");fs::create_directories(base/L"b");auto repo=root.parent_path().parent_path().parent_path();
+        auto base=root/(L"export-tests-"+Unique());fs::create_directories(base/L"a");fs::create_directories(base/L"b");auto repo=TestRepository();
         auto first=base/L"a"/L"写真.png",second=base/L"b"/L"写真.png",third=base/L"a"/L"写真 (2).png",webp=base/L"a"/L"背景.webp";
         for(auto& file:{first,second,third})fs::copy_file(repo/L"Images"/L"KuniVRCPhotEditor_v0.6.6_UI.png",file);fs::copy_file(repo/L"Images"/L"back_img.webp",webp);
         std::vector<std::wstring> files{first.wstring(),second.wstring(),third.wstring(),webp.wstring(),first.wstring()};
@@ -636,10 +636,12 @@ int ImageExportTest(){
 }
 
 int SevenZipExportTest(){
-    auto root=AppDirectory();std::ofstream report(root/L"sevenzip-result.txt");auto check=[&](bool ok,const char* text){if(!ok)throw std::runtime_error(text);report<<"PASS: "<<text<<std::endl;};
+    auto root=AppDirectory();TestReport report(root/L"sevenzip-result.txt");auto check=[&](bool ok,const char* text){if(!ok)throw std::runtime_error(text);report<<"PASS: "<<text<<std::endl;};
     try{
+        const fs::path sevenZip=L"E:\\UserApplications\\7-Zip\\7z.exe";
+        if(!fs::is_regular_file(sevenZip)){report<<"SKIP: configured test installation of 7-Zip is unavailable\n";return TestSkipped;}
         RunSevenZipSettingsTests(root,report);
-        auto base=root/(L"7zip 出力-"+Unique());fs::create_directories(base/L"a");fs::create_directories(base/L"b");auto repo=root.parent_path().parent_path().parent_path();auto first=base/L"a"/L"写真.png",second=base/L"b"/L"写真.png",third=base/L"a"/L"背景.webp";fs::copy_file(repo/L"Images"/L"KuniVRCPhotEditor_v0.6.6_UI.png",first);fs::copy_file(first,second);fs::copy_file(repo/L"Images"/L"back_img.webp",third);std::vector<std::wstring> images{first.wstring(),second.wstring(),third.wstring()};auto original=MetadataFingerprint(first.wstring());
+        auto base=root/(L"7zip 出力-"+Unique());fs::create_directories(base/L"a");fs::create_directories(base/L"b");auto repo=TestRepository();auto first=base/L"a"/L"写真.png",second=base/L"b"/L"写真.png",third=base/L"a"/L"背景.webp";fs::copy_file(repo/L"Images"/L"KuniVRCPhotEditor_v0.6.6_UI.png",first);fs::copy_file(first,second);fs::copy_file(repo/L"Images"/L"back_img.webp",third);std::vector<std::wstring> images{first.wstring(),second.wstring(),third.wstring()};auto original=MetadataFingerprint(first.wstring());
         SevenZipOptions options;options.enabled=true;options.executable=L"E:\\UserApplications\\7-Zip\\7z.exe";const std::wstring secret=L" 検証 Pass &^%\"末尾 ";
         for(bool seven:{false,true})for(int level:{0,1,3,5,7,9}){options.seven=seven;options.level=level;Progress p;auto path=base/(std::wstring(seven?L"level-7z-":L"level-zip-")+std::to_wstring(level)+(seven?L".7z":L".zip"));auto result=Export(images,path,true,p,{},&options);if(!result.success)report<<"INFO: "<<winrt::to_string(result.message)<<std::endl;check(result.success&&p.files==3&&p.done==p.total,"actual 7zip format/level archive and extracted bytes verified");}
         options.level=5;options.encrypted=true;

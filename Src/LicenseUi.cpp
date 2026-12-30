@@ -1,4 +1,4 @@
-﻿#include "ViewerRuntime.h"
+#include "ViewerRuntime.h"
 #include "LicenseUi.h"
 
 namespace {
@@ -108,7 +108,7 @@ void ShowLicenseInfo(const std::function<void(HWND)>& inspect){
 
 void RunLicenseUiTests(const fs::path& folder,std::ostream& report,const std::function<void(HWND,const wchar_t*)>& capture){
     auto require=[&](bool ok,const char* text){if(!ok)throw std::runtime_error(text);report<<"PASS: "<<text<<'\n';};
-    auto source=folder.parent_path().parent_path().parent_path();
+    auto source=TestRepository();
     const fs::path paths[]{source/L"LICENSE.txt",source/L"Documents/THIRD_PARTY_NOTICES.md",source/L"third_party/libwebp-1.6.0/COPYING",source/L"third_party/libwebp-1.6.0/PATENTS"};
     for(size_t i=0;i<Resources.size();++i){std::ifstream in(paths[i],std::ios::binary);require(bool(in),"v0.5.2 license source exists");std::string bytes((std::istreambuf_iterator<char>(in)),{});require(ResourceBytes(Resources[i])==bytes,"v0.5.2 embedded license matches original bytes");}
     auto texts=LicenseTexts();require(texts[0].find(L"Copyright (c) 2026 PeaceKunihiro")!=std::wstring::npos&&texts[1].find(L"Neither the name of Google")!=std::wstring::npos&&texts[2].find(L"Additional IP Rights Grant")!=std::wstring::npos,"v0.5.2 license notices mapped to correct tabs");

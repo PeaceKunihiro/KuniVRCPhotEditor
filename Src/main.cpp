@@ -26,19 +26,17 @@ enum class Action {
     Stage3Evaluate, Ocr, MdbPerformance, InitialTheme, Observation, SelfTest, Photos, Ui
 };
 
-enum class UiSettings { Existing, Export, DiskStartup, ThumbnailRecovery, FolderRefresh, ViewerPolish };
-
 struct LaunchOption {
     std::wstring_view name;
     Action action;
     int arguments = 0;
     int (*test)() = nullptr;
-    UiSettings settings = UiSettings::Existing;
+    bool seedSettings = false;
 
     constexpr LaunchOption(std::wstring_view name, Action action, int arguments = 0)
         : name(name), action(action), arguments(arguments) {}
-    constexpr LaunchOption(std::wstring_view name, int (*test)(), UiSettings settings = UiSettings::Existing)
-        : name(name), action(Action::Ui), test(test), settings(settings) {}
+    constexpr LaunchOption(std::wstring_view name, int (*test)(), bool seedSettings = false)
+        : name(name), action(Action::Ui), test(test), seedSettings(seedSettings) {}
 };
 
 template<GuiTestMode mode>
@@ -73,20 +71,20 @@ constexpr LaunchOption Options[]{
     {L"--observation-test", Action::Observation},
     {L"--self-test", Action::SelfTest},
     {L"--photos-test", Action::Photos},
-    {L"--disk-startup-test", DiskStartupTest, UiSettings::DiskStartup},
-    {L"--thumbnail-recovery-test", ThumbnailRecoveryTest, UiSettings::ThumbnailRecovery},
-    {L"--folder-refresh-test", RunGuiTest<GuiTestMode::FolderRefresh>, UiSettings::FolderRefresh},
-    {L"--thumbnail-limit-test", RunGuiTest<GuiTestMode::ThumbnailLimit>, UiSettings::ViewerPolish},
-    {L"--display-reuse-test", RunGuiTest<GuiTestMode::DisplayReuse>, UiSettings::ViewerPolish},
-    {L"--splitter-redraw-test", RunGuiTest<GuiTestMode::SplitterRedraw>, UiSettings::ViewerPolish},
-    {L"--viewer-polish-test", RunGuiTest<GuiTestMode::ViewerPolish>, UiSettings::ViewerPolish},
-    {L"--grid-caption-test", RunGuiTest<GuiTestMode::GridCaption>, UiSettings::ViewerPolish},
-    {L"--mylist-registration-test", RunGuiTest<GuiTestMode::MyListRegistration>, UiSettings::ViewerPolish},
-    {L"--mylist-category-test", RunGuiTest<GuiTestMode::MyListCategory>, UiSettings::ViewerPolish},
-    {L"--mylist-title-test", RunGuiTest<GuiTestMode::MyListTitle>, UiSettings::ViewerPolish},
-    {L"--side-redraw-test", RunGuiTest<GuiTestMode::SideRedraw>, UiSettings::ViewerPolish},
-    {L"--gui-redesign-test", RunGuiTest<GuiTestMode::Redesign>, UiSettings::ViewerPolish},
-    {L"--export-test", ImageExportTest, UiSettings::Export},
+    {L"--disk-startup-test", DiskStartupTest},
+    {L"--thumbnail-recovery-test", ThumbnailRecoveryTest},
+    {L"--folder-refresh-test", RunGuiTest<GuiTestMode::FolderRefresh>, true},
+    {L"--thumbnail-limit-test", RunGuiTest<GuiTestMode::ThumbnailLimit>, true},
+    {L"--display-reuse-test", RunGuiTest<GuiTestMode::DisplayReuse>, true},
+    {L"--splitter-redraw-test", RunGuiTest<GuiTestMode::SplitterRedraw>, true},
+    {L"--viewer-polish-test", RunGuiTest<GuiTestMode::ViewerPolish>, true},
+    {L"--grid-caption-test", RunGuiTest<GuiTestMode::GridCaption>, true},
+    {L"--mylist-registration-test", RunGuiTest<GuiTestMode::MyListRegistration>, true},
+    {L"--mylist-category-test", RunGuiTest<GuiTestMode::MyListCategory>, true},
+    {L"--mylist-title-test", RunGuiTest<GuiTestMode::MyListTitle>, true},
+    {L"--side-redraw-test", RunGuiTest<GuiTestMode::SideRedraw>, true},
+    {L"--gui-redesign-test", RunGuiTest<GuiTestMode::Redesign>, true},
+    {L"--export-test", ImageExportTest},
     {L"--shell-ui-test", RunGuiTest<GuiTestMode::Shell>},
     {L"--information-theme-test", RunGuiTest<GuiTestMode::InformationTheme>},
     {L"--bookmark-icon-test", RunGuiTest<GuiTestMode::Bookmark>},
@@ -156,17 +154,246 @@ const LaunchOption* ParseLaunch(int count, const wchar_t* const* args, const cha
     return nullptr;
 }
 
-int ArgumentError(const char* error) {
-    OutputDebugStringA(error);
-    auto output = GetStdHandle(STD_ERROR_HANDLE);
+void WriteProcessOutput(DWORD stream, const std::string& text) {
+    auto output = GetStdHandle(stream);
+    if (!output || output == INVALID_HANDLE_VALUE) return;
     DWORD written = 0;
-    if (output && output != INVALID_HANDLE_VALUE)
-        WriteFile(output, error, static_cast<DWORD>(strlen(error)), &written, nullptr);
+    WriteFile(output, text.data(), static_cast<DWORD>(text.size()), &written, nullptr);
+}
+
+void TestDiagnostic(const std::string& message) {
+    auto text = message + "\r\n";
+    OutputDebugStringA(text.c_str());
+    WriteProcessOutput(STD_ERROR_HANDLE, text);
+}
+
+int ArgumentError(const char* error) {
+    TestDiagnostic(error);
     return 2;
+}
+
+constexpr wchar_t TestRunVariable[] = L"KUNI_TEST_RUN_ROOT";
+bool testLogFailed = false;
+
+fs::path ExecutableDirectory() {
+    wchar_t path[32768]{};
+    const auto length = GetModuleFileNameW(nullptr, path, ARRAYSIZE(path));
+    if (!length || length == ARRAYSIZE(path)) throw std::runtime_error("Cannot locate the executable");
+    return fs::path(path).parent_path();
+}
+
+fs::path NewTestRun() {
+    auto base = ExecutableDirectory() / L"self-test-data";
+    fs::create_directories(base);
+    const auto attributes = GetFileAttributesW(base.c_str());
+    if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_REPARSE_POINT))
+        throw std::runtime_error("Test data directory is unavailable or redirected");
+    auto run = base / (L"r-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()));
+    if (!fs::create_directory(run)) throw std::runtime_error("Test run directory already exists");
+    winrt::check_bool(SetEnvironmentVariableW(TestRunVariable, run.c_str()));
+    fs::create_directory(run / L"Data");
+    return run;
 }
 }
 
+TestReport::TestReport(const fs::path& path) : std::ofstream(path) {
+    if (!is_open()) throw std::runtime_error("Cannot open test log: " + winrt::to_string(path.wstring()));
+}
+
+TestReport::~TestReport() {
+    if (is_open()) close();
+    if (!*this) testLogFailed = true;
+}
+
+fs::path TestRepository() { return ExecutableDirectory().parent_path().parent_path(); }
+
+bool PathInTestRun(const fs::path& path, const fs::path& run) {
+    if (run.empty()) return false;
+    const auto relative = fs::weakly_canonical(path).lexically_relative(fs::canonical(run));
+    return !relative.empty() && !relative.is_absolute() && *relative.begin() != L".." && relative != L".";
+}
+
+fs::path InheritedTestRun() {
+    wchar_t value[32768]{};
+    const auto size = GetEnvironmentVariableW(TestRunVariable, value, ARRAYSIZE(value));
+    if (!size || size >= ARRAYSIZE(value)) return {};
+    const fs::path run(value);
+    const auto base = ExecutableDirectory() / L"self-test-data";
+    if (_wcsicmp(run.parent_path().c_str(), base.c_str()) != 0 ||
+        run.filename().wstring().rfind(L"r-", 0) != 0) return {};
+    auto plainDirectory = [](const fs::path& path) {
+        const auto attributes = GetFileAttributesW(path.c_str());
+        return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) &&
+            !(attributes & FILE_ATTRIBUTE_REPARSE_POINT);
+    };
+    return plainDirectory(base) && plainDirectory(run) ? run : fs::path{};
+}
+
 bool NormalApplicationLaunch() { return normalApplicationLaunch; }
+
+namespace {
+int RunViewer(HINSTANCE instance, int show, const LaunchOption& option) {
+    const bool uiTest = option.action == Action::Ui;
+    app.suppressMemoryWarning=uiTest;
+    if (uiTest) {
+        app.last.clear();app.directories.clear();app.folderItems.clear();app.navigation.clear();app.navigationIndex=-1;app.showBackupImages=true; app.recent.clear(); app.settingsError.clear(); app.settingsProtected = false;
+        app.mdbEnabled=false;app.mdbMode=0;app.mdbCapacityMB=100;app.categoryMode=0;app.hideFileNames=false;app.updateAttemptUtc=app.updateSuccessUtc=0;app.residentMode=false;app.residentOcr=false;app.observationColors=DefaultObservationColors();app.observationWrap=true;app.observationAuto=false;app.observationAutoFrequency=1;app.observationMB=10;app.memoryCache=true;app.reuseThumbnailNames=false;app.bookmarkCache=false;app.diskCache=false;app.diskCacheMiB=512;app.diskCacheMinutes=30;app.diskCacheVisits=5;
+        app.fontName.clear();app.fontPt=10;app.backgroundPath.clear();app.backgroundCopies.clear();app.backgroundThemes.clear();app.backdropThemeRevision=0;
+        app.shellCategory=0;app.shellCollapsed=false;app.shellEdge=L"right";app.settingsSections=63;app.windowWidth=1280;app.windowHeight=720;app.performanceMode=0;app.autoBackup=true;app.backupLimit=10;app.darkTheme=false;app.metadataSearch=false;
+        app.autoThumbnails=false;app.sideWidth=400;app.sideHeight=300;app.manualThumbnailWidth=128;app.layout = L"right"; app.thumbnailWidth = app.activeThumbnailWidth = 128; app.cacheMB = 100; app.saveHistory = true; app.bookmarks.clear();
+    }
+    if (option.seedSettings && !SaveSettings(false)) return 1;
+    WNDCLASSW preview{}; preview.style=CS_DBLCLKS; preview.lpfnWndProc = PreviewProc; preview.hInstance = instance; preview.lpszClassName = L"KuniPreview"; preview.hCursor = LoadCursorW(nullptr, IDC_ARROW); RegisterClassW(&preview);
+    WNDCLASSW simple{}; simple.lpfnWndProc = SimpleProc; simple.hInstance = instance; simple.lpszClassName = L"KuniSimple"; simple.hCursor = LoadCursorW(nullptr, IDC_ARROW); simple.hbrBackground = GetSysColorBrush(COLOR_BTNFACE); RegisterClassW(&simple);
+    WNDCLASSW main{}; main.hIcon=static_cast<HICON>(LoadImageW(instance,MAKEINTRESOURCEW(IDI_APP_ICON),IMAGE_ICON,GetSystemMetrics(SM_CXICON),GetSystemMetrics(SM_CYICON),LR_SHARED)); main.lpfnWndProc = WindowProc; main.hInstance = instance; main.lpszClassName = L"KuniVRCPhotEditor"; main.hCursor = LoadCursorW(nullptr, IDC_ARROW); main.hbrBackground = GetSysColorBrush(COLOR_BTNFACE); RegisterClassW(&main);
+    HWND window = CreateWindowExW(0, main.lpszClassName, L"KuniVRCPhotEditor v" KUNI_VERSION_TEXT L"", WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, app.windowWidth, app.windowHeight, nullptr, nullptr, instance, nullptr);
+    if (!window) return 1;
+    SendMessageW(window,WM_SETICON,ICON_SMALL,reinterpret_cast<LPARAM>(LoadImageW(instance,MAKEINTRESOURCEW(IDI_APP_ICON),IMAGE_ICON,GetSystemMetrics(SM_CXSMICON),GetSystemMetrics(SM_CYSMICON),LR_SHARED)));
+    SendMessageW(window,WM_SETICON,ICON_BIG,reinterpret_cast<LPARAM>(main.hIcon));
+    if (uiTest) {
+        int result = 1;
+        try {
+            result = option.test();
+        } catch (...) {
+            SendMessageW(window, WM_CLOSE, 0, 0);
+            throw;
+        }
+        SendMessageW(window, WM_CLOSE, 0, 0);
+        return app.closing && !app.activeWorkers ? result : 1;
+    }
+    ShowWindow(window, show); UpdateWindow(window);ConfirmSelfUpdate();StartAutomaticUpdateCheck(window);
+    MSG message{};
+    while (GetMessageW(&message, nullptr, 0, 0) > 0) {
+        if(ImageExportDialogMessage(&message))continue;
+
+        if(message.message==WM_KEYDOWN&&message.wParam==VK_TAB&&app.side)PostMessageW(app.side,WM_APP+16,0,0);
+        if(GuiShellInput(message)||BrowserInput(message))continue;
+
+        if (message.message == WM_MOUSEWHEEL) {
+            // Route by pointer location even when another control has keyboard focus.
+            POINT point{ static_cast<short>(LOWORD(message.lParam)), static_cast<short>(HIWORD(message.lParam)) };
+            HWND hovered = WindowFromPoint(point);
+            if(SideWheel(hovered,message.wParam,message.lParam))continue;
+            if(CategoryWheel(hovered,message.wParam,message.lParam))continue;
+            if (hovered == app.simple || IsChild(app.simple, hovered)) { SendMessageW(app.simple, WM_MOUSEWHEEL, message.wParam, message.lParam); continue; }
+            if (hovered == app.list || hovered == app.preview || hovered == app.details) {
+                SendMessageW(hovered, WM_MOUSEWHEEL, message.wParam, message.lParam); continue;
+            }
+        }
+        if (!IsDialogMessageW(window, &message)) { TranslateMessage(&message); DispatchMessageW(&message); }
+    }
+    return static_cast<int>(message.wParam);
+}
+
+using FileTest = void (*)(const fs::path&, std::ostream&);
+
+int RunFileTest(const fs::path& root, const wchar_t* name, FileTest test) {
+    TestReport report(root / name);
+    try {
+        test(root, report);
+        report << "ALL PASSED\n";
+        return 0;
+    } catch (const winrt::hresult_error& error) {
+        report << "FAIL: " << winrt::to_string(error.message()) << '\n';
+    } catch (const std::exception& error) {
+        report << "FAIL: " << error.what() << '\n';
+    } catch (...) {
+        report << "FAIL: unexpected exception\n";
+    }
+    return 1;
+}
+
+int RunTest(HINSTANCE instance, int show, const LaunchOption& option, const fs::path& root,
+    const wchar_t* const* args) {
+    switch (option.action) {
+    case Action::Ui:
+        if (option.test == DiskOptionsTest || option.test == BookmarkCacheTest)
+            WriteTestImage(root / L"sample.jpg");
+        if (option.test == IdNamesTest || option.test == MdbApplyTest || option.test == MdbTest || option.test == PeopleTest)
+            WriteTestImage(root / L"sample-日本語.png");
+        return RunViewer(instance, show, option);
+    case Action::DiskIndex: return RunFileTest(root, L"disk-index-result.txt", RunDiskIndexTests);
+    case Action::Journal: return RunFileTest(root, L"stage3-journal-result.txt", stage3::RunJournalTests);
+    case Action::ImageViewerLaunch: return RunFileTest(root, L"image-viewer-launch-result.txt", RunImageViewerLaunchTests);
+    case Action::CacheCapacity: return RunFileTest(root, L"cache-capacity-result.txt", RunCacheCapacityTests);
+    case Action::ImageDecode: return RunFileTest(root, L"image-decode-result.txt", RunImageDecodeTests);
+    case Action::ThumbnailCache: return RunFileTest(root, L"thumbnail-cache-result.txt", RunThumbnailPerformanceTests);
+    case Action::CacheExchange: return RunFileTest(root, L"cache-exchange-result.txt", RunCacheExchangeTests);
+    case Action::MyList: return RunFileTest(root, L"mylist-result.txt", mylist::RunTests);
+    case Action::Performance: return RunFileTest(root, L"performance-result.txt", perf::RunTests);
+    case Action::SelfUpdate: return RunFileTest(root, L"self-update-result.txt", RunSelfUpdateTests);
+    case Action::UpdateNetwork: return RunFileTest(root, L"update-network-result.txt", RunUpdateNetworkTests);
+    case Action::Ocr: {
+        DWORD session = 0;
+        if (!ProcessIdToSessionId(GetCurrentProcessId(), &session) || session == 0) {
+            TestReport report(root / L"ocr-result.txt");
+            report << "SKIP: OCR capture requires an interactive desktop session\n";
+            return TestSkipped;
+        }
+        return RunFileTest(root, L"ocr-result.txt",
+            [](const fs::path&, std::ostream& report) { person_ocr::RunCaptureTests(report); });
+    }
+    case Action::MdbPerformance: return RunFileTest(root, L"v0511-result.txt", RunV0511Tests);
+    case Action::InitialTheme: return RunFileTest(root, L"v064-result.txt", RunV064Tests);
+    case Action::Observation: return ObservationTest();
+    case Action::SelfTest: return SelfTest();
+    case Action::Photos: return PhotosTest();
+    case Action::Stage3Evaluate: {
+        // Explicit evaluation keeps its caller-specified inputs and report path.
+        TestReport report{fs::path(args[5])};
+        int result = 0;
+        std::thread probe([&] {
+            const auto init = RoInitialize(RO_INIT_MULTITHREADED);
+            try {
+                winrt::check_hresult(init);
+                stage3::EvaluateReferences(args[2], args[3], args[4], report);
+                report << "EVALUATION COMPLETED\n";
+            } catch (const winrt::hresult_error& error) {
+                report << "FAILED HRESULT=" << std::hex << static_cast<unsigned>(error.code()) << '\n';
+                result = 1;
+            } catch (const std::exception& error) {
+                report << "FAILED: " << error.what() << '\n';
+                result = 1;
+            } catch (...) {
+                report << "FAILED: unexpected exception\n";
+                result = 1;
+            }
+            if (SUCCEEDED(init)) RoUninitialize();
+        });
+        probe.join();
+        return result;
+    }
+    default:
+        throw std::logic_error("Unexpected test mode");
+    }
+}
+
+int RunIsolatedTest(HINSTANCE instance, int show, const LaunchOption& option, const wchar_t* const* args) {
+    auto root = NewTestRun();
+    app.settings = root / L"Data" / L"settings.json";
+    const auto resultPath = root / L"test-result.txt";
+    WriteProcessOutput(STD_OUTPUT_HANDLE, winrt::to_string(root.wstring()) + "\r\n");
+    TestReport summary(resultPath);
+    int result = 1;
+    try {
+        result = RunTest(instance, show, option, root, args);
+    } catch (const winrt::hresult_error& error) {
+        summary << "FAIL: " << winrt::to_string(error.message()) << '\n';
+    } catch (const std::exception& error) {
+        summary << "FAIL: " << error.what() << '\n';
+    } catch (...) {
+        summary << "FAIL: unexpected exception\n";
+    }
+    if (testLogFailed) {
+        summary << "FAIL: could not finish writing the test log\n";
+        result = 1;
+    }
+    summary << (result == 0 ? "PASS" : result == TestSkipped ? "SKIP" : "FAIL") << '\n';
+    summary.close();
+    if (!summary) throw std::runtime_error("Cannot finish writing the test result");
+    return result;
+}
+}
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     int argumentCount = 0;
@@ -204,130 +431,28 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     default:
         break;
     }
-    if(action == Action::DiskIndex){
-        wchar_t exe[32768]{};
-        if(!GetModuleFileNameW(nullptr,exe,ARRAYSIZE(exe)))return 1;
-        const auto root=fs::path(exe).parent_path()/L"self-test-data";
-        fs::create_directories(root);
-        std::ofstream report(root/L"disk-index-result.txt");
-        int code=0;
-        try{RunDiskIndexTests(root,report);report<<"ALL PASSED\n";}
-        catch(const std::exception& e){report<<"FAIL: "<<e.what()<<'\n';code=1;}
-        catch(const winrt::hresult_error& e){report<<"FAIL: "<<winrt::to_string(e.message())<<'\n';code=1;}
-        return code;
-    }
-    if(action == Action::Journal){
-        wchar_t executable[32768]{};
-        if(!GetModuleFileNameW(nullptr,executable,ARRAYSIZE(executable)))return 1;
-        auto root=fs::path(executable).parent_path()/L"self-test-data"/
-            (L"stage3-journal-"+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(GetTickCount64()));
-        fs::create_directories(root);
-        std::ofstream report(root/L"stage3-journal-result.txt");
-        int code=0;
-        try{stage3::RunJournalTests(root,report);report<<"ALL PASSED"<<std::endl;}
-        catch(const std::exception& error){report<<"FAIL: "<<error.what()<<std::endl;code=1;}
-        catch(const winrt::hresult_error& error){report<<"FAIL: "<<winrt::to_string(error.message())<<std::endl;code=1;}
-        return code;
-    }
-    if(action == Action::ImageViewerLaunch){wchar_t exe[32768]{};if(!GetModuleFileNameW(nullptr,exe,ARRAYSIZE(exe)))return 1;auto root=fs::path(exe).parent_path()/L"self-test-data";fs::create_directories(root);std::ofstream report(root/L"image-viewer-launch-result.txt");int code=0;try{RunImageViewerLaunchTests(root,report);report<<"ALL PASSED"<<std::endl;}catch(const std::exception& e){report<<"FAIL: "<<e.what()<<std::endl;code=1;}catch(...){report<<"FAIL: unexpected exception"<<std::endl;code=1;}return code;}
-    if(action == Action::CacheCapacity){wchar_t exe[32768]{};if(!GetModuleFileNameW(nullptr,exe,ARRAYSIZE(exe)))return 1;auto root=fs::path(exe).parent_path()/L"self-test-data";fs::create_directories(root);std::ofstream report(root/L"cache-capacity-result.txt");int code=0;try{RunCacheCapacityTests(root,report);report<<"ALL PASSED"<<std::endl;}catch(const std::exception& e){report<<"FAIL: "<<e.what()<<std::endl;code=1;}catch(...){report<<"FAIL: unexpected exception"<<std::endl;code=1;}return code;}
-    if(action == Action::ImageDecode){wchar_t exe[32768]{};if(!GetModuleFileNameW(nullptr,exe,ARRAYSIZE(exe)))return 1;auto root=fs::path(exe).parent_path()/L"self-test-data";fs::create_directories(root);std::ofstream report(root/L"image-decode-result.txt");int code=0;try{RunImageDecodeTests(root,report);report<<"ALL PASSED"<<std::endl;}catch(const std::exception& e){report<<"FAIL: "<<e.what()<<std::endl;code=1;}catch(...){report<<"FAIL: unexpected exception"<<std::endl;code=1;}return code;}
-    if(action == Action::ThumbnailCache){wchar_t executable[32768]{};if(!GetModuleFileNameW(nullptr,executable,ARRAYSIZE(executable)))return 1;auto folder=fs::path(executable).parent_path()/L"self-test-data";fs::create_directories(folder);std::ofstream report(folder/L"thumbnail-cache-result.txt");int code=0;try{RunThumbnailPerformanceTests(folder,report);report<<"ALL PASSED"<<std::endl;}catch(const std::exception& error){report<<"FAIL: "<<error.what()<<std::endl;code=1;}catch(...){report<<"FAIL: unexpected exception"<<std::endl;code=1;}return code;}
-    if(action == Action::CacheExchange){wchar_t executable[32768]{};if(!GetModuleFileNameW(nullptr,executable,ARRAYSIZE(executable)))return 1;auto folder=fs::path(executable).parent_path()/L"self-test-data";fs::create_directories(folder);std::ofstream report(folder/L"cache-exchange-result.txt");int code=0;try{RunCacheExchangeTests(folder,report);report<<"ALL PASSED"<<std::endl;}catch(const std::exception& error){report<<"FAIL: "<<error.what()<<std::endl;code=1;}catch(...){report<<"FAIL: unexpected exception"<<std::endl;code=1;}return code;}
-    if(action == Action::MyList){wchar_t executable[32768]{};if(!GetModuleFileNameW(nullptr,executable,ARRAYSIZE(executable)))return 1;auto folder=fs::path(executable).parent_path()/L"self-test-data";fs::create_directories(folder);std::ofstream report(folder/L"mylist-result.txt");int code=0;try{mylist::RunTests(folder,report);report<<"ALL PASSED"<<std::endl;}catch(const std::exception& e){report<<"FAIL: "<<e.what()<<std::endl;code=1;}catch(...){report<<"FAIL: unexpected exception"<<std::endl;code=1;}return code;}
-    if(action == Action::Performance){wchar_t exe[32768]{};GetModuleFileNameW(nullptr,exe,ARRAYSIZE(exe));auto root=fs::path(exe).parent_path()/L"self-test-data";fs::create_directories(root);std::ofstream report(root/L"performance-result.txt");int code=0;try{perf::RunTests(root,report);report<<"ALL PASSED"<<std::endl;}catch(const std::exception& e){report<<"FAIL: "<<e.what()<<std::endl;code=1;}catch(...){report<<"FAIL: unexpected error"<<std::endl;code=1;}return code;}
-    const auto testSettings = option->settings;
-    const bool isolatedUiSettings = testSettings != UiSettings::Existing;
-    if (!isolatedUiSettings) {
+
+    if (normalApplicationLaunch) {
         LoadSettings();
-    } else {
-        wchar_t executable[32768]{};
-        if (!GetModuleFileNameW(nullptr, executable, ARRAYSIZE(executable))) return 1;
-        auto testRoot = fs::path(executable).parent_path() / L"self-test-data";
-        if (testSettings == UiSettings::Export) {
-            app.settings = testRoot / L"ui-settings.json";
-        } else {
-            const wchar_t* prefix = nullptr;
-            switch (testSettings) {
-            case UiSettings::DiskStartup: prefix = L"disk-startup-"; break;
-            case UiSettings::ThumbnailRecovery: prefix = L"thumbnail-recovery-"; break;
-            case UiSettings::FolderRefresh: prefix = L"folder-refresh-"; break;
-            default: break;
-            }
-            if (prefix) testRoot /= prefix + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64());
-            app.settings = testRoot / L"Data" / L"settings.json";
-            fs::create_directories(app.settings.parent_path());
+        return RunViewer(instance, show, *option);
+    }
+    try {
+        if (action == Action::SettingsWorker) {
+            const auto folder = fs::absolute(args[2]).lexically_normal();
+            if (!PathInTestRun(folder, InheritedTestRun()))
+                throw std::runtime_error("Settings worker output is outside the current test run");
+            fs::create_directories(folder);
+            for (int i = 0; i < 20; ++i)
+                WriteSettingsSections(folder, {{std::wstring(args[3]) + std::to_wstring(i), R"({"value":true})"}});
+            return 0;
         }
+        return RunIsolatedTest(instance, show, *option, args);
+    } catch (const winrt::hresult_error& error) {
+        TestDiagnostic(winrt::to_string(error.message()));
+    } catch (const std::exception& error) {
+        TestDiagnostic(error.what());
+    } catch (...) {
+        TestDiagnostic("Unexpected test failure");
     }
-    if(action == Action::SelfUpdate){auto folder=AppDirectory()/L"self-test-data";fs::create_directories(folder);std::ofstream report(folder/L"self-update-result.txt");int code=0;try{RunSelfUpdateTests(folder,report);report<<"ALL PASSED"<<std::endl;}catch(const std::exception& e){report<<"FAIL: "<<e.what()<<std::endl;code=1;}return code;}
-    if(action == Action::SettingsWorker){
-        int code=1;
-        try{
-            auto folder=fs::absolute(args[2]).lexically_normal();
-            auto allowed=fs::absolute(AppDirectory()/L"self-test-data").lexically_normal();
-            auto relative=folder.lexically_relative(allowed);
-            if(relative.empty()||relative.is_absolute()||*relative.begin()==L"..")throw std::runtime_error("settings worker outside test data");
-            for(int i=0;i<20;++i)WriteSettingsSections(folder,{{std::wstring(args[3])+std::to_wstring(i),R"({"value":true})"}});
-            code=0;
-        }catch(...){}
-        return code;
-    }
-    if(action == Action::UpdateNetwork){auto folder=AppDirectory()/L"self-test-data";fs::create_directories(folder);std::ofstream report(folder/L"update-network-result.txt");int code=0;try{RunUpdateNetworkTests(folder,report);}catch(const std::exception& e){report<<"FAIL: "<<e.what()<<'\n';code=1;}return code;}
-    if(action == Action::Stage3Evaluate){auto log=fs::path(args[2]),photos=fs::path(args[3]),samples=fs::path(args[4]),output=fs::path(args[5]);int code=0;std::thread probe([&]{auto init=RoInitialize(RO_INIT_MULTITHREADED);std::ofstream report(output);try{winrt::check_hresult(init);stage3::EvaluateReferences(log,photos,samples,report);report<<"EVALUATION COMPLETED\n";}catch(const winrt::hresult_error& e){report<<"FAILED HRESULT="<<std::hex<<static_cast<unsigned>(e.code())<<'\n';code=1;}catch(const std::exception& e){report<<"FAILED: "<<e.what()<<'\n';code=1;}if(SUCCEEDED(init))RoUninitialize();});probe.join();return code;}
-    if(action == Action::Ocr){auto folder=AppDirectory()/L"self-test-data";fs::create_directories(folder);std::ofstream report(folder/L"ocr-result.txt");int code=0;try{person_ocr::RunCaptureTests(report);}catch(const std::exception& e){report<<"FAIL: "<<e.what()<<'\n';code=1;}return code;}
-    if(action == Action::MdbPerformance){
-        auto folder=AppDirectory()/L"self-test-data";fs::create_directories(folder);std::ofstream report(folder/L"v0511-result.txt");int code=0;
-        try{RunV0511Tests(folder,report);report<<"ALL PASSED\n";}catch(const std::exception& e){report<<"FAIL: "<<e.what()<<'\n';code=1;}
-        return code;
-    }
-    if(action == Action::InitialTheme){auto folder=AppDirectory()/L"self-test-data";fs::create_directories(folder);std::ofstream report(folder/L"v064-result.txt");int code=0;try{RunV064Tests(folder,report);report<<"ALL PASSED\n";}catch(const std::exception& e){report<<"FAIL: "<<e.what()<<std::endl;code=1;}return code;}
-    if (action == Action::Observation) return ObservationTest();
-    if (action == Action::SelfTest) return SelfTest();
-    if (action == Action::Photos) return PhotosTest();
-    const bool uiTest = action == Action::Ui;
-    app.suppressMemoryWarning=uiTest;
-    if (uiTest) {
-        if(!isolatedUiSettings)app.settings = AppDirectory() / L"self-test-data" / L"ui-settings.json";
-        fs::create_directories(AppDirectory());
-        app.last.clear();app.directories.clear();app.folderItems.clear();app.navigation.clear();app.navigationIndex=-1;app.showBackupImages=true; app.recent.clear(); app.settingsError.clear(); app.settingsProtected = false;
-        app.mdbEnabled=false;app.mdbMode=0;app.mdbCapacityMB=100;app.categoryMode=0;app.hideFileNames=false;app.updateAttemptUtc=app.updateSuccessUtc=0;app.residentMode=false;app.residentOcr=false;app.observationColors=DefaultObservationColors();app.observationWrap=true;app.observationAuto=false;app.observationAutoFrequency=1;app.observationMB=10;app.memoryCache=true;app.reuseThumbnailNames=false;app.bookmarkCache=false;app.diskCache=false;app.diskCacheMiB=512;app.diskCacheMinutes=30;app.diskCacheVisits=5;
-        app.fontName.clear();app.fontPt=10;app.backgroundPath.clear();app.backgroundCopies.clear();app.backgroundThemes.clear();app.backdropThemeRevision=0;
-        app.shellCategory=0;app.shellCollapsed=false;app.shellEdge=L"right";app.settingsSections=63;app.windowWidth=1280;app.windowHeight=720;app.performanceMode=0;app.autoBackup=true;app.backupLimit=10;app.darkTheme=false;app.metadataSearch=false;
-        app.autoThumbnails=false;app.sideWidth=400;app.sideHeight=300;app.manualThumbnailWidth=128;app.layout = L"right"; app.thumbnailWidth = app.activeThumbnailWidth = 128; app.cacheMB = 100; app.saveHistory = true; app.bookmarks.clear();
-    }
-    if ((testSettings == UiSettings::FolderRefresh || testSettings == UiSettings::ViewerPolish) && !SaveSettings(false)) return 1;
-    WNDCLASSW preview{}; preview.style=CS_DBLCLKS; preview.lpfnWndProc = PreviewProc; preview.hInstance = instance; preview.lpszClassName = L"KuniPreview"; preview.hCursor = LoadCursorW(nullptr, IDC_ARROW); RegisterClassW(&preview);
-    WNDCLASSW simple{}; simple.lpfnWndProc = SimpleProc; simple.hInstance = instance; simple.lpszClassName = L"KuniSimple"; simple.hCursor = LoadCursorW(nullptr, IDC_ARROW); simple.hbrBackground = GetSysColorBrush(COLOR_BTNFACE); RegisterClassW(&simple);
-    WNDCLASSW main{}; main.hIcon=static_cast<HICON>(LoadImageW(instance,MAKEINTRESOURCEW(IDI_APP_ICON),IMAGE_ICON,GetSystemMetrics(SM_CXICON),GetSystemMetrics(SM_CYICON),LR_SHARED)); main.lpfnWndProc = WindowProc; main.hInstance = instance; main.lpszClassName = L"KuniVRCPhotEditor"; main.hCursor = LoadCursorW(nullptr, IDC_ARROW); main.hbrBackground = GetSysColorBrush(COLOR_BTNFACE); RegisterClassW(&main);
-    HWND window = CreateWindowExW(0, main.lpszClassName, L"KuniVRCPhotEditor v" KUNI_VERSION_TEXT L"", WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, app.windowWidth, app.windowHeight, nullptr, nullptr, instance, nullptr);
-    if (!window) return 1;
-    SendMessageW(window,WM_SETICON,ICON_SMALL,reinterpret_cast<LPARAM>(LoadImageW(instance,MAKEINTRESOURCEW(IDI_APP_ICON),IMAGE_ICON,GetSystemMetrics(SM_CXSMICON),GetSystemMetrics(SM_CYSMICON),LR_SHARED)));
-    SendMessageW(window,WM_SETICON,ICON_BIG,reinterpret_cast<LPARAM>(main.hIcon));
-    if (uiTest) {
-        int result = option->test();
-        SendMessageW(window, WM_CLOSE, 0, 0);
-        return app.closing && !app.activeWorkers ? result : 1;
-    }
-    ShowWindow(window, show); UpdateWindow(window);ConfirmSelfUpdate();StartAutomaticUpdateCheck(window);
-    MSG message{};
-    while (GetMessageW(&message, nullptr, 0, 0) > 0) {
-        if(ImageExportDialogMessage(&message))continue;
-
-        if(message.message==WM_KEYDOWN&&message.wParam==VK_TAB&&app.side)PostMessageW(app.side,WM_APP+16,0,0);
-        if(GuiShellInput(message)||BrowserInput(message))continue;
-
-        if (message.message == WM_MOUSEWHEEL) {
-            // Route by pointer location even when another control has keyboard focus.
-            POINT point{ static_cast<short>(LOWORD(message.lParam)), static_cast<short>(HIWORD(message.lParam)) };
-            HWND hovered = WindowFromPoint(point);
-            if(SideWheel(hovered,message.wParam,message.lParam))continue;
-            if(CategoryWheel(hovered,message.wParam,message.lParam))continue;
-            if (hovered == app.simple || IsChild(app.simple, hovered)) { SendMessageW(app.simple, WM_MOUSEWHEEL, message.wParam, message.lParam); continue; }
-            if (hovered == app.list || hovered == app.preview || hovered == app.details) {
-                SendMessageW(hovered, WM_MOUSEWHEEL, message.wParam, message.lParam); continue;
-            }
-        }
-        if (!IsDialogMessageW(window, &message)) { TranslateMessage(&message); DispatchMessageW(&message); }
-    }
-    return static_cast<int>(message.wParam);
+    return 1;
 }

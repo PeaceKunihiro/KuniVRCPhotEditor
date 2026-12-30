@@ -21,12 +21,35 @@ void TestSelectItem(HWND list,int index,UINT state,UINT mask) {
     if(index>=0&&(state&LVIS_SELECTED)&&(mask&LVIS_SELECTED)){LVITEMW reset{};reset.stateMask=LVIS_SELECTED|LVIS_FOCUSED;SendMessageW(list,LVM_SETITEMSTATE,-1,reinterpret_cast<LPARAM>(&reset));}
     LVITEMW item{};item.state=state;item.stateMask=mask;SendMessageW(list,LVM_SETITEMSTATE,index,reinterpret_cast<LPARAM>(&item));if(index>=0&&(state&LVIS_SELECTED))ListView_EnsureVisible(list,index,FALSE);FlushSelectionUpdate();
 }
+void WriteTestImage(const fs::path& path) {
+    ComPtr<IWICImagingFactory> factory;
+    winrt::check_hresult(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory)));
+    ComPtr<IWICStream> stream;
+    winrt::check_hresult(factory->CreateStream(&stream));
+    winrt::check_hresult(stream->InitializeFromFilename(path.c_str(), GENERIC_WRITE));
+    ComPtr<IWICBitmapEncoder> encoder;
+    const auto format=path.extension()==L".jpg" ? GUID_ContainerFormatJpeg : GUID_ContainerFormatPng;
+    winrt::check_hresult(factory->CreateEncoder(format, nullptr, &encoder));
+    winrt::check_hresult(encoder->Initialize(stream.Get(), WICBitmapEncoderNoCache));
+    ComPtr<IWICBitmapFrameEncode> frame;
+    winrt::check_hresult(encoder->CreateNewFrame(&frame, nullptr));
+    winrt::check_hresult(frame->Initialize(nullptr));
+    winrt::check_hresult(frame->SetSize(320, 160));
+    auto pixelFormat=GUID_WICPixelFormat24bppBGR;
+    winrt::check_hresult(frame->SetPixelFormat(&pixelFormat));
+    if (pixelFormat!=GUID_WICPixelFormat24bppBGR) throw std::runtime_error("Unexpected test image pixel format");
+    std::vector<BYTE> pixels(320*160*3,120);
+    winrt::check_hresult(frame->WritePixels(160,320*3,static_cast<UINT>(pixels.size()),pixels.data()));
+    winrt::check_hresult(frame->Commit());
+    winrt::check_hresult(encoder->Commit());
+}
+
 int SelfTest() {
     // Unit fixtures exercise normal thumbnails independently of saved display preferences.
     app.hideFileNames=false;
-    auto directory = AppDirectory() / L"self-test-data";
+    auto directory = AppDirectory();
     fs::create_directories(directory);
-    std::ofstream report(directory / L"result.txt");
+    TestReport report(directory / L"result.txt");
     try {
         RunUpdateTests(directory,report);RunV0412Tests(directory,report);
         {
@@ -130,17 +153,17 @@ int SelfTest() {
     return 1;
 }
 int PhotosTest() {
-    auto directory = AppDirectory() / L"self-test-data";
+    auto directory = AppDirectory();
     fs::create_directories(directory);
-    std::ofstream report(directory / L"photos-result.txt");
+    TestReport report(directory / L"photos-result.txt");
     try {
         std::wstring id;
         auto hr = FindPhotosAppId(id);
-        if (hr == HRESULT_FROM_WIN32(ERROR_NOT_FOUND)) { report << "SKIP: Microsoft Photos is not installed for this user.\n"; return 0; }
+        if (hr == HRESULT_FROM_WIN32(ERROR_NOT_FOUND)) { report << "SKIP: Microsoft Photos is not installed for this user.\n"; return TestSkipped; }
         if (FAILED(hr)) { report << "FAIL discovery HRESULT=" << static_cast<unsigned>(hr) << '\n'; return 1; }
         report << "APP: " << winrt::to_string(id) << '\n';
         auto path = directory / L"写真 test & # 100%.png";
-        fs::copy_file(directory / L"sample-日本語.png", path, fs::copy_options::overwrite_existing);
+        WriteTestImage(path);
         std::wstring detail;
         std::thread launch([&] {
             auto init = RoInitialize(RO_INIT_MULTITHREADED);
@@ -203,7 +226,7 @@ void CaptureUiTest(const fs::path& file, HWND target = nullptr, UINT printFlags 
 void CaptureV0412Ui(const fs::path& path,HWND h){CaptureUiTest(path,h,0);}
 int UiTest() {
     auto directory = AppDirectory();
-    std::ofstream report(directory / L"ui-result.txt");
+    TestReport report(directory / L"ui-result.txt");
     auto require = [&](bool ok, const char* label) { if (!ok) throw std::runtime_error(label); report << "PASS: " << label << '\n'; };
     auto wait = [&](auto complete) {
         auto deadline = GetTickCount64() + 15000;
@@ -215,6 +238,17 @@ int UiTest() {
         }
     };
     try {
+        WriteTestImage(directory/L"sample.jpg");
+        WriteTestImage(directory/L"sample-日本語.png");
+        RunMetadataTests(directory,report);
+        RunWebPTests(directory,report);
+        RunMetadataWriterTests(directory,report);
+        RunV035Tests(directory,report);
+        RunV048Tests(directory,report);
+        stage3::RunTests(directory,report);
+        test_ocr::Tests(directory,report);
+        RunV0422Tests(directory,report);
+        RunV0423Tests(directory,report);
         stage3::RunMonitorUiTests(directory,report,[&](HWND dialog){CaptureUiTest(directory/L"v048-person-settings.png",dialog);});
         RunLicenseUiTests(directory,report,[&](HWND dialog,const wchar_t* name){CaptureUiTest(directory/name,dialog);});
         RunUpdateWorkflowTests(report);
@@ -628,7 +662,7 @@ int UiTest() {
         TabCtrl_SetCurSel(app.metadataTabs,2);Layout();SendMessageW(AppControl(1803),CB_SETCURSEL,2,0);SendMessageW(app.window,WM_COMMAND,MAKEWPARAM(1803,CBN_SELCHANGE),0);SendMessageW(app.window,WM_COMMAND,1805,0);wait([]{RefreshOcrUi();return test_ocr::Raw().find(L"TESTMODEL")!=std::wstring::npos;});require(Text(AppControl(1806))==L"1"&&person_ocr::GetSettings().highPrecision,"v0.4.10 selected image uses native tiles at 1 FPS");
         SetHighPrecisionVisible(false);require(!IsWindowVisible(button)&&!person_ocr::GetSettings().highPrecision,"v0.4.20 hiding active high OCR forces normal mode");wait([]{RefreshOcrUi();return test_ocr::Raw().find(L"TESTMODEL")!=std::wstring::npos;});require(test_ocr::Active(),"v0.4.20 image OCR continues in normal mode after hiding");SetHighPrecisionVisible(true);require(!person_ocr::GetSettings().highPrecision,"v0.4.20 redisplay remains normal mode");SendMessageW(app.window,WM_COMMAND,1807,0);wait([]{RefreshOcrUi();return test_ocr::Raw().find(L"TESTMODEL")!=std::wstring::npos;});SendMessageW(app.window,WM_COMMAND,1805,0);for(bool dark:{false,true}){app.darkTheme=dark;ApplyTheme();require(recordingPixel(1807,2,2)==RGB(255,100,100),"v0.4.10 high precision red in both themes");CaptureUiTest(directory/(dark?L"v0410-high-night.png":L"v0410-high-light.png"));}SendMessageW(app.window,WM_COMMAND,1807,0);require(!person_ocr::GetSettings().highPrecision&&recordingPixel(1807,2,2)==RGB(80,175,255),"v0.4.10 high precision OFF restores blue");SendMessageW(AppControl(1803),CB_SETCURSEL,0,0);SendMessageW(app.window,WM_COMMAND,MAKEWPARAM(1803,CBN_SELCHANGE),0);app.confirmHighOcr={};app.darkTheme=false;ApplyTheme();SetHighPrecisionVisible(false);require(!IsWindowVisible(button)&&!person_ocr::GetSettings().highPrecision,"v0.4.20 display OFF hides high precision");}
         {auto menu=BuildOptionsMenu();require(GetMenuState(menu,8,MF_BYCOMMAND)!=UINT(-1),"v0.4.9 recording settings in options");DestroyMenu(menu);
-        std::ifstream file(directory.parent_path().parent_path().parent_path()/L"Stable"/L"readme.md",std::ios::binary);std::string bytes((std::istreambuf_iterator<char>(file)),{});bytes.erase(std::remove(bytes.begin(),bytes.end(),'\r'),bytes.end());auto help=QuickHelpText();help.erase(std::remove(help.begin(),help.end(),L'\r'),help.end());require(winrt::to_string(help)==bytes,"v0.4.9 embedded help matches Stable readme");
+        std::ifstream file(TestRepository()/L"Stable"/L"readme.md",std::ios::binary);std::string bytes((std::istreambuf_iterator<char>(file)),{});bytes.erase(std::remove(bytes.begin(),bytes.end(),'\r'),bytes.end());auto help=QuickHelpText();help.erase(std::remove(help.begin(),help.end(),L'\r'),help.end());require(winrt::to_string(help)==bytes,"v0.4.9 embedded help matches Stable readme");
         bool helpShown=false;ShowQuickHelp([&](HWND h){auto c=GetDlgItem(h,1901);helpShown=IsWindowVisible(c)&&(GetWindowLongPtrW(c,GWL_STYLE)&ES_READONLY)&&Text(c)==QuickHelpText();CaptureUiTest(directory/L"v049-help.png",h);});require(helpShown,"v0.4.9 quick help dialog is scrollable read-only text");
         app.editable=InspectEditable((directory/L"v048-record.png").wstring());app.editorUi.Load(app.editable);app.editing=true;SetWindowTextW(GetDlgItem(app.editorUi.Window(),1001),L"reset unsaved");app.confirmChanges=[]{return 3;};auto beforeReset=app.generation;ResetViewer();require(app.generation==beforeReset&&app.editing,"v0.4.9 reset cancellation preserves unsaved edit");app.confirmChanges={};app.editing=false;
         app.saving=true;ResetViewer();require(app.generation==beforeReset,"v0.4.9 reset blocked during saving");app.saving=false;app.backupBusy=true;ResetViewer();require(app.generation==beforeReset,"v0.4.9 reset blocked during backup");app.backupBusy=false;
@@ -682,20 +716,20 @@ void RunV0415Tests(const fs::path& directory,std::ostream& report){
     auto ledger=folder/L"legacy.json";{std::ofstream out(ledger);out<<"{\"version\":1,\"entries\":[{\"path\":\"AB_old.png\",\"source\":\"old.png\",\"fingerprint\":\"original-hash\",\"created\":\"1\"}]}";}auto entries=ReadBackupLedger(ledger);check(entries.size()==1&&entries[0].sourceFingerprint==L"original-hash","legacy backup fingerprints migrate safely");WriteBackupLedger(ledger,entries);check(ReadBackupLedger(ledger)[0].sourceFingerprint==L"original-hash","backup ledger retains source fingerprint");
 }
 
-int ComfortTest(){auto folder=AppDirectory();std::ofstream report(folder/L"comfort-result.txt");try{RunV050UiTests(folder,report,[&](const wchar_t* name){CaptureUiTest(folder/name);});report<<"ALL PASSED\n";return 0;}catch(const std::exception& e){report<<"FAIL: "<<e.what()<<'\n';return 1;}}
+int ComfortTest(){auto folder=AppDirectory();TestReport report(folder/L"comfort-result.txt");try{RunV050UiTests(folder,report,[&](const wchar_t* name){CaptureUiTest(folder/name);});report<<"ALL PASSED\n";return 0;}catch(const std::exception& e){report<<"FAIL: "<<e.what()<<'\n';return 1;}}
 
-int UpdateDialogTest(){auto folder=AppDirectory();std::ofstream report(folder/L"update-dialog-result.txt");try{RunUpdateDialogTests(folder,report,[&](HWND dialog){CaptureUiTest(folder/L"v051-update-dialog.png",dialog);});report<<"ALL PASSED\n";return 0;}catch(const std::exception& e){report<<"FAIL: "<<e.what()<<'\n';return 1;}}
+int UpdateDialogTest(){auto folder=AppDirectory();TestReport report(folder/L"update-dialog-result.txt");try{RunUpdateDialogTests(folder,report,[&](HWND dialog){CaptureUiTest(folder/L"v051-update-dialog.png",dialog);});report<<"ALL PASSED\n";return 0;}catch(const std::exception& e){report<<"FAIL: "<<e.what()<<'\n';return 1;}}
 
-int LicenseDialogTest(){auto folder=AppDirectory();std::ofstream report(folder/L"license-dialog-result.txt");try{RunLicenseUiTests(folder,report,[&](HWND dialog,const wchar_t* name){CaptureUiTest(folder/name,dialog);});report<<"ALL PASSED\n";return 0;}catch(const std::exception& e){report<<"FAIL: "<<e.what()<<'\n';return 1;}}
+int LicenseDialogTest(){auto folder=AppDirectory();TestReport report(folder/L"license-dialog-result.txt");try{RunLicenseUiTests(folder,report,[&](HWND dialog,const wchar_t* name){CaptureUiTest(folder/name,dialog);});report<<"ALL PASSED\n";return 0;}catch(const std::exception& e){report<<"FAIL: "<<e.what()<<'\n';return 1;}}
 
-int TileTooltipTest(){auto folder=AppDirectory();std::ofstream report(folder/L"tile-tooltip-result.txt");try{RunV053UiTests(folder,report,[&](const wchar_t* name){CaptureUiTest(folder/name);});report<<"ALL PASSED\n";return 0;}catch(const std::exception& e){report<<"FAIL: "<<e.what()<<'\n';return 1;}}
+int TileTooltipTest(){auto folder=AppDirectory();TestReport report(folder/L"tile-tooltip-result.txt");try{RunV053UiTests(folder,report,[&](const wchar_t* name){CaptureUiTest(folder/name);});report<<"ALL PASSED\n";return 0;}catch(const std::exception& e){report<<"FAIL: "<<e.what()<<'\n';return 1;}}
 
 void RunBackupStorageTests(const fs::path& root,std::ostream& report){
     auto check=[&](bool ok,const char* text){if(!ok)throw std::runtime_error(text);report<<"PASS: "<<text<<std::endl;};
     auto base=root/L"v0613-backup";fs::create_directories(base);for(auto& e:fs::directory_iterator(base))if(e.is_regular_file()&&e.path().filename().wstring().find(L"AB_")==0)fs::remove(e.path());auto ledger=base/L"backups.json";auto central=BackupStorageFolder(ledger);fs::create_directories(central);
     // Only synthetic files below the test root are removed.
     for(auto& e:fs::directory_iterator(central)){if(e.is_regular_file())fs::remove(e.path());}fs::remove(ledger);
-    auto source=base/L"source.png";auto sample=root.parent_path().parent_path().parent_path()/L"Images"/L"KuniVRCPhotEditor_v0.6.6_UI.png";fs::copy_file(sample,source,fs::copy_options::overwrite_existing);
+    auto source=base/L"source.png";auto sample=TestRepository()/L"Images"/L"KuniVRCPhotEditor_v0.6.6_UI.png";fs::copy_file(sample,source,fs::copy_options::overwrite_existing);
     auto cacheRoot=base/L"ThumbnailDiskCache";DiskThumbnailCache disk;disk.Configure(cacheRoot,{false,128ull*1024*1024,30,2,false,{},ledger});disk.WaitIdle();ConfigureBackupStorage(ledger,&disk);
     struct Unregister{fs::path ledger;~Unregister(){ConfigureBackupStorage(ledger,nullptr);}} unregister{ledger};
     MetadataEdit change;change.actions[1]=EditAction::Set;change.values[1]=L"central backup";

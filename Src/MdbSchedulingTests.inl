@@ -3,7 +3,7 @@
 // Small deterministic checks for cancellation, transaction preservation and
 // foreground priority. No benchmarks or broad regression suite are run here.
 int MdbSchedulingTest(){
-    auto root=AppDirectory();std::ofstream report(root/L"mdb-scheduling-result.txt");
+    auto root=AppDirectory();TestReport report(root/L"mdb-scheduling-result.txt");
     auto check=[&](bool ok,const char* text){report<<(ok?"PASS: ":"FAIL: ")<<text<<std::endl;if(!ok)throw std::runtime_error(text);};
     auto wait=[&](const std::function<bool()>& done){auto end=GetTickCount64()+10000;while(!done()){MSG msg{};while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)){TranslateMessage(&msg);DispatchMessageW(&msg);}if(GetTickCount64()>end)throw std::runtime_error("MDB check timed out");Sleep(2);}};
     GUID id{};CoCreateGuid(&id);wchar_t name[40]{};StringFromGUID2(id,name,40);auto dir=root/(L"mdb-scheduling-"+std::wstring(name));fs::create_directories(dir);

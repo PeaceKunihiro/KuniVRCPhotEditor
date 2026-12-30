@@ -97,7 +97,7 @@ void RunCacheExchangeTests(const fs::path& root,std::ostream& report){
 }
 void CaptureV0412Ui(const fs::path&,HWND);
 int CacheExchangeUiTest(){
-    auto root=AppDirectory();std::ofstream report(root/L"cache-exchange-ui-result.txt");
+    auto root=AppDirectory();TestReport report(root/L"cache-exchange-ui-result.txt");
     auto check=[&](bool ok,const char* text){if(!ok)throw std::runtime_error(text);report<<"PASS: "<<text<<std::endl;};
     try{
         int savedPoint=app.fontPt;

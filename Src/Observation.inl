@@ -339,9 +339,9 @@ void ObservationTick(){
 }
 void StopObservation(){if(observationFuture.valid()){try{observationFuture.get();}catch(...){}}}
 int ObservationTest(){
-    auto directory=AppDirectory()/L"self-test-data"/L"observation";
+    auto directory=AppDirectory()/L"observation";
     fs::create_directories(directory);
-    std::ofstream report(directory/L"result.txt");
+    TestReport report(directory/L"result.txt");
     try{
         ObservationStore store;
         auto join=ObservationEvent(L"2026.11.28 02:11:37 Log - [Behaviour] OnPlayerJoined Name (usr_12345678-abcd-1234-abcd-123456789abc)",store);
@@ -402,7 +402,7 @@ int ObservationTest(){
 
 void CaptureV0412Ui(const fs::path&,HWND);
 int ObservationUiTest(){
-    std::ofstream report(AppDirectory()/L"observation-ui-result.txt");
+    TestReport report(AppDirectory()/L"observation-ui-result.txt");
     try{
         if(TabCtrl_GetItemCount(app.metadataTabs)!=4||SendMessageW(observationMode,CB_GETCURSEL,0,0)!=0)throw std::runtime_error("initial observation OFF tab");
         RunBackupStorageTests(AppDirectory(),report);

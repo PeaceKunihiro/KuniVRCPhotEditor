@@ -102,7 +102,7 @@ void RunMdbUiTests(const fs::path& directory,std::ostream& report){
     app.categoryMode=1;StartCategory(app.allFiles,L"");SendMessageW(app.window,WM_COMMAND,SearchButton,0);check(!app.sorting&&!app.searching,"MDB category preparation can be cancelled");
     app.mdbEnabled=false;app.categoryMode=0;ConfigureMdb();app.mdb.WaitIdle();app.diskCache=false;ConfigureDiskCache();app.disk.WaitIdle();app.mdbMode=0;SaveSettings();
 }
-int MdbTest(){auto directory=AppDirectory();std::ofstream report(directory/L"mdb-result.txt");try{RunMdbTests(directory,report);RunMdbUiTests(directory,report);report<<"ALL PASSED\n";return 0;}catch(const std::exception& e){report<<"FAIL: "<<e.what()<<'\n';return 1;}}
+int MdbTest(){auto directory=AppDirectory();TestReport report(directory/L"mdb-result.txt");try{RunMdbTests(directory,report);RunMdbUiTests(directory,report);report<<"ALL PASSED\n";return 0;}catch(const std::exception& e){report<<"FAIL: "<<e.what()<<'\n';return 1;}}
 
 
 void RunV0511Tests(const fs::path& directory,std::ostream& report){
@@ -234,4 +234,4 @@ void RunV0512UiTests(const fs::path& directory,std::ostream& report){
     check(MetadataFingerprint(source.wstring())==fingerprint,"classification never writes source image");
     app.mdbEnabled=false;app.categoryMode=0;ResetCategoryView();ConfigureMdb();app.mdb.WaitIdle();Layout();
 }
-int PeopleTest(){auto folder=AppDirectory();std::ofstream report(folder/L"v0512-result.txt");try{RunV0512Tests(folder,report);RunV0512UiTests(folder,report);report<<"ALL PASSED\n";return 0;}catch(const std::exception& e){report<<"FAIL: "<<e.what()<<std::endl;return 1;}}
+int PeopleTest(){auto folder=AppDirectory();TestReport report(folder/L"v0512-result.txt");try{RunV0512Tests(folder,report);RunV0512UiTests(folder,report);report<<"ALL PASSED\n";return 0;}catch(const std::exception& e){report<<"FAIL: "<<e.what()<<std::endl;return 1;}}

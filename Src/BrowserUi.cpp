@@ -163,8 +163,8 @@ void ShowCategoryMenu(){
     Layout();
 }
 int BrowserLayoutTest(){
-    auto directory=AppDirectory()/L"self-test-data";fs::create_directories(directory);
-    std::ofstream report(directory/L"v070-ui-result.txt");
+    auto directory=AppDirectory();fs::create_directories(directory);
+    TestReport report(directory/L"v070-ui-result.txt");
     ShowWindow(app.window,SW_SHOWNOACTIVATE);
     int failures=0;
     auto check=[&](bool good,const char* message){report<<(good?"PASS: ":"FAIL: ")<<message<<std::endl;if(!good)++failures;};

@@ -12,7 +12,7 @@ struct Surface {
 RECT Box(HWND child,HWND parent){RECT r{};GetWindowRect(child,&r);MapWindowPoints(nullptr,parent,reinterpret_cast<POINT*>(&r),2);return r;}
 }
 int SideRefreshTest(){
-    auto root=AppDirectory();std::ofstream report(root/L"v0616-result.txt");
+    auto root=AppDirectory();TestReport report(root/L"v0616-result.txt");
     auto check=[&](bool ok,const char* text){if(!ok)throw std::runtime_error(text);report<<"PASS: "<<text<<std::endl;};
     auto pump=[](){MSG m{};while(PeekMessageW(&m,nullptr,0,0,PM_REMOVE)){TranslateMessage(&m);DispatchMessageW(&m);}};
     try{

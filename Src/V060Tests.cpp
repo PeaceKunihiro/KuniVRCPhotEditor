@@ -43,7 +43,7 @@ void RunV060UiTests(const fs::path& root,std::ostream& report){
     app.layout=L"right";app.darkTheme=false;ResetViewer();ApplyTheme();Layout();
 }
 void RunV061UiTests(const fs::path&,std::ostream&);
-int BackdropTest(){auto root=AppDirectory();std::ofstream report(root/L"v061-result.txt");try{RunV060UiTests(root,report);RunV061UiTests(root,report);report<<"ALL PASSED\n";return 0;}catch(const std::exception& e){report<<"FAIL: "<<e.what()<<std::endl;return 1;}}
+int BackdropTest(){auto root=AppDirectory();TestReport report(root/L"v061-result.txt");try{RunV060UiTests(root,report);RunV061UiTests(root,report);report<<"ALL PASSED\n";return 0;}catch(const std::exception& e){report<<"FAIL: "<<e.what()<<std::endl;return 1;}}
 
 namespace {
 struct BackgroundProbe {unsigned parent=0,paint=0,memory=0;};
@@ -54,7 +54,7 @@ void RunV061UiTests(const fs::path& root,std::ostream& report){
     auto pump=[](){MSG m{};while(PeekMessageW(&m,nullptr,0,0,PM_REMOVE)){TranslateMessage(&m);DispatchMessageW(&m);}};
     auto wait=[&](auto ready){auto end=GetTickCount64()+20000;while(!ready()){pump();if(GetTickCount64()>end)throw std::runtime_error("v061 timeout");Sleep(10);}};
     KillTimer(app.window,RecordTimer);struct Restore{~Restore(){ClearBackdrop(false);app.darkTheme=false;app.layout=L"right";app.hideFileNames=false;app.categoryMode=0;ApplyTheme();ResetViewer();SetTimer(app.window,RecordTimer,500,nullptr);}} restore;
-    auto sample=root.parent_path().parent_path().parent_path()/L"Images"/L"back_img.webp";
+    auto sample=TestRepository()/L"Images"/L"back_img.webp";
     check(fs::is_regular_file(sample),"provided back_img.webp sample is available read-only");auto sampleKey=ThumbnailCache::Key(sample.wstring());
     auto copy=root/L"v061-selected.webp";fs::copy_file(sample,copy,fs::copy_options::overwrite_existing);
     RequestBackdrop(copy.wstring());wait([&]{return !app.backgroundLoading;});check(HasBackdrop()&&app.backgroundPath!=copy.wstring(),"sample is imported into a separate managed file");

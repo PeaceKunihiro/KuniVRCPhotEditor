@@ -70,7 +70,7 @@ void RunV062StorageTests(const fs::path& root,std::ostream& report){
 void RunV062UiTests(const fs::path& root,std::ostream& report){
     auto check=[&](bool ok,const char* label){if(!ok)throw std::runtime_error(label);report<<"PASS: v062 "<<label<<std::endl;};auto pump=[](){MSG m{};while(PeekMessageW(&m,nullptr,0,0,PM_REMOVE)){TranslateMessage(&m);DispatchMessageW(&m);}};auto wait=[&](auto ready){auto end=GetTickCount64()+20000;while(!ready()){pump();if(GetTickCount64()>end)throw std::runtime_error("v062 timeout");Sleep(10);}};
     KillTimer(app.window,RecordTimer);struct Restore{~Restore(){ClearBackdrop(false);app.diskCache=false;app.darkTheme=false;ConfigureDiskCache();SetTimer(app.window,RecordTimer,500,nullptr);}} restore;
-    auto sample=root.parent_path().parent_path().parent_path()/L"Images"/L"back_img.webp";std::vector<std::wstring> copies;
+    auto sample=TestRepository()/L"Images"/L"back_img.webp";std::vector<std::wstring> copies;
     for(int i=0;i<5;++i){RequestBackdrop(sample.wstring());wait([&]{return !app.backgroundLoading;});check(HasBackdrop(),"repeated background application succeeds");copies.push_back(app.backgroundPath);}
     check(!fs::exists(copies[0])&&!fs::exists(copies[1])&&fs::exists(copies[2])&&fs::exists(copies[3])&&fs::exists(copies[4]),"only the current and previous two managed backgrounds remain");
     auto protectedFile=copies[2];{std::ofstream changed(protectedFile,std::ios::binary|std::ios::app);changed<<"external modification";}
@@ -82,4 +82,4 @@ void RunV062UiTests(const fs::path& root,std::ostream& report){
     bool shown=false;ShowDiskCacheDialog([&](HWND h){auto listing=Text(GetDlgItem(h,2110));auto address=NormalizeFolderAddress(folder.wstring());for(auto& c:address)c=wchar_t(towlower(c));shown=listing.find(address)!=std::wstring::npos&&listing.find(L"1枚")!=std::wstring::npos;CaptureV0412Ui(root/L"v062-disk-folders.png",h);});check(shown,"disk cache dialog displays stored source folders, image counts and size");
     app.disk.Clear();app.disk.WaitIdle();wait([&]{return app.disk.GetFolders(rows);});check(rows.empty(),"cache deletion also removes the displayed folder inventory");
 }
-int V062Test(){auto root=AppDirectory();std::ofstream report(root/L"v062-result.txt");try{RunV062StorageTests(root,report);stage3::RunMonitorUiTests(root,report,[&](HWND h){CaptureV0412Ui(root/L"settings-recording.png",h);});RunV060UiTests(root,report);RunV062UiTests(root,report);report<<"ALL PASSED\n";return 0;}catch(const std::exception& e){report<<"FAIL: "<<e.what()<<std::endl;return 1;}}
+int V062Test(){auto root=AppDirectory();TestReport report(root/L"v062-result.txt");try{RunV062StorageTests(root,report);stage3::RunMonitorUiTests(root,report,[&](HWND h){CaptureV0412Ui(root/L"settings-recording.png",h);});RunV060UiTests(root,report);RunV062UiTests(root,report);report<<"ALL PASSED\n";return 0;}catch(const std::exception& e){report<<"FAIL: "<<e.what()<<std::endl;return 1;}}
