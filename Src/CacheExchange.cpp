@@ -1,5 +1,7 @@
 #include "ViewerRuntime.h"
 #include "CacheExchange.h"
+#include "FileIo.h"
+#include "ZipCrc32.h"
 #include "ImageDecode.h"
 #include "Performance.h"
 #include <winsqlite/winsqlite3.h>
@@ -92,18 +94,41 @@ void Manifest(Db& db,const IdNameTable& names,bool verify){
         else{Query q(db,"INSERT INTO manifest VALUES(?,?)");q.S(1,pair.first);q.B(2,pair.second.data(),32);q.Step();}
     }
 }
-struct HeldFile{
-    HANDLE h=INVALID_HANDLE_VALUE;
-    HeldFile(const fs::path& path,DWORD access,DWORD creation){
-        h=CreateFileW(path.c_str(),access,FILE_SHARE_READ,nullptr,creation,FILE_FLAG_OPEN_REPARSE_POINT|FILE_FLAG_SEQUENTIAL_SCAN,nullptr);
-        if(h==INVALID_HANDLE_VALUE)winrt::throw_last_error();BY_HANDLE_FILE_INFORMATION info{};if(!GetFileInformationByHandle(h,&info)||(info.dwFileAttributes&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT))){CloseHandle(h);h=INVALID_HANDLE_VALUE;throw std::runtime_error("Cache package is not a plain file");}
+struct HeldFile {
+    winrt::file_handle handle;
+
+    HeldFile(const fs::path& path, DWORD access, DWORD creation)
+        : handle(CreateFileW(path.c_str(), access, FILE_SHARE_READ, nullptr, creation,
+            FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN, nullptr)) {
+        if (!handle) winrt::throw_last_error();
+        BY_HANDLE_FILE_INFORMATION info{};
+        if (!GetFileInformationByHandle(handle.get(), &info) ||
+            (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)))
+            throw std::runtime_error("Cache package is not a plain file");
     }
-    ~HeldFile(){if(h!=INVALID_HANDLE_VALUE)CloseHandle(h);}
-    uint64_t Size(){LARGE_INTEGER size{};winrt::check_bool(GetFileSizeEx(h,&size));Require(size.QuadPart>=0&&uint64_t(size.QuadPart)<=MaxPack,"パックが64GiBの上限を超えています。");return size.QuadPart;}
-    void Read(void* bytes,DWORD count){DWORD n=0;winrt::check_bool(ReadFile(h,bytes,count,&n,nullptr));Require(n==count,"Truncated package");}
-    void Write(const void* bytes,DWORD count){DWORD n=0;winrt::check_bool(WriteFile(h,bytes,count,&n,nullptr));Require(n==count,"Incomplete package write");}
-    void Seek(uint64_t offset){LARGE_INTEGER value{};value.QuadPart=offset;winrt::check_bool(SetFilePointerEx(h,value,nullptr,FILE_BEGIN));}
-    void Flush(){winrt::check_bool(FlushFileBuffers(h));}
+
+    uint64_t Size() {
+        LARGE_INTEGER size{};
+        winrt::check_bool(GetFileSizeEx(handle.get(), &size));
+        Require(size.QuadPart >= 0 && uint64_t(size.QuadPart) <= MaxPack, "パックが64GiBの上限を超えています。");
+        return size.QuadPart;
+    }
+    void Read(void* bytes, DWORD count) {
+        const auto status = file_io::ReadExact(handle.get(), bytes, count);
+        if (status == file_io::TransferStatus::Failed) winrt::throw_last_error();
+        Require(status == file_io::TransferStatus::Complete, "Truncated package");
+    }
+    void Write(const void* bytes, DWORD count) {
+        const auto status = file_io::WriteExact(handle.get(), bytes, count);
+        if (status == file_io::TransferStatus::Failed) winrt::throw_last_error();
+        Require(status == file_io::TransferStatus::Complete, "Incomplete package write");
+    }
+    void Seek(uint64_t offset) {
+        LARGE_INTEGER value{};
+        value.QuadPart = offset;
+        winrt::check_bool(SetFilePointerEx(handle.get(), value, nullptr, FILE_BEGIN));
+    }
+    void Flush() { winrt::check_bool(FlushFileBuffers(handle.get())); }
 };
 std::wstring Unique(){GUID guid{};winrt::check_hresult(CoCreateGuid(&guid));wchar_t value[40]{};StringFromGUID2(guid,value,40);return value;}
 struct Workspace{
@@ -111,12 +136,11 @@ struct Workspace{
     explicit Workspace(const fs::path& parent){Require(!parent.empty()&&fs::is_directory(parent)&&Plain(parent),"作業フォルダーを使用できません。");root=parent/Unique();Require(CreateDirectoryW(root.c_str(),nullptr)!=FALSE,"作業フォルダーを作成できません。");}
     ~Workspace(){for(auto name:{L"pack.sqlite",L"pack.sqlite-journal",L"snapshot.sqlite",L"snapshot.sqlite-journal",L"unpacked.sqlite"}){auto p=root/name;std::error_code ec;if(Plain(root)&&Plain(p)&&fs::is_regular_file(p,ec))fs::remove(p,ec);}std::error_code ec;if(Plain(root))fs::remove(root,ec);}
 };
-uint32_t Crc(uint32_t value,const BYTE* bytes,size_t count){static const auto table=[](){std::array<uint32_t,256> t{};for(unsigned n=0;n<256;++n){auto c=n;for(int b=0;b<8;++b)c=(c>>1)^((c&1)?0xedb88320u:0);t[n]=c;}return t;}();for(size_t i=0;i<count;++i)value=table[(value^bytes[i])&255]^(value>>8);return value;}
 void Put16(std::vector<BYTE>& b,uint16_t n){b.push_back(BYTE(n));b.push_back(BYTE(n>>8));}
 void Put32(std::vector<BYTE>& b,uint32_t n){Put16(b,uint16_t(n));Put16(b,uint16_t(n>>16));}
 uint16_t U16(const std::vector<BYTE>& b,size_t n){return uint16_t(b.at(n))|uint16_t(b.at(n+1))<<8;}
 uint32_t U32(const std::vector<BYTE>& b,size_t n){return uint32_t(U16(b,n))|uint32_t(U16(b,n+2))<<16;}
-uint32_t Transfer(HeldFile& in,HeldFile* out,uint64_t size,CacheExchangeProgress& p){std::vector<BYTE> bytes(1024*1024);uint32_t crc=~0u;while(size){p.Check();auto n=DWORD(std::min<uint64_t>(size,bytes.size()));in.Read(bytes.data(),n);if(out)out->Write(bytes.data(),n);crc=Crc(crc,bytes.data(),n);size-=n;++p.done;}return ~crc;}
+uint32_t Transfer(HeldFile& in,HeldFile* out,uint64_t size,CacheExchangeProgress& p){std::vector<BYTE> bytes(1024*1024);uint32_t crc=~0u;while(size){p.Check();auto n=DWORD(std::min<uint64_t>(size,bytes.size()));in.Read(bytes.data(),n);if(out)out->Write(bytes.data(),n);crc=UpdateZipCrc32(crc,bytes.data(),n);size-=n;++p.done;}return ~crc;}
 void Zip(const fs::path& database,const fs::path& target,CacheExchangeProgress& p){
     HeldFile input(database,GENERIC_READ,OPEN_EXISTING);auto size=input.Size();Require(size<0xffffffffull-256,"ZIPの上限は4GiB未満です。KPECACHE形式、または狭い範囲で書き出してください。");
     Space(target.parent_path(),size+122);
@@ -144,7 +168,7 @@ void Publish(const fs::path& source,const fs::path& target,CacheExchangeProgress
         auto ext=Lower(target.extension().wstring());Require(ext==L".zip"||ext==L".kpecache","ZIPまたはKPECACHEの拡張子を指定してください。");
         if(ext==L".zip")Zip(source,temporary,p);
         else{HeldFile in(source,GENERIC_READ,OPEN_EXISTING);auto size=in.Size();Space(target.parent_path(),size);p.Phase(L"パックを保存しています",(size+1048575)/1048576);{HeldFile out(temporary,GENERIC_WRITE,CREATE_NEW);Transfer(in,&out,size,p);out.Flush();}ThumbnailSource first(source.wstring()),second(temporary.wstring());Require(first.Digest([&]{return !p.cancel;})==second.Digest([&]{return !p.cancel;}),"保存したパックの確認に失敗しました。");}
-        p.Check();beforeCommit();Require(MoveFileExW(temporary.c_str(),target.c_str(),MOVEFILE_WRITE_THROUGH)!=FALSE,"パックを保存できません。既存ファイルは保持しました。");
+        p.Check();beforeCommit();Require(file_io::PublishNew(temporary,target)!=FALSE,"パックを保存できません。既存ファイルは保持しました。");
     }catch(...){DeleteFileW(temporary.c_str());throw;}
 }
 struct Asset{std::wstring sha,body,terms;uint64_t size=0;Pixels pixels;SourceDigest pixelHash{},metadataHash{};bool metadata=false,people=false;int64_t dateOffset=-1;};

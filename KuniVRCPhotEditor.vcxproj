@@ -325,4 +325,9 @@
     <ClCompile Include="Src\RecordingSettingsUi.cpp" />
     <ClInclude Include="Src\PhotoMonitorInternal.h" />
   </ItemGroup>
+
+  <ItemGroup>
+    <ClInclude Include="Src\FileIo.h" />
+    <ClInclude Include="Src\ZipCrc32.h" />
+  </ItemGroup>
 </Project>

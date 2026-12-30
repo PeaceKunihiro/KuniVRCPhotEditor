@@ -42,7 +42,7 @@ bool Unchanged(const Snapshot& a,const Snapshot& b){
 std::optional<Snapshot> SnapshotPath(const fs::path& path){
     File file(CreateFileW(path.c_str(),FILE_READ_ATTRIBUTES,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,
         nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT|FILE_FLAG_BACKUP_SEMANTICS,nullptr));
-    if(file.h!=INVALID_HANDLE_VALUE)return ReadSnapshot(file.h);
+    if(file.get()!=INVALID_HANDLE_VALUE)return ReadSnapshot(file.get());
     if(GetLastError()==ERROR_FILE_NOT_FOUND)return {};
     FileError(L"同名ファイルを確認できませんでした。",GetLastError());
 }
@@ -67,9 +67,9 @@ File OpenDestination(const fs::path& folder){
 }
 void CheckDestination(const Plan& plan){
     auto directory=OpenDestination(plan.folder);
-    if(directory.h==INVALID_HANDLE_VALUE)FileError(L"コピー先を開けませんでした。",GetLastError());
+    if(directory.get()==INVALID_HANDLE_VALUE)FileError(L"コピー先を開けませんでした。",GetLastError());
     BY_HANDLE_FILE_INFORMATION info{};
-    if(!GetFileInformationByHandle(directory.h,&info))FileError(L"コピー先を確認できませんでした。",GetLastError());
+    if(!GetFileInformationByHandle(directory.get(),&info))FileError(L"コピー先を確認できませんでした。",GetLastError());
     if(!(info.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY)||!SameFile(plan.directoryInfo,info))
         throw std::runtime_error("コピー先フォルダーが選択時と異なります。");
 }
@@ -78,13 +78,13 @@ Plan Prepare(const std::vector<std::wstring>& files,const fs::path& folder,
     Plan plan;
     plan.displayFolder=fs::absolute(folder);
     plan.directory=OpenDestination(plan.displayFolder);
-    if(plan.directory.h==INVALID_HANDLE_VALUE)FileError(L"保存先フォルダーを開けませんでした。",GetLastError());
-    if(!GetFileInformationByHandle(plan.directory.h,&plan.directoryInfo))
+    if(plan.directory.get()==INVALID_HANDLE_VALUE)FileError(L"保存先フォルダーを開けませんでした。",GetLastError());
+    if(!GetFileInformationByHandle(plan.directory.get(),&plan.directoryInfo))
         FileError(L"保存先フォルダーの情報を取得できませんでした。",GetLastError());
     if(!(plan.directoryInfo.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY))
         throw std::runtime_error("コピー先はフォルダーを指定してください。");
     std::vector<wchar_t> path(32768);
-    const auto length=queryFinalPath(plan.directory.h,path.data(),DWORD(path.size()),FILE_NAME_OPENED);
+    const auto length=queryFinalPath(plan.directory.get(),path.data(),DWORD(path.size()),FILE_NAME_OPENED);
     if(!length){
         const auto error=GetLastError();
         if(!Unsupported(error))FileError(L"保存先のパスを解決できませんでした。",error);
@@ -160,29 +160,29 @@ void PublishNewByPath(HANDLE staged,const fs::path& temp,const fs::path& output)
 }
 bool Publish(File& staged,const fs::path& temp,const Target& target,const fs::path& output,std::wstring& note){
     if(!target.existing||output!=target.original){
-        if(RenameHandle(staged.h,output))return true;
+        if(RenameHandle(staged.get(),output))return true;
         const auto error=GetLastError();
         if(!Unsupported(error))FileError(L"新しいコピー先ファイルを確定できませんでした。",error);
         // The pathname operation also refuses to replace an existing destination.
-        PublishNewByPath(staged.h,temp,output);
+        PublishNewByPath(staged.get(),temp,output);
         return true;
     }
     // Lock the exact confirmed object against writes and deletion. Never replace by pathname.
     File old(CreateFileW(output.c_str(),FILE_READ_ATTRIBUTES|DELETE,FILE_SHARE_READ,nullptr,
         OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
-    if(old.h==INVALID_HANDLE_VALUE)FileError(L"既存ファイルを上書き用に開けませんでした。",GetLastError());
-    const auto current=ReadSnapshot(old.h);
+    if(old.get()==INVALID_HANDLE_VALUE)FileError(L"既存ファイルを上書き用に開けませんでした。",GetLastError());
+    const auto current=ReadSnapshot(old.get());
     if(!Ordinary(current)||!Unchanged(*target.existing,current))return false;
     const auto backup=output.parent_path()/(L".Kuni-copy-original-"+Unique()+L".part");
     auto recoveryNote=L"置換前のファイルの保全場所: "+backup.wstring();
-    if(!RenameHandle(old.h,backup))FileError(L"既存ファイルを上書き前に保全できませんでした。",GetLastError());
+    if(!RenameHandle(old.get(),backup))FileError(L"既存ファイルを上書き前に保全できませんでした。",GetLastError());
     auto restore=[&]{
-        if(!RenameHandle(old.h,output))note=std::move(recoveryNote);
+        if(!RenameHandle(old.get(),output))note=std::move(recoveryNote);
     };
     try{
-        if(!RenameHandle(staged.h,output)){restore();return false;}
+        if(!RenameHandle(staged.get(),output)){restore();return false;}
     }catch(...){restore();throw;}
-    if(!DeleteHandle(old.h))note=std::move(recoveryNote);
+    if(!DeleteHandle(old.get()))note=std::move(recoveryNote);
     return true;
 }
 ExportResult Run(Plan plan,Choice choice,Progress& progress){
@@ -226,14 +226,14 @@ ExportResult Run(Plan plan,Choice choice,Progress& progress){
             temp=plan.folder/(L".Kuni-copy-"+Unique()+L".part");
             staged=File(CreateFileW(temp.c_str(),GENERIC_READ|GENERIC_WRITE|DELETE,FILE_SHARE_READ|FILE_SHARE_DELETE,nullptr,
                 CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr));
-            if(staged.h==INVALID_HANDLE_VALUE)FileError(L"保存先に作業ファイルを作成できませんでした。",GetLastError());
-            Copy(entry,staged.h,progress);
-            if(!SetFileTime(staged.h,&entry.info.ftCreationTime,nullptr,&entry.info.ftLastWriteTime)){
+            if(staged.get()==INVALID_HANDLE_VALUE)FileError(L"保存先に作業ファイルを作成できませんでした。",GetLastError());
+            Copy(entry,staged.get(),progress);
+            if(!SetFileTime(staged.get(),&entry.info.ftCreationTime,nullptr,&entry.info.ftLastWriteTime)){
                 const auto error=GetLastError();
                 if(!Unsupported(error))FileError(L"コピーしたファイルの日時を設定できませんでした。",error);
             }
-            Check(FlushFileBuffers(staged.h));
-            Verify(entry,staged.h,0,progress);
+            Check(FlushFileBuffers(staged.get()));
+            Verify(entry,staged.get(),0,progress);
             Cancelled(progress);
             if(plan.pathFallback)CheckDestination(plan);
             published=Publish(staged,temp,target,output,note);
@@ -246,7 +246,7 @@ ExportResult Run(Plan plan,Choice choice,Progress& progress){
         }catch(const std::exception& e){
             ++failed;record(output,winrt::to_hstring(e.what()).c_str());
         }
-        if(!published&&staged.h!=INVALID_HANDLE_VALUE&&!DeleteHandle(staged.h))
+        if(!published&&staged.get()!=INVALID_HANDLE_VALUE&&!DeleteHandle(staged.get()))
             record(output,L"作業ファイルを削除できませんでした: "+temp.wstring());
         if(!note.empty())record(output,note);
         ++progress.files;

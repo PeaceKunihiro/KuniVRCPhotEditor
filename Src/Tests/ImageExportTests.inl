@@ -63,10 +63,10 @@ int ImageExportTest(){
         for(auto& file:{first,second,third})fs::copy_file(repo/L"Images"/L"KuniVRCPhotEditor_v0.6.6_UI.png",file);fs::copy_file(repo/L"Images"/L"back_img.webp",webp);
         std::vector<std::wstring> files{first.wstring(),second.wstring(),third.wstring(),webp.wstring(),first.wstring()};
         auto entries=Inputs(files);check(entries.size()==4&&entries[0].name==L"写真.png"&&entries[1].name==L"写真 (3).png"&&entries[2].name==L"写真 (2).png","export deduplicates sources and reserves original Unicode/numbered names");entries.clear();
-        const BYTE reference[]{'1','2','3','4','5','6','7','8','9'};check((~Crc(~0u,reference,9))==0xcbf43926u,"ZIP CRC32 matches independent standard vector");check(ClassicZip(65534,0xfffffffeull)&&!ClassicZip(65535,100)&&!ClassicZip(1,0xffffffffull),"ZIP64 boundary is refused before output");
+        const BYTE reference[]{'1','2','3','4','5','6','7','8','9'};check((~UpdateZipCrc32(~0u,reference,9))==0xcbf43926u,"ZIP CRC32 matches independent standard vector");check(ClassicZip(65534,0xfffffffeull)&&!ClassicZip(65535,100)&&!ClassicZip(1,0xffffffffull),"ZIP64 boundary is refused before output");
         pendingSavedFiles={first.wstring(),second.wstring()};waitingForSave=true;ImageExportSaved(first.wstring(),third.wstring());check(pendingSavedFiles[0]==third.wstring()&&pendingSavedFiles[1]==second.wstring(),"save-as completion redirects only the matching export source");waitingForSave=false;pendingSavedFiles.clear();
         auto original=MetadataFingerprint(first.wstring());Progress folderProgress;auto folder=base/L"folder";
-        auto copied=Export(files,folder,false,folderProgress,[&]{File writer(CreateFileW(first.c_str(),GENERIC_WRITE,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr));check(writer.h==INVALID_HANDLE_VALUE,"sources remain locked against writes until publication");});check(copied.success&&folderProgress.files==4&&folderProgress.done==folderProgress.total,"folder export copies and verifies every selected image");
+        auto copied=Export(files,folder,false,folderProgress,[&]{File writer(CreateFileW(first.c_str(),GENERIC_WRITE,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr));check(writer.get()==INVALID_HANDLE_VALUE,"sources remain locked against writes until publication");});check(copied.success&&folderProgress.files==4&&folderProgress.done==folderProgress.total,"folder export copies and verifies every selected image");
         check(MetadataFingerprint((folder/L"写真.png").wstring())==original&&MetadataFingerprint((folder/L"写真 (3).png").wstring())==MetadataFingerprint(second.wstring())&&MetadataFingerprint((folder/L"背景.webp").wstring())==MetadataFingerprint(webp.wstring()),"folder output preserves exact metadata and image bytes");
         Progress zipProgress;auto archive=base/L"images.zip";auto zipped=Export(files,archive,true,zipProgress);check(zipped.success&&zipProgress.files==4,"stored UTF-8 ZIP contains verified image bytes");
         Progress existing;check(!Export(files,archive,true,existing).success&&fs::file_size(archive)>0,"existing ZIP is never overwritten");
@@ -117,8 +117,8 @@ int ImageExportTest(){
             fs::copy_file(first,temp);
             File staged(CreateFileW(temp.c_str(),GENERIC_READ|GENERIC_WRITE|DELETE,FILE_SHARE_READ|FILE_SHARE_DELETE,
                 nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr));
-            Check(staged.h!=INVALID_HANDLE_VALUE);
-            directCopy::PublishNewByPath(staged.h,temp,output);
+            Check(staged.get()!=INVALID_HANDLE_VALUE);
+            directCopy::PublishNewByPath(staged.get(),temp,output);
             staged=File();
             check(!fs::exists(temp)&&MetadataFingerprint(output.wstring())==original,
                 "pathname fallback publishes the verified staging file without requiring a handle rename");

@@ -1,5 +1,7 @@
-﻿#define NOMINMAX
+#define NOMINMAX
 #include "DiskThumbnailCache.h"
+#include "FileIo.h"
+#include <winrt/base.h>
 #include "BackupManager.h"
 #include "ViewerSettings.h"
 #include <bcrypt.h>
@@ -137,11 +139,11 @@ bool DiskThumbnailCache::Scan(const fs::path& path,uint64_t ticket){
                 Entry value{size,stamp,{}};
                 auto file=path/name;
                 if(onHeaderRead)onHeaderRead();
-                IndexHandle input(CreateFileW(file.c_str(),GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_DELETE,
+                winrt::file_handle input(CreateFileW(file.c_str(),GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_DELETE,
                     nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT|FILE_FLAG_SEQUENTIAL_SCAN,nullptr));
-                if(input.value==INVALID_HANDLE_VALUE&&GetLastError()==ERROR_FILE_NOT_FOUND)continue;
-                if(PlainIndexFile(input.value,false)){
-                    auto read=[&](void* target,DWORD bytes){DWORD done=0;return ReadFile(input.value,target,bytes,&done,nullptr)&&done==bytes;};
+                if(input.get()==INVALID_HANDLE_VALUE&&GetLastError()==ERROR_FILE_NOT_FOUND)continue;
+                if(PlainIndexFile(input.get(),false)){
+                    auto read=[&](void* target,DWORD bytes){return file_io::ReadExact(input.get(),target,bytes)==file_io::TransferStatus::Complete;};
                     Header h{};
                     if(read(&h,sizeof(h))&&(h.magic==0x31435444||h.magic==0x32435444)&&h.keyChars&&h.keyChars<=32768){
                         std::wstring key(h.keyChars,L'\0');
@@ -184,7 +186,7 @@ void DiskThumbnailCache::FolderIndex(const fs::path& path,uint64_t ticket){
     auto dest=path/L"folders.idx",temp=path/L"folders.idx.tmp";
     if((fs::exists(dest)&&!Safe(dest))||(fs::exists(temp)&&!Safe(temp)))throw std::runtime_error("redirected folder index");
     {std::ofstream out(temp,std::ios::binary|std::ios::trunc);uint32_t magic=0x35354644,count=static_cast<uint32_t>(folderUses.size());out.write(reinterpret_cast<char*>(&magic),4);out.write(reinterpret_cast<char*>(&count),4);for(auto& f:folderUses){uint32_t chars=static_cast<uint32_t>(f.first.size());out.write(reinterpret_cast<char*>(&chars),4);out.write(reinterpret_cast<char*>(&f.second),8);out.write(reinterpret_cast<const char*>(f.first.data()),chars*sizeof(wchar_t));}out.flush();if(!out)throw std::runtime_error("folder index write");}
-    if(Current(ticket)&&!MoveFileExW(temp.c_str(),dest.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH))throw std::runtime_error("folder index replace");
+    if(Current(ticket)&&!file_io::ReplaceOwned(temp,dest))throw std::runtime_error("folder index replace");
 }
 void DiskThumbnailCache::Publish(uint64_t ticket,const std::wstring& error){
     std::lock_guard<std::mutex> lock(control);
@@ -273,7 +275,6 @@ bool DiskThumbnailCache::ReadStored(const std::wstring& key,Pixels& pixels,bool*
 bool DiskThumbnailCache::Import(const std::wstring& key,const std::wstring& source,const Pixels& pixels,const SourceDigest& digest,uint64_t ticket,bool& kept){kept=false;return Put(key,source,pixels,true,&digest,ticket,true,&kept);}
 bool DiskThumbnailCache::Get(const std::wstring& key,Pixels& pixels,bool touch,bool* sourceKnown,SourceDigest* sourceDigest){return ReadCache(key,pixels,touch,sourceKnown,sourceDigest,false);}
 bool DiskThumbnailCache::ReadCache(const std::wstring& key,Pixels& pixels,bool touch,bool* sourceKnown,SourceDigest* sourceDigest,bool allowDisabled,uint64_t expected){
-    struct File{HANDLE handle=INVALID_HANDLE_VALUE;~File(){if(handle!=INVALID_HANDLE_VALUE)CloseHandle(handle);}} file;
     uint64_t ticket=UINT64_MAX;
     try{Config c;fs::path path;if(!Snapshot(c,path,ticket,allowDisabled)||(expected!=UINT64_MAX&&ticket!=expected))return false;
         auto name=Name(key);Entry entry;
@@ -285,8 +286,8 @@ bool DiskThumbnailCache::ReadCache(const std::wstring& key,Pixels& pixels,bool t
         }
         const auto filePath=path/name;
         if(!Safe(path.parent_path())||!Safe(path))return false;
-        file.handle=CreateFileW(filePath.c_str(),GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT|FILE_FLAG_SEQUENTIAL_SCAN,nullptr);
-        if(file.handle==INVALID_HANDLE_VALUE){
+        winrt::file_handle file(CreateFileW(filePath.c_str(),GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT|FILE_FLAG_SEQUENTIAL_SCAN,nullptr));
+        if(file.get()==INVALID_HANDLE_VALUE){
             const auto error=GetLastError();
             if(error==ERROR_FILE_NOT_FOUND||error==ERROR_PATH_NOT_FOUND){
                 auto diskLock=LockForRead();if(!diskLock.owns_lock())return false;
@@ -298,8 +299,8 @@ bool DiskThumbnailCache::ReadCache(const std::wstring& key,Pixels& pixels,bool t
             return false;
         }
         BY_HANDLE_FILE_INFORMATION fileInfo{};
-        if(!GetFileInformationByHandle(file.handle,&fileInfo)||fileInfo.dwFileAttributes&(FILE_ATTRIBUTE_REPARSE_POINT|FILE_ATTRIBUTE_DIRECTORY))return false;
-        auto read=[&](void* data,size_t bytes){DWORD count=0;return bytes<=MAXDWORD&&ReadFile(file.handle,data,DWORD(bytes),&count,nullptr)&&count==bytes;};
+        if(!GetFileInformationByHandle(file.get(),&fileInfo)||fileInfo.dwFileAttributes&(FILE_ATTRIBUTE_REPARSE_POINT|FILE_ATTRIBUTE_DIRECTORY))return false;
+        auto read=[&](void* data,size_t bytes){return bytes<=MAXDWORD&&file_io::ReadExact(file.get(),data,DWORD(bytes))==file_io::TransferStatus::Complete;};
         Header h{};if(!read(&h,sizeof(h)))return false;
         bool known=h.magic==0x32435444;
         size_t bytes=static_cast<size_t>(h.width)*h.height*4;
@@ -360,7 +361,7 @@ bool DiskThumbnailCache::Put(const std::wstring& key,const std::wstring& source,
         auto temp=path/(name+L".tmp");temporary=temp;if(fs::exists(temp)&&!Safe(temp))return false;
         {std::ofstream out(temp,std::ios::binary|std::ios::trunc);out.write(reinterpret_cast<char*>(&h),sizeof(h));out.write(reinterpret_cast<const char*>(key.data()),key.size()*sizeof(wchar_t));if(sourceDigest)out.write(reinterpret_cast<const char*>(sourceDigest->data()),32);out.write(reinterpret_cast<const char*>(pixels.data.data()),pixels.data.size());out.flush();if(!out)throw std::runtime_error("cache write");}
         bool valid;{std::lock_guard<std::mutex> lock(control);valid=epoch==ticket&&config.enabled&&!erase;
-            if(valid)valid=MoveFileExW(temp.c_str(),(path/name).c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)!=FALSE;}
+            if(valid)valid=file_io::ReplaceOwned(temp,path/name)!=FALSE;}
         if(!valid){std::error_code ec;fs::remove(temp,ec);Publish(ticket);return false;}
         Entry value{bytes,fs::last_write_time(path/name),Folder(fs::path(source).parent_path().wstring())};
         value.key=key;value.sourceName=ThumbnailSourceName(source);

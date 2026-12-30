@@ -1,6 +1,8 @@
 #include "ViewerRuntime.h"
 #include "MyList.h"
 #include "ImageExport.h"
+#include "FileIo.h"
+#include "ZipCrc32.h"
 #include "SevenZip.h"
 #include "ViewerSettings.h"
 #include <windowsx.h>
@@ -14,24 +16,17 @@
 #include <wrl/implements.h>
 
 namespace {
-struct File {
-    HANDLE h=INVALID_HANDLE_VALUE;
-    explicit File(HANDLE value=INVALID_HANDLE_VALUE):h(value){}
-    ~File(){if(h!=INVALID_HANDLE_VALUE)CloseHandle(h);}
-    File(const File&)=delete;File& operator=(const File&)=delete;
-    File(File&& other) noexcept:h(other.h){other.h=INVALID_HANDLE_VALUE;}
-    File& operator=(File&& other) noexcept {if(this!=&other){if(h!=INVALID_HANDLE_VALUE)CloseHandle(h);h=other.h;other.h=INVALID_HANDLE_VALUE;}return *this;}
-};
+using File = winrt::file_handle;
 void Check(BOOL ok){if(!ok)winrt::throw_last_error();}
 void Seek(HANDLE h,uint64_t offset){LARGE_INTEGER p{};p.QuadPart=offset;Check(SetFilePointerEx(h,p,nullptr,FILE_BEGIN));}
 uint64_t Position(HANDLE h){LARGE_INTEGER zero{},p{};Check(SetFilePointerEx(h,zero,&p,FILE_CURRENT));return p.QuadPart;}
-void Write(HANDLE h,const void* bytes,DWORD count){DWORD done=0;Check(WriteFile(h,bytes,count,&done,nullptr));if(done!=count)throw std::runtime_error("Incomplete export write");}
+void Write(HANDLE file, const void* bytes, DWORD count) {
+    const auto status = file_io::WriteExact(file, bytes, count);
+    if (status == file_io::TransferStatus::Failed) winrt::throw_last_error();
+    if (status == file_io::TransferStatus::Short) throw std::runtime_error("Incomplete export write");
+}
 void U16(HANDLE h,uint16_t value){BYTE b[]{BYTE(value),BYTE(value>>8)};Write(h,b,2);}
 void U32(HANDLE h,uint32_t value){U16(h,uint16_t(value));U16(h,uint16_t(value>>16));}
-uint32_t Crc(uint32_t crc,const BYTE* bytes,size_t count){
-    static const auto table=[](){std::array<uint32_t,256> t{};for(uint32_t n=0;n<256;++n){auto c=n;for(int bit=0;bit<8;++bit)c=(c>>1)^((c&1)?0xedb88320u:0);t[n]=c;}return t;}();
-    for(size_t i=0;i<count;++i)crc=table[(crc^bytes[i])&255]^(crc>>8);return crc;
-}
 bool ClassicZip(size_t count,uint64_t bytes){return count<65535&&bytes<0xffffffffull;}
 std::wstring NameKey(const std::wstring& name){std::wstring out(name.size(),0);if(!name.empty()&&!LCMapStringEx(LOCALE_NAME_INVARIANT,LCMAP_UPPERCASE,name.data(),int(name.size()),out.data(),int(out.size()),nullptr,nullptr,0))winrt::throw_last_error();return out;}
 struct Entry {
@@ -46,8 +41,8 @@ std::vector<Entry> Inputs(const std::vector<std::wstring>& paths,const std::func
         auto ext=fs::path(path).extension().wstring();if(!Same(ext,L".png")&&!Same(ext,L".jpg")&&!Same(ext,L".jpeg")&&!Same(ext,L".webp"))throw std::runtime_error("Export supports PNG/JPEG/WebP images only");
         Entry entry;entry.source=path;
         entry.input=File(CreateFileW(path.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT|FILE_FLAG_SEQUENTIAL_SCAN,nullptr));
-        if(entry.input.h==INVALID_HANDLE_VALUE)throw std::runtime_error(winrt::to_string(path+L"：読取り不可（使用中・アクセス権を確認してください）。"));
-        Check(GetFileInformationByHandle(entry.input.h,&entry.info));
+        if(entry.input.get()==INVALID_HANDLE_VALUE)throw std::runtime_error(winrt::to_string(path+L"：読取り不可（使用中・アクセス権を確認してください）。"));
+        Check(GetFileInformationByHandle(entry.input.get(),&entry.info));
         if(entry.info.dwFileAttributes&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT))throw std::runtime_error("Export source is a directory or link");
         if(!identities.emplace(entry.info.dwVolumeSerialNumber,entry.info.nFileIndexHigh,entry.info.nFileIndexLow).second)continue;
         entry.size=(uint64_t(entry.info.nFileSizeHigh)<<32)|entry.info.nFileSizeLow;
@@ -68,17 +63,39 @@ std::function<void()> afterChunk;
 void Cancelled(const Progress& p){if(p.cancel)throw std::runtime_error("エクスポートをキャンセルしました。");}
 std::wstring Unique(){GUID id{};winrt::check_hresult(CoCreateGuid(&id));wchar_t text[40]{};StringFromGUID2(id,text,40);return text;}
 void Verify(Entry& entry,HANDLE output,uint64_t offset,Progress& p){
-    Seek(entry.input.h,0);Seek(output,offset);std::vector<BYTE> a(1024*1024),b(a.size());uint64_t remain=entry.size;uint32_t crc=~0u;
-    while(remain){Cancelled(p);auto n=DWORD(std::min<uint64_t>(remain,a.size()));DWORD x=0,y=0;Check(ReadFile(entry.input.h,a.data(),n,&x,nullptr));Check(ReadFile(output,b.data(),n,&y,nullptr));if(x!=n||y!=n||!std::equal(a.begin(),a.begin()+n,b.begin()))throw std::runtime_error("Export content verification failed");crc=Crc(crc,b.data(),n);remain-=n;p.done+=n;}
+    Seek(entry.input.get(),0);Seek(output,offset);std::vector<BYTE> a(1024*1024),b(a.size());uint64_t remain=entry.size;uint32_t crc=~0u;
+    while (remain) {
+        Cancelled(p);
+        const auto count = DWORD(std::min<uint64_t>(remain, a.size()));
+        const auto source = file_io::ReadExact(entry.input.get(), a.data(), count);
+        if (source == file_io::TransferStatus::Failed) winrt::throw_last_error();
+        const auto written = file_io::ReadExact(output, b.data(), count);
+        if (written == file_io::TransferStatus::Failed) winrt::throw_last_error();
+        if (source != file_io::TransferStatus::Complete || written != file_io::TransferStatus::Complete ||
+            !std::equal(a.begin(), a.begin() + count, b.begin()))
+            throw std::runtime_error("Export content verification failed");
+        crc = UpdateZipCrc32(crc, b.data(), count);
+        remain -= count;
+        p.done += count;
+    }
     if((~crc)!=entry.crc)throw std::runtime_error("Export CRC verification failed");
 }
 void Copy(Entry& entry,HANDLE output,Progress& p){
-    Seek(entry.input.h,0);std::vector<BYTE> block(1024*1024);uint64_t remain=entry.size;uint32_t crc=~0u;
-    while(remain){Cancelled(p);DWORD n=DWORD(std::min<uint64_t>(remain,block.size())),read=0;Check(ReadFile(entry.input.h,block.data(),n,&read,nullptr));if(read!=n)throw std::runtime_error("Export source changed or was truncated");Write(output,block.data(),n);crc=Crc(crc,block.data(),n);remain-=n;p.done+=n;
+    Seek(entry.input.get(),0);std::vector<BYTE> block(1024*1024);uint64_t remain=entry.size;uint32_t crc=~0u;
+    while (remain) {
+        Cancelled(p);
+        const auto count = DWORD(std::min<uint64_t>(remain, block.size()));
+        const auto status = file_io::ReadExact(entry.input.get(), block.data(), count);
+        if (status == file_io::TransferStatus::Failed) winrt::throw_last_error();
+        if (status == file_io::TransferStatus::Short) throw std::runtime_error("Export source changed or was truncated");
+        Write(output, block.data(), count);
+        crc = UpdateZipCrc32(crc, block.data(), count);
+        remain -= count;
+        p.done += count;
 #ifdef KUNI_ENABLE_TESTS
-if(p.afterChunk)p.afterChunk();
+        if (p.afterChunk) p.afterChunk();
 #endif
-}
+    }
     entry.crc=~crc;
 }
 // Stored ZIP entries, UTF-8 names, data descriptors and the classic central directory.
@@ -96,7 +113,7 @@ void ExternalExport(std::vector<Entry>& entries,const fs::path& archive,const Se
     auto input=archive.parent_path()/L"input",verify=archive.parent_path()/L"verify",list=archive.parent_path()/L"images.txt";
     Check(CreateDirectoryW(input.c_str(),nullptr));folders.push_back(input);Check(CreateDirectoryW(verify.c_str(),nullptr));folders.push_back(verify);
     std::set<std::wstring> expected;
-    for(auto& e:entries){Cancelled(p);if(e.name.find_first_of(L"\r\n")!=std::wstring::npos)throw std::runtime_error("改行を含む画像名は7-Zip連携で利用できません。");expected.insert(e.name);auto path=input/e.name;File out(CreateFileW(path.c_str(),GENERIC_READ|GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr));Check(out.h!=INVALID_HANDLE_VALUE);files.push_back(path);Copy(e,out.h,p);Check(FlushFileBuffers(out.h));Verify(e,out.h,0,p);}
+    for(auto& e:entries){Cancelled(p);if(e.name.find_first_of(L"\r\n")!=std::wstring::npos)throw std::runtime_error("改行を含む画像名は7-Zip連携で利用できません。");expected.insert(e.name);auto path=input/e.name;File out(CreateFileW(path.c_str(),GENERIC_READ|GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr));Check(out.get()!=INVALID_HANDLE_VALUE);files.push_back(path);Copy(e,out.get(),p);Check(FlushFileBuffers(out.get()));Verify(e,out.get(),0,p);}
     files.push_back(list);{std::ofstream output(list,std::ios::binary);for(auto& e:entries)output<<e.utf8<<"\r\n";output.flush();if(!output)throw std::runtime_error("7-Zip入力一覧を作成できません。");}
     auto run=[&](std::vector<std::wstring> args){args.insert(args.end(),{L"-sccUTF-8",L"-scsUTF-8",L"-bd",L"-y"});if(options.encrypted&&args.front()==L"a")args.push_back(L"-p");auto result=RunSevenZip(options,args,input,secret,p.cancel);if(result.code!=0)throw std::runtime_error(winrt::to_string(L"7-Zip "+args.front()+L" 処理に失敗しました（終了コード "+std::to_wstring(result.code)+L"）。完成品は作成しません。"));return result;};
     p.phase=1;std::vector<std::wstring> args{L"a",options.seven?L"-t7z":L"-tzip",L"-mx="+std::to_wstring(options.level),L"-mmt=2",L"-spd"};if(options.encrypted){if(options.seven){if(options.encryptNames)args.push_back(L"-mhe=on");}else args.push_back(L"-mem=AES256");}args.push_back(archive.wstring());args.push_back(L"@"+list.wstring());run(std::move(args));
@@ -109,7 +126,7 @@ void ExternalExport(std::vector<Entry>& entries,const fs::path& archive,const Se
     run({L"e",L"-o"+verify.wstring(),archive.wstring()});size_t count=0;
     for(auto& item:fs::directory_iterator(verify)){auto attributes=GetFileAttributesW(item.path().c_str());if((attributes&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT))||!expected.count(item.path().filename().wstring()))throw std::runtime_error("7-Zip検証用フォルダーの内容が不正です。");++count;}
     if(count!=entries.size())throw std::runtime_error("7-Zip展開画像数が一致しません。");
-    for(auto& e:entries){Cancelled(p);File output(CreateFileW((verify/e.name).c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr));Check(output.h!=INVALID_HANDLE_VALUE);LARGE_INTEGER size{};Check(GetFileSizeEx(output.h,&size));if(uint64_t(size.QuadPart)!=e.size)throw std::runtime_error("7-Zip展開画像サイズが一致しません。");Verify(e,output.h,0,p);++p.files;}
+    for(auto& e:entries){Cancelled(p);File output(CreateFileW((verify/e.name).c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr));Check(output.get()!=INVALID_HANDLE_VALUE);LARGE_INTEGER size{};Check(GetFileSizeEx(output.get(),&size));if(uint64_t(size.QuadPart)!=e.size)throw std::runtime_error("7-Zip展開画像サイズが一致しません。");Verify(e,output.get(),0,p);++p.files;}
 }
 struct ExportResult {bool success=false;std::wstring message;fs::path destination;size_t committed=0;};
 ExportResult Export(const std::vector<std::wstring>& paths,const fs::path& destination,bool zip,Progress& p,const std::function<void()>& beforePublish={},const SevenZipOptions* external=nullptr,const std::wstring& secret=L""){
@@ -126,15 +143,15 @@ ExportResult Export(const std::vector<std::wstring>& paths,const fs::path& desti
             auto workspace=stage;workspace+=L".work";Check(CreateDirectoryW(workspace.c_str(),nullptr));externalFolders.push_back(workspace);stage=workspace/(external->seven?L"archive.7z":L"archive.zip");
             ExternalExport(entries,stage,*external,secret,p,externalFiles,externalFolders);created=true;
         }else if(zip){
-            File output(CreateFileW(stage.c_str(),GENERIC_READ|GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr));Check(output.h!=INVALID_HANDLE_VALUE);created=true;
-            for(auto& e:entries){currentSource=e.source;Cancelled(p);ZipHeader(output.h,e);Copy(e,output.h,p);U32(output.h,0x08074b50);U32(output.h,e.crc);U32(output.h,uint32_t(e.size));U32(output.h,uint32_t(e.size));}
-            ZipDirectory(output.h,entries);Check(FlushFileBuffers(output.h));
-            for(auto& e:entries){currentSource=e.source;Verify(e,output.h,e.dataOffset,p);++p.files;}
+            File output(CreateFileW(stage.c_str(),GENERIC_READ|GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr));Check(output.get()!=INVALID_HANDLE_VALUE);created=true;
+            for(auto& e:entries){currentSource=e.source;Cancelled(p);ZipHeader(output.get(),e);Copy(e,output.get(),p);U32(output.get(),0x08074b50);U32(output.get(),e.crc);U32(output.get(),uint32_t(e.size));U32(output.get(),uint32_t(e.size));}
+            ZipDirectory(output.get(),entries);Check(FlushFileBuffers(output.get()));
+            for(auto& e:entries){currentSource=e.source;Verify(e,output.get(),e.dataOffset,p);++p.files;}
         }else{
             Check(CreateDirectoryW(stage.c_str(),nullptr));created=true;
-            for(auto& e:entries){currentSource=e.source;Cancelled(p);File output(CreateFileW((stage/e.name).c_str(),GENERIC_READ|GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr));Check(output.h!=INVALID_HANDLE_VALUE);outputs.push_back(stage/e.name);Copy(e,output.h,p);Check(FlushFileBuffers(output.h));Verify(e,output.h,0,p);Check(SetFileTime(output.h,&e.info.ftCreationTime,nullptr,&e.info.ftLastWriteTime));++p.files;}
+            for(auto& e:entries){currentSource=e.source;Cancelled(p);File output(CreateFileW((stage/e.name).c_str(),GENERIC_READ|GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr));Check(output.get()!=INVALID_HANDLE_VALUE);outputs.push_back(stage/e.name);Copy(e,output.get(),p);Check(FlushFileBuffers(output.get()));Verify(e,output.get(),0,p);Check(SetFileTime(output.get(),&e.info.ftCreationTime,nullptr,&e.info.ftLastWriteTime));++p.files;}
         }
-        currentSource.clear();Cancelled(p);if(beforePublish)beforePublish();Cancelled(p);Check(MoveFileExW(stage.c_str(),destination.c_str(),MOVEFILE_WRITE_THROUGH));created=false;result.success=true;result.message=std::to_wstring(entries.size())+L"枚をエクスポートしました。\r\n"+destination.wstring();
+        currentSource.clear();Cancelled(p);if(beforePublish)beforePublish();Cancelled(p);Check(file_io::PublishNew(stage,destination));created=false;result.success=true;result.message=std::to_wstring(entries.size())+L"枚をエクスポートしました。\r\n"+destination.wstring();
     }catch(const winrt::hresult_error& e){result.message=e.message().c_str();}
     catch(const std::exception& e){result.message=winrt::to_hstring(e.what()).c_str();}
     catch(...){result.message=L"エクスポートに失敗しました。";}

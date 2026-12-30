@@ -2,6 +2,7 @@
 #include "ViewerRuntime.h"
 #include "MyList.h"
 #include "ThumbnailSource.h"
+#include "FileIo.h"
 #include <winsqlite/winsqlite3.h>
 #include <set>
 #include <cstring>
@@ -26,8 +27,16 @@ struct File {
  HANDLE h=INVALID_HANDLE_VALUE;File()=default;explicit File(HANDLE f):h(f){}~File(){if(h!=INVALID_HANDLE_VALUE)CloseHandle(h);}File(const File&)=delete;
  uint64_t Size(){LARGE_INTEGER s{};winrt::check_bool(GetFileSizeEx(h,&s));Need(s.QuadPart>=0,"不正なファイル容量です。");return uint64_t(s.QuadPart);}
  void Seek(uint64_t at){LARGE_INTEGER p{};p.QuadPart=at;winrt::check_bool(SetFilePointerEx(h,p,nullptr,FILE_BEGIN));}
- void Read(void* p,DWORD n){DWORD got=0;winrt::check_bool(ReadFile(h,p,n,&got,nullptr));Need(got==n,"ファイルが途中で切れています。");}
- void Write(const void* p,DWORD n){DWORD got=0;winrt::check_bool(WriteFile(h,p,n,&got,nullptr));Need(got==n,"ファイルの書込みが完了しませんでした。");}
+ void Read(void* buffer, DWORD bytes) {
+     const auto status = file_io::ReadExact(h, buffer, bytes);
+     if (status == file_io::TransferStatus::Failed) winrt::throw_last_error();
+     Need(status == file_io::TransferStatus::Complete, "ファイルが途中で切れています。");
+ }
+ void Write(const void* buffer, DWORD bytes) {
+     const auto status = file_io::WriteExact(h, buffer, bytes);
+     if (status == file_io::TransferStatus::Failed) winrt::throw_last_error();
+     Need(status == file_io::TransferStatus::Complete, "ファイルの書込みが完了しませんでした。");
+ }
  void Flush(){winrt::check_bool(FlushFileBuffers(h));}
 };
 inline bool Plain(const fs::path& p){auto a=GetFileAttributesW(p.c_str());return a!=INVALID_FILE_ATTRIBUTES&&!(a&FILE_ATTRIBUTE_REPARSE_POINT);}

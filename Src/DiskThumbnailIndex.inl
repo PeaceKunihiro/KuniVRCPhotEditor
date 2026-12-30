@@ -8,13 +8,6 @@ constexpr uint32_t EntryIndexMagic=0x4945504b; // KPEI
 constexpr uint32_t EntryIndexVersion=1;
 constexpr size_t FolderIndexReserve=2*1024*1024;
 
-struct IndexHandle {
-    HANDLE value;
-    ~IndexHandle(){if(value!=INVALID_HANDLE_VALUE)CloseHandle(value);}
-    IndexHandle(const IndexHandle&)=delete;
-    IndexHandle& operator=(const IndexHandle&)=delete;
-    explicit IndexHandle(HANDLE handle):value(handle){}
-};
 bool PlainIndexFile(HANDLE handle,bool singleLink=true){
     BY_HANDLE_FILE_INFORMATION info{};
     return handle!=INVALID_HANDLE_VALUE&&GetFileInformationByHandle(handle,&info)&&
@@ -71,19 +64,18 @@ std::optional<std::map<std::wstring,DiskThumbnailCache::Entry>> DiskThumbnailCac
     const fs::path& path,uint64_t ticket,size_t& storedBytes){
     auto index=path/EntryIndexName;
     storedBytes=IndexFileBytes(index)+IndexFileBytes(path/EntryIndexTemp);
-    IndexHandle input(CreateFileW(index.c_str(),GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_DELETE,nullptr,
+    winrt::file_handle input(CreateFileW(index.c_str(),GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_DELETE,nullptr,
         OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT|FILE_FLAG_SEQUENTIAL_SCAN,nullptr));
     LARGE_INTEGER length{};
     constexpr size_t digestBytes=SourceDigest{}.size();
-    if(!PlainIndexFile(input.value)||!GetFileSizeEx(input.value,&length)||
+    if(!PlainIndexFile(input.get())||!GetFileSizeEx(input.get(),&length)||
         length.QuadPart<3*sizeof(uint32_t)+digestBytes||length.QuadPart>MaxIndexBytes)return {};
     std::string bytes(static_cast<size_t>(length.QuadPart),'\0');
     for(size_t offset=0;offset<bytes.size();){
         if(!Current(ticket))return {};
         const auto chunk=DWORD(std::min<size_t>(bytes.size()-offset,1024*1024));
-        DWORD read=0;
-        if(!ReadFile(input.value,bytes.data()+offset,chunk,&read,nullptr)||read!=chunk)return {};
-        offset+=read;
+        if(file_io::ReadExact(input.get(),bytes.data()+offset,chunk)!=file_io::TransferStatus::Complete)return {};
+        offset+=chunk;
     }
     const auto payload=bytes.size()-digestBytes;
     const auto digest=Hash(bytes.data(),payload);
@@ -123,7 +115,7 @@ void DiskThumbnailCache::SaveEntryIndex(const fs::path& path,const Config& c,uin
     // released during serialization I/O. The revision prevents publishing a mixed snapshot.
     size_t reservation=0;
     bool ownsTemp=false;
-    IndexHandle owner(INVALID_HANDLE_VALUE);
+    winrt::file_handle owner(INVALID_HANDLE_VALUE);
     fs::path temporary;
     auto active=[&]{return epoch==ticket&&stopping==shutdown&&!erase&&root==path;};
     try{
@@ -158,9 +150,9 @@ void DiskThumbnailCache::SaveEntryIndex(const fs::path& path,const Config& c,uin
         }
         auto digest=Hash(data.data(),data.size());IndexAppend(data,digest);
         if(!Safe(path.parent_path())||!Safe(path))return;
-        owner.value=CreateFileW((path/EntryIndexLock).c_str(),GENERIC_READ|GENERIC_WRITE,0,nullptr,
-            OPEN_ALWAYS,FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
-        if(!PlainIndexFile(owner.value))return;
+        owner.attach(CreateFileW((path/EntryIndexLock).c_str(),GENERIC_READ|GENERIC_WRITE,0,nullptr,
+            OPEN_ALWAYS,FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
+        if(!PlainIndexFile(owner.get()))return;
         auto destination=path/EntryIndexName;
         temporary=path/EntryIndexTemp;
         auto removeOwned=[&](const fs::path& file){
@@ -175,7 +167,7 @@ void DiskThumbnailCache::SaveEntryIndex(const fs::path& path,const Config& c,uin
             if(!active()||indexRevision!=revision||!Safe(path.parent_path())||!Safe(path))return;
             auto flags=GetFileAttributesW(destination.c_str());
             if(flags!=INVALID_FILE_ATTRIBUTES&&flags&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT))return;
-            if(count?MoveFileExW(temporary.c_str(),destination.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH):
+            if(count?file_io::ReplaceOwned(temporary,destination):
                 removeOwned(destination)){
                 ownsTemp=false;
                 indexDirty=false;
@@ -200,13 +192,12 @@ void DiskThumbnailCache::SaveEntryIndex(const fs::path& path,const Config& c,uin
             indexStagingBytes=reservation;
         }
         {
-            IndexHandle output(CreateFileW(temporary.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,
+            winrt::file_handle output(CreateFileW(temporary.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,
                 FILE_ATTRIBUTE_NORMAL|FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
-            if(output.value!=INVALID_HANDLE_VALUE){
+            if(output.get()!=INVALID_HANDLE_VALUE){
                 ownsTemp=true;
-                DWORD written=0;
-                if(!WriteFile(output.value,data.data(),DWORD(data.size()),&written,nullptr)||
-                    written!=data.size()||!FlushFileBuffers(output.value))
+                if(file_io::WriteExact(output.get(),data.data(),DWORD(data.size()))!=file_io::TransferStatus::Complete||
+                    !FlushFileBuffers(output.get()))
                     throw std::runtime_error("cache entry index write");
             }
         }
