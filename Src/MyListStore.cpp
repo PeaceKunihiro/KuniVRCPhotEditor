@@ -16,7 +16,16 @@ Progress::~Progress(){UnregisterThread();}
 std::wstring EncodePlayback(const Playback& p){JsonObject o;for(auto& pair:std::vector<std::pair<std::wstring,int>>{{L"order",p.order},{L"seconds",p.seconds},{L"effect",p.effect},{L"milliseconds",p.milliseconds},{L"fps",p.fps}})o.Insert(pair.first,JsonValue::CreateNumberValue(pair.second));o.Insert(L"random",JsonValue::CreateBooleanValue(p.random));o.Insert(L"repeat",JsonValue::CreateBooleanValue(p.repeat));o.Insert(L"presentation",JsonValue::CreateBooleanValue(p.presentation));return std::wstring(o.Stringify());}
 Playback DecodePlayback(const std::wstring& s)try{auto o=JsonObject::Parse(s);Playback p;p.order=Integer(o,L"order",0,0,5);p.seconds=Integer(o,L"seconds",5,1,3600);p.effect=Integer(o,L"effect",0,0,2);p.milliseconds=Integer(o,L"milliseconds",500,100,10000);p.fps=Integer(o,L"fps",15,5,60);Need(p.fps%5==0,"FPSは5刻みで指定してください。");p.random=o.GetNamedBoolean(L"random",false);p.repeat=o.GetNamedBoolean(L"repeat",false);p.presentation=o.GetNamedBoolean(L"presentation",false);return p;}catch(const winrt::hresult_error&){throw std::runtime_error("マイリスト再生設定が不正です。DBを保全して確認してください。");}
 Config LoadConfig(const fs::path& root)try{bool legacy=false;auto text=ReadSettingsSection(root,L"mylist",L"",legacy);if(text.empty())return {};auto o=JsonObject::Parse(winrt::to_hstring(text));Config c;c.mode=Integer(o,L"mode",0,0,2);c.gib=Integer(o,L"gib",4,1,1024);c.vramMiB=Integer(o,L"vramMiB",150,16,4096);c.automatic=o.GetNamedBoolean(L"automatic",false);return c;}catch(const winrt::hresult_error&){throw std::runtime_error("マイリスト設定が不正です。保存内容を保全して確認してください。");}
-void SaveConfig(const fs::path& root,const Config& c){Need(c.mode>=0&&c.mode<=2&&c.gib>=1&&c.gib<=1024&&c.vramMiB>=16&&c.vramMiB<=4096,"マイリスト容量設定が範囲外です。");JsonObject o;o.Insert(L"mode",JsonValue::CreateNumberValue(c.mode));o.Insert(L"gib",JsonValue::CreateNumberValue(c.gib));o.Insert(L"vramMiB",JsonValue::CreateNumberValue(c.vramMiB));o.Insert(L"automatic",JsonValue::CreateBooleanValue(c.automatic));WriteSettingsSection(root,L"mylist",winrt::to_string(o.Stringify()));}
+std::string EncodeConfig(const Config& c){
+    Need(c.mode>=0&&c.mode<=2&&c.gib>=1&&c.gib<=1024&&c.vramMiB>=16&&c.vramMiB<=4096,"マイリスト容量設定が範囲外です。");
+    JsonObject o;
+    o.Insert(L"mode",JsonValue::CreateNumberValue(c.mode));
+    o.Insert(L"gib",JsonValue::CreateNumberValue(c.gib));
+    o.Insert(L"vramMiB",JsonValue::CreateNumberValue(c.vramMiB));
+    o.Insert(L"automatic",JsonValue::CreateBooleanValue(c.automatic));
+    return winrt::to_string(o.Stringify());
+}
+void SaveConfig(const fs::path& root,const Config& c){WriteSettingsSection(root,L"mylist",EncodeConfig(c));}
 std::wstring ImageDate(const fs::path& path){return ReadPhotoSummary(path.wstring()).values[3];}
 struct Pin {std::weak_ptr<Store> store;std::wstring sha;std::unique_ptr<ThumbnailSource> source;~Pin(){source.reset();if(auto s=store.lock())s->Release(sha);}};
 void Store::Release(const std::wstring& sha){std::lock_guard<std::recursive_mutex> l(mutex);auto i=pins.find(sha);if(i!=pins.end()&&!--i->second){pins.erase(i);if(eraseWhenIdle.count(sha))try{Collect(sha);}catch(...){}}}

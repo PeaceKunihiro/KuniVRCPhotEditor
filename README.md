@@ -4,7 +4,7 @@ VRChatの写真を閲覧・整理し、メタデータを編集するWindows用�
 
 | 版 | 利用案内 |
 | --- | --- |
-| **開発版 v1.0.0候補** | v0.34.3と同じ機能。操作と0.xからの手動移行は[利用ガイド](Documents/USER_GUIDE.md)を参照 |
+| **開発版 v0.34.5** | 起動引数の判定を整理。[利用ガイド](Documents/USER_GUIDE.md)を参照 |
 | **Stable収録版 v0.34.2** | [v0.34.2のEXE](Stable/KuniVRCPhotEditor_v0.34.2.exe)を収録。[Stableの簡易手順](Stable/readme.md)はv0.30.0向け |
 
 ## 初めて使う
@@ -16,7 +16,7 @@ VRChatの写真を閲覧・整理し、メタデータを編集するWindows用�
 
 設定はEXE配下の `Data/settings.json` に保存されます。ReleaseにはWebPデコーダーが組み込まれており、OCRにはWindowsの対応言語モデルが必要です。配布時は `THIRD_PARTY_NOTICES.md`、`libwebp-COPYING.txt`、`libwebp-PATENTS.txt` を同梱します。ライセンスは［設定］→［ヘルプ・バージョン情報］→［ライセンス情報…］で確認できます。
 
-## 開発版 v1.0.0候補でできること
+## 開発版 v0.34.5でできること
 
 - PNG／JPEG／WebPのサムネイル閲覧、プレビュー、メタデータ編集、検索、MDB分類。
 - フォルダーへ追加した画像の自動表示、マイリスト、画像一覧の右クリックからのスライドショウ。

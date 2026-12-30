@@ -279,31 +279,76 @@ INT_PTR CALLBACK UnifiedCacheDialogProc(HWND h,UINT msg,WPARAM wp,LPARAM lp){
     int selected=int(SendDlgItemMessageW(h,2101,CB_GETCURSEL,0,0));
     int diskMB=int(SendDlgItemMessageW(h,2101,CB_GETITEMDATA,selected,0));
     if(!cache_capacity::SupportsDiskMiB(diskMB)){MessageBoxW(h,L"ディスクキャッシュの容量を選択してください。",L"設定値を確認してください",MB_OK);return TRUE;}
-    if(observation<1||observation>1000||memory<16||memory>ThumbnailMemoryMaxMB||minutes<1||minutes>1440||visits<2||visits>100||capacity<100||capacity>4000){
+    if(mode==CB_ERR||observation<1||observation>1000||memory<16||memory>ThumbnailMemoryMaxMB||minutes<1||minutes>1440||visits<2||visits>100||capacity<100||capacity>4000){
         MessageBoxW(h,L"観測は1～1000 MB、メモリは16～2147 MB、MDBは100～4000 MB、判定期間は1～1440分、ロード回数は2～100で指定してください。",L"設定値を確認してください",MB_OK);return TRUE;
     }
-    try{auto before=mylist::LoadConfig(AppDirectory());mylist::SaveConfig(AppDirectory(),ml);if(before.mode!=2&&ml.mode==2&&!state->inspect)MessageBoxW(h,L"保存済みのキャッシュは自動削除されません。",L"マイリスト",MB_OK|MB_ICONINFORMATION);}catch(const std::exception& e){MessageBoxW(h,winrt::to_hstring(e.what()).c_str(),L"マイリスト設定",MB_OK);return TRUE;}
-    bool mem=Checked(h,2400),disk=Checked(h,2100),mdb=Checked(h,2300),priority=disk&&Checked(h,2106);
+    const bool mem=Checked(h,2400),disk=Checked(h,2100),mdb=Checked(h,2300),priority=disk&&Checked(h,2106);
+    const bool reuse=Checked(h,2450),reuseChanged=app.reuseThumbnailNames!=reuse;
+    const bool refresh=mdb!=app.mdbEnabled||mode!=app.mdbMode||capacity!=app.mdbCapacityMB;
+    const bool diskChanged=disk!=app.diskCache||priority!=app.bookmarkCache||diskMB!=app.diskCacheMiB||
+        minutes!=app.diskCacheMinutes||visits!=app.diskCacheVisits;
     std::wstring disabled;
     bool before[]{app.memoryCache,app.diskCache,app.mdbEnabled},after[]{mem,disk,mdb};
     for(int i=0;i<3;++i)if(before[i]&&!after[i]){if(!disabled.empty())disabled+=L"、";disabled+=sectionNames[i];}
-    if(memory!=app.cacheMB){ChangeCacheLimit(memory);if(memory!=app.cacheMB)return TRUE;}
+
+    std::string myListSettings;
+    bool myListDisabled=false;
+    try{
+        myListSettings=mylist::EncodeConfig(ml);
+        myListDisabled=mylist::LoadConfig(AppDirectory()).mode!=2&&ml.mode==2;
+    }catch(...){
+        MessageBoxW(h,L"マイリスト容量の設定値と保存先を確認してください。",L"マイリスト設定",MB_OK|MB_ICONWARNING);
+        return TRUE;
+    }
+    int slots=0;
+    size_t retained=0;
+    std::unique_ptr<std::remove_pointer_t<HIMAGELIST>,decltype(&ImageList_Destroy)> images(nullptr,ImageList_Destroy);
+    if(memory!=app.cacheMB||reuseChanged){
+        images.reset(CreateThumbnailsForBudget(app.thumbnailWidth,memory,slots,retained));
+        if(!images){
+            MessageBoxW(h,L"表示用メモリを確保できませんでした。以前の設定で表示を続けます。",L"キャッシュ設定",MB_OK|MB_ICONWARNING);
+            return TRUE;
+        }
+    }
+    try{
+        auto settings=CaptureViewerSettings();
+        settings.cacheMB=memory;
+        settings.memoryCache=mem;
+        settings.diskCache=disk;
+        settings.bookmarkCache=priority;
+        settings.diskCacheMiB=diskMB;
+        settings.diskCacheMinutes=minutes;
+        settings.diskCacheVisits=visits;
+        settings.mdbEnabled=mdb;
+        settings.mdbMode=mode;
+        settings.mdbCapacityMB=capacity;
+        if(refresh&&!mdb)settings.categoryMode=0;
+        settings.reuseThumbnailNames=reuse;
+        settings.observationMB=observation;
+        WriteViewerSettingsFile(app.settings,SerializeViewerSettings(settings),{{L"mylist",myListSettings}});
+    }catch(...){
+        MessageBoxW(h,L"設定ファイルへ保存できませんでした。保存先・アクセス権を確認してください。",L"設定保存エラー",MB_OK|MB_ICONWARNING);
+        return TRUE;
+    }
+
+    app.cacheMB=memory;
     if(mem!=app.memoryCache){
         app.memoryCache=mem;++app.diskGeneration;
-        mylist::UpdateRamBudget(uint64_t(memory)*1000000,app.imageBytes,mem);
+        if(!images)mylist::UpdateRamBudget(uint64_t(memory)*1000000,app.imageBytes,mem);
     }
-    if(disk!=app.diskCache||priority!=app.bookmarkCache||diskMB!=app.diskCacheMiB||minutes!=app.diskCacheMinutes||visits!=app.diskCacheVisits){
+    if(diskChanged){
         app.diskCache=disk;app.bookmarkCache=priority;app.diskCacheMiB=diskMB;
         app.diskCacheMinutes=minutes;app.diskCacheVisits=visits;ConfigureDiskCache();
     }
-    bool refresh=mdb!=app.mdbEnabled||mode!=app.mdbMode||capacity!=app.mdbCapacityMB;
     if(refresh){
         CancelSearch();app.mdbEnabled=mdb;app.mdbMode=mode;app.mdbCapacityMB=capacity;
         if(!mdb)app.categoryMode=0;
         ConfigureMdb();
     }
-    if(app.reuseThumbnailNames!=Checked(h,2450)){app.reuseThumbnailNames=Checked(h,2450);app.cache.Clear();ApplyThumbnailSize(true);}
-    app.observationMB=observation;SaveSettings();ObservationTick();
+    if(reuseChanged){app.reuseThumbnailNames=reuse;app.cache.Clear();}
+    if(images)InstallThumbnails(images.release(),slots,retained);
+    app.observationMB=observation;ObservationTick();
+    if(myListDisabled&&!state->inspect)MessageBoxW(h,L"保存済みのキャッシュは自動削除されません。",L"マイリスト",MB_OK|MB_ICONINFORMATION);
     if(!disabled.empty()&&!state->inspect)MessageBoxW(h,(disabled+L"を無効にしました。\r\n保存済みのキャッシュは自動削除されません").c_str(),L"キャッシュ設定",MB_OK|MB_ICONINFORMATION);
     EndDialog(h,IDOK);
     if(refresh&&!app.folder.empty())StartSearch(app.appliedQuery);

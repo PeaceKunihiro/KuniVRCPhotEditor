@@ -6,7 +6,8 @@
 #include <filesystem>
 #include <string>
 #include <ostream>
-bool DispatchSelfUpdate(PWSTR command,int& result);
+enum class UpdateLaunch { Startup, Apply, Restart, TestParent, TestHold };
+bool DispatchSelfUpdate(UpdateLaunch launch,const wchar_t* const* args,int& result);
 void ConfirmSelfUpdate();
 std::filesystem::path PrepareSelfUpdate(const std::filesystem::path& executable);
 bool StartSelfUpdate(const std::filesystem::path& job);

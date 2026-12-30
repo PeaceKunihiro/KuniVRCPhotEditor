@@ -23,6 +23,7 @@ struct Resolved {std::filesystem::path path;std::wstring message;std::shared_ptr
 struct CacheStatus {uint64_t bytes=0,limit=0;size_t files=0,protectedFiles=0;};
 Config LoadConfig(const std::filesystem::path&);
 void SaveConfig(const std::filesystem::path&,const Config&);
+std::string EncodeConfig(const Config&);
 std::wstring EncodePlayback(const Playback&);
 Playback DecodePlayback(const std::wstring&);
 class Store:public std::enable_shared_from_this<Store> {
@@ -57,7 +58,7 @@ void ShrinkReservation(const std::shared_ptr<Reservation>&,uint64_t,bool retaine
 void UpdateRamBudget(uint64_t,uint64_t,bool);
 Pixels DecodeImage(const std::filesystem::path&,UINT,UINT,uint64_t,Progress&);
 Pixels DecodeImageLocal(const std::filesystem::path&,UINT,UINT,uint64_t,Progress&);
-bool DispatchDecoder(const wchar_t*,int&);
+int RunDecodeWorker(const wchar_t* const* args);
 std::wstring ImageDate(const std::filesystem::path&);
 void ExportZip(Store&,Id,const std::filesystem::path&,const SevenZipOptions&,const std::wstring&,Progress&);
 Id ImportZip(Store&,const std::filesystem::path&,const std::filesystem::path&,const SevenZipOptions&,const std::wstring&,Progress&);

@@ -154,6 +154,7 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="Src\main.cpp" />
+    <ClInclude Include="Src\GuiTestMode.h" />
     <ClCompile Include="Src\V0421Tests.cpp" />
     <ClCompile Include="Src\V0420Tests.cpp" />
     <ClCompile Include="Src\MetadataModel.cpp" />

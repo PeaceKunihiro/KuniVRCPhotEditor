@@ -210,19 +210,15 @@ bool StartSelfUpdate(const fs::path& file){
     if(!fs::exists(job.stage/L"helper-ready"))throw std::runtime_error("Update helper failed to start");
     return true;
 }
-bool DispatchSelfUpdate(PWSTR command,int& result){
-    (void)command;
-    int count=0;auto args=CommandLineToArgvW(GetCommandLineW(),&count);
-    struct Arguments{LPWSTR* value;~Arguments(){LocalFree(value);}} cleanup{args};
-    if(!args)return false;
+bool DispatchSelfUpdate(UpdateLaunch launch,const wchar_t* const* args,int& result){
     try{
-        if(count==3&&std::wstring(args[1])==L"--update-test-hold"){
+        if(launch==UpdateLaunch::TestHold){
             auto job=ReadJob(args[2]);if(!TestJob(job)||ModulePath()!=job.oldExe)throw std::runtime_error("Invalid held test process");
             WriteUpdateFile(job.stage/L"hold-ready","ready");auto end=GetTickCount64()+30000;
             while(!fs::exists(job.stage/L"hold-release")&&GetTickCount64()<end)Sleep(50);
             result=0;return true;
         }
-        if(count==3&&std::wstring(args[1])==L"--update-test-parent"){
+        if(launch==UpdateLaunch::TestParent){
             auto job=ReadJob(args[2]);if(!TestJob(job)||ModulePath()!=job.oldExe)throw std::runtime_error("Invalid update test");
             FILETIME created{},exited{},kernel{},user{};GetProcessTimes(GetCurrentProcess(),&created,&exited,&kernel,&user);
             job.json.Insert(L"parentCreated",JsonValue::CreateStringValue(std::to_wstring((uint64_t(created.dwHighDateTime)<<32)|created.dwLowDateTime)));WriteUpdateFile(job.file,winrt::to_string(job.json.Stringify()));
@@ -234,20 +230,20 @@ bool DispatchSelfUpdate(PWSTR command,int& result){
             if(job.json.GetNamedBoolean(L"cancelTest",false))Sleep(400);
             return true;
         }
-        if(count==4&&std::wstring(args[1])==L"--apply-update"){result=1;auto job=ReadJob(args[2]);ApplyJob(job,std::stoul(args[3]));result=0;return true;}
-        if(count==3&&std::wstring(args[1])==L"--updated"){
+        if(launch==UpdateLaunch::Apply){result=1;auto job=ReadJob(args[2]);ApplyJob(job,std::stoul(args[3]));result=0;return true;}
+        if(launch==UpdateLaunch::Restart){
             auto job=ReadJob(args[2]);if(ModulePath()!=job.newExe||UpdateDigest(ModulePath().wstring())!=std::wstring(job.json.GetNamedString(L"digest")))throw std::runtime_error("Updated executable mismatch");
             pendingAck=job.file;
             if(TestJob(job)&&job.json.GetNamedBoolean(L"probe",true)){if(job.json.GetNamedBoolean(L"failStartup",false)){result=1;return true;}WriteUpdateFile(job.stage/L"startup-ok","ok");result=0;return true;}
             return false;
         }
-        if(count==1){
+        if(launch==UpdateLaunch::Startup){
             auto updateLock=ModulePath().parent_path()/L"Data"/L"update.lock";
             Handle active(CreateFileW(updateLock.c_str(),GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr));
             if(active.h==INVALID_HANDLE_VALUE&&GetLastError()==ERROR_SHARING_VIOLATION){MessageBoxW(nullptr,L"更新処理中です。更新が完了してから起動してください。",L"更新中",MB_OK|MB_ICONINFORMATION);result=0;return true;}
             RecoverUpdates(ModulePath().parent_path());
         }
-    }catch(const std::exception& e){if(count>=3){try{auto job=ReadJob(args[2]);if(TestJob(job)){JobState(job,L"failed");WriteUpdateFile(job.stage/L"error.txt",e.what());result=1;return true;}}catch(...){}}MessageBoxW(nullptr,winrt::to_hstring(e.what()).c_str(),L"更新処理",MB_OK|MB_ICONERROR);result=1;return count>1;}
+    }catch(const std::exception& e){if(launch!=UpdateLaunch::Startup){try{auto job=ReadJob(args[2]);if(TestJob(job)){JobState(job,L"failed");WriteUpdateFile(job.stage/L"error.txt",e.what());result=1;return true;}}catch(...){}}MessageBoxW(nullptr,winrt::to_hstring(e.what()).c_str(),L"更新処理",MB_OK|MB_ICONERROR);result=1;return launch!=UpdateLaunch::Startup;}
     return false;
 }
 void ConfirmSelfUpdate(){
@@ -447,13 +443,4 @@ fs::path SelfUpdateDownloadPath(const std::wstring& name){
     auto root=ModulePath().parent_path()/L"Data"/L"Updates"/L"Downloads";
     SafePath(root);auto directory=root/UpdateId();fs::create_directories(directory);SafePath(directory);
     return directory/name;
-}
-
-bool NormalApplicationLaunch(){
-    static bool normal=[]{
-        int count=0;auto args=CommandLineToArgvW(GetCommandLineW(),&count);
-        bool result=args&&(count<2||wcsncmp(args[1],L"--",2)!=0||(count==3&&wcscmp(args[1],L"--updated")==0));
-        if(args)LocalFree(args);return result;
-    }();
-    return normal;
 }

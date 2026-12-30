@@ -311,20 +311,20 @@ void RunSplitterRedrawTest(const fs::path& fixture,std::ostream& report){
 }
 
 // Bounded smoke check for the changed UI only; no benchmarks or full regression.
-int GuiShellTest(){
-    bool thumbnailLimitOnly=std::wstring(GetCommandLineW()).find(L"--thumbnail-limit-test")!=std::wstring::npos;
-    bool displayReuseOnly=std::wstring(GetCommandLineW()).find(L"--display-reuse-test")!=std::wstring::npos;
-    bool splitterOnly=std::wstring(GetCommandLineW()).find(L"--splitter-redraw-test")!=std::wstring::npos;
-    bool redesignOnly=std::wstring(GetCommandLineW()).find(L"--gui-redesign-test")!=std::wstring::npos;
-    bool sideRedrawOnly=std::wstring(GetCommandLineW()).find(L"--side-redraw-test")!=std::wstring::npos;
-    bool titleOnly=std::wstring(GetCommandLineW()).find(L"--mylist-title-test")!=std::wstring::npos;
-    bool categoryOnly=std::wstring(GetCommandLineW()).find(L"--mylist-category-test")!=std::wstring::npos;
-    bool registrationOnly=std::wstring(GetCommandLineW()).find(L"--mylist-registration-test")!=std::wstring::npos;
-    bool captionOnly=std::wstring(GetCommandLineW()).find(L"--grid-caption-test")!=std::wstring::npos;
-    bool viewerPolishOnly=std::wstring(GetCommandLineW()).find(L"--viewer-polish-test")!=std::wstring::npos;
-    bool folderRefreshOnly=std::wstring(GetCommandLineW()).find(L"--folder-refresh-test")!=std::wstring::npos;
-    bool informationThemeOnly=std::wstring(GetCommandLineW()).find(L"--information-theme-test")!=std::wstring::npos;
-    bool bookmarkOnly=std::wstring(GetCommandLineW()).find(L"--bookmark-icon-test")!=std::wstring::npos;
+int GuiShellTest(GuiTestMode mode){
+    const bool thumbnailLimitOnly=mode==GuiTestMode::ThumbnailLimit;
+    const bool displayReuseOnly=mode==GuiTestMode::DisplayReuse;
+    const bool splitterOnly=mode==GuiTestMode::SplitterRedraw;
+    const bool redesignOnly=mode==GuiTestMode::Redesign;
+    const bool sideRedrawOnly=mode==GuiTestMode::SideRedraw;
+    const bool titleOnly=mode==GuiTestMode::MyListTitle;
+    const bool categoryOnly=mode==GuiTestMode::MyListCategory;
+    const bool registrationOnly=mode==GuiTestMode::MyListRegistration;
+    const bool captionOnly=mode==GuiTestMode::GridCaption;
+    const bool viewerPolishOnly=mode==GuiTestMode::ViewerPolish;
+    const bool folderRefreshOnly=mode==GuiTestMode::FolderRefresh;
+    const bool informationThemeOnly=mode==GuiTestMode::InformationTheme;
+    const bool bookmarkOnly=mode==GuiTestMode::Bookmark;
     auto root=AppDirectory();fs::create_directories(root);std::ofstream report(root/(thumbnailLimitOnly?L"thumbnail-limit-result.txt":displayReuseOnly?L"display-reuse-result.txt":splitterOnly?L"splitter-redraw-result.txt":redesignOnly?L"gui-redesign-result.txt":sideRedrawOnly?L"side-redraw-result.txt":titleOnly?L"mylist-title-result.txt":categoryOnly?L"mylist-category-result.txt":registrationOnly?L"mylist-registration-result.txt":captionOnly?L"grid-caption-result.txt":viewerPolishOnly?L"viewer-polish-result.txt":folderRefreshOnly?L"folder-refresh-result.txt":bookmarkOnly?L"bookmark-icon-result.txt":informationThemeOnly?L"information-theme-result.txt":L"shell-ui-result.txt"));
     auto check=[&](bool good,const char* label){report<<(good?"PASS: ":"FAIL: ")<<label<<std::endl;if(!good)throw std::runtime_error(label);};
     try{

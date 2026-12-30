@@ -20,6 +20,7 @@ struct Lease {
 };
 std::unique_ptr<Lease> Acquire(const image::Info*,const image::Request&,bool slot=true,bool workerMinimum=false,bool essential=true);
 void Retain(Pixels&);
-void EnsureWorkers();void ShowDialog(HWND,const std::function<void(HWND)>& inspect={});int UiTest();
+enum class UiTestMode { Full, Dialog, Shutdown };
+void EnsureWorkers();void ShowDialog(HWND,const std::function<void(HWND)>& inspect={});int UiTest(UiTestMode mode);
 void RunTests(const std::filesystem::path&,std::ostream&);
 }

@@ -1,6 +1,7 @@
 #include "ViewerRuntime.h"
 #include "ImageGridAppearance.h"
 #include "SelfUpdate.h"
+#include "GuiTestMode.h"
 #include "CacheExchange.h"
 #include "MyList.h"
 #include "Performance.h"
@@ -119,18 +120,10 @@ void LoadSettings() {
     wchar_t executable[32768]; GetModuleFileNameW(nullptr, executable, ARRAYSIZE(executable));
     app.settings = fs::path(executable).parent_path() / L"settings.json";
     try {
-        int argumentCount=0;
-        auto arguments=CommandLineToArgvW(GetCommandLineW(),&argumentCount);
-        bool migrate=arguments&&(argumentCount<2||wcsncmp(arguments[1],L"--",2)!=0||wcscmp(arguments[1],L"--updated")==0);
-        if(arguments)LocalFree(arguments);
-        if(migrate){app.settings=SettingsDataFile(fs::path(executable).parent_path());ImportLegacySettings(fs::path(executable).parent_path());}
+        if(NormalApplicationLaunch()){app.settings=SettingsDataFile(fs::path(executable).parent_path());ImportLegacySettings(fs::path(executable).parent_path());}
         else if(fs::exists(fs::path(executable).parent_path()/L"Data"/L"settings.json"))app.settings=fs::path(executable).parent_path()/L"Data"/L"settings.json";
         std::optional<std::string> json;
-        if(fs::exists(app.settings)){
-            if(fs::file_size(app.settings)>1024*1024)throw std::runtime_error("settings size");
-            std::ifstream input(app.settings,std::ios::binary);if(!input)throw std::runtime_error("read");
-            json=std::string((std::istreambuf_iterator<char>(input)),{});
-        }
+        if(fs::exists(app.settings))json=ReadViewerSettingsFile(app.settings);
         auto settings=InitialViewerSettings(json,DetectWindowsDarkTheme);app.shellCategory=settings.shellCategory;app.shellCollapsed=settings.shellCollapsed;app.shellEdge=settings.shellEdge;app.settingsSections=settings.settingsSections;app.windowWidth=settings.windowWidth;app.windowHeight=settings.windowHeight;app.fontName=settings.fontName;app.fontPt=settings.fontPt;app.backgroundPath=settings.backgroundPath;app.backgroundCopies=settings.backgroundCopies;app.backgroundThemes=settings.backgroundThemes;
         app.lastDirectCopyFolder=std::move(settings.lastDirectCopyFolder);
         app.hideFileNames=settings.hideFileNames;app.updateAttemptUtc=settings.updateAttemptUtc;app.updateSuccessUtc=settings.updateSuccessUtc;app.showBackupImages=settings.showBackupImages;app.navigation=std::move(settings.navigation);app.navigationIndex=settings.navigationIndex;app.idLinks=settings.idLinks;app.sortMode=settings.sortMode;app.mdbEnabled=settings.mdbEnabled;app.mdbMode=settings.mdbMode;app.mdbCapacityMB=settings.mdbCapacityMB;app.categoryMode=settings.categoryMode;app.last = settings.last; app.layout = settings.layout; app.recent = std::move(settings.history);
@@ -148,9 +141,7 @@ void LoadSettings() {
         app.settingsError = L"設定の読込みに失敗しました。元のsettings.jsonを保全し、今回は設定を保存しません。";
     }
 }
-bool SaveSettings(bool notify) {
-    if (app.settingsProtected) return false;
-    try {
+ViewerSettings CaptureViewerSettings() {
         ViewerSettings settings;settings.shellCategory=app.shellCategory;settings.shellCollapsed=app.shellCollapsed;settings.shellEdge=app.shellEdge;settings.settingsSections=app.settingsSections;settings.windowWidth=app.windowWidth;settings.windowHeight=app.windowHeight;settings.fontName=app.fontName;settings.fontPt=app.fontPt;settings.backgroundPath=app.backgroundPath;settings.backgroundCopies=app.backgroundCopies;settings.backgroundThemes=app.backgroundThemes;settings.hideFileNames=app.hideFileNames;settings.updateAttemptUtc=app.updateAttemptUtc;settings.updateSuccessUtc=app.updateSuccessUtc;settings.showBackupImages=app.showBackupImages;settings.navigation=app.navigation;settings.navigationIndex=app.navigationIndex;settings.idLinks=app.idLinks;settings.sortMode=app.sortMode;settings.mdbEnabled=app.mdbEnabled;settings.mdbMode=app.mdbMode;settings.mdbCapacityMB=app.mdbCapacityMB;settings.categoryMode=app.categoryMode;
         settings.autoThumbnails=app.autoThumbnails;settings.sideWidth=app.sideWidth;settings.sideHeight=app.sideHeight;
         settings.performanceMode=app.performanceMode;
@@ -162,7 +153,12 @@ bool SaveSettings(bool notify) {
         settings.autoBackup=app.autoBackup;settings.backupLimit=app.backupLimit;settings.darkTheme=app.darkTheme;settings.metadataSearch=app.metadataSearch;
         settings.last = app.last; settings.lastDirectCopyFolder = app.lastDirectCopyFolder;
         settings.layout = app.layout; settings.history = app.recent; settings.bookmarks = app.bookmarks;
-        auto bytes = SerializeViewerSettings(settings);
+    return settings;
+}
+bool SaveSettings(bool notify) {
+    if (app.settingsProtected) return false;
+    try {
+        auto bytes = SerializeViewerSettings(CaptureViewerSettings());
         WriteViewerSettingsFile(app.settings,bytes);
         return true;
     } catch (...) {
@@ -385,7 +381,7 @@ static void CheckMemoryWarning(){
     const int minimumMB=app.thumbnailBudgetLimited?int((bytes+999999)/1000000):0;
     mylist::EnsureMemory(owner,0,{},minimumMB);
 }
-static HIMAGELIST CreateThumbnailsForBudget(int width,int mb,int& slots,size_t& retained){
+HIMAGELIST CreateThumbnailsForBudget(int width,int mb,int& slots,size_t& retained){
     const size_t budget=size_t(mb)*1000000;
     slots=SlotsForBudget(budget,width);
     MEMORYSTATUSEX memory{sizeof(memory)};
@@ -423,6 +419,12 @@ void ApplyThumbnailSize(bool force,int newBudgetMB) {
             return;
         }
     }
+    InstallThumbnails(images,slots,retained);
+    if(!newBudgetMB)SaveSettings();
+    Counts(L"サムネイル幅: " + std::to_wstring(app.activeThumbnailWidth) + L"px");
+}
+void InstallThumbnails(HIMAGELIST images,int slots,size_t retained) {
+    KillTimer(app.window,ZoomTimer);
     ++app.thumbnailGeneration; app.currentThumbnailGeneration = app.thumbnailGeneration;
     { std::lock_guard<std::mutex> lock(app.mutex); app.jobs.erase(std::remove_if(app.jobs.begin(), app.jobs.end(), [](auto& j) { return j.kind == 1; }), app.jobs.end()); }
     app.activeThumbnailWidth = app.thumbnailWidth;
@@ -439,8 +441,6 @@ void ApplyThumbnailSize(bool force,int newBudgetMB) {
     }
     SendMessageW(app.list, WM_SETREDRAW, TRUE, 0); ArrangeImages(); InvalidateRect(app.list, nullptr, TRUE);
     ScheduleThumbnails();
-    if(!newBudgetMB)SaveSettings();
-    Counts(L"サムネイル幅: " + std::to_wstring(app.activeThumbnailWidth) + L"px");
 }
 int WheelThumbnailWidth(int width, int& remainder, int delta) {
     remainder += delta;

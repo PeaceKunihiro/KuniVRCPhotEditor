@@ -50,7 +50,17 @@ void WriteSettingsSection(const fs::path& folder,const wchar_t* key,const std::s
     WriteSettingsSections(folder,{{key,bytes}});
     if(legacy&&*legacy){auto old=folder/legacy;if(fs::exists(old)&&ReadBytes(old,ViewerSettings::MaxSettingsBytes)==bytes){try{Archive(old,bytes);}catch(...){}}}
 }
-void WriteViewerSettingsFile(const fs::path& file,const std::string& bytes){std::lock_guard<std::recursive_mutex> lock(storageMutex);CheckSettingsProtection(file);SettingsLock guard(file);auto root=Root(file),ui=JsonObject::Parse(winrt::to_hstring(bytes));for(auto pair:ui)root.Insert(pair.Key(),pair.Value());SaveRoot(file,root);}
+std::string ReadViewerSettingsFile(const fs::path& file){return ReadBytes(file);}
+void WriteViewerSettingsFile(const fs::path& file,const std::string& bytes,
+    const std::vector<std::pair<std::wstring,std::string>>& sections){
+    std::lock_guard<std::recursive_mutex> lock(storageMutex);
+    CheckSettingsProtection(file);
+    SettingsLock guard(file);
+    auto root=Root(file),ui=JsonObject::Parse(winrt::to_hstring(bytes));
+    for(auto pair:ui)root.Insert(pair.Key(),pair.Value());
+    for(const auto& [key,value]:sections)root.Insert(key,JsonObject::Parse(winrt::to_hstring(value)));
+    SaveRoot(file,root);
+}
 fs::path AppDataFile(const fs::path& folder,const wchar_t* name){
     std::lock_guard<std::recursive_mutex> lock(storageMutex);auto old=folder/name,now=folder/L"Data"/name;
     try{SafeDirectory(folder/L"Data");if(!fs::exists(old))return now;
