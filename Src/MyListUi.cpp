@@ -482,79 +482,9 @@ void RegisterSelected(HWND owner,Id list,const std::vector<std::wstring>& files,
  if(state.error){if(inspect)std::rethrow_exception(state.error);try{std::rethrow_exception(state.error);}catch(const std::exception& e){state.message=winrt::to_hstring(e.what()).c_str();}catch(...){state.message=L"登録に失敗しました。登録済みの項目は保持します。";}}
  Counts(state.message);if(!inspect&&!closeApplication&&(state.error||state.message.find(L"\r\n")!=std::wstring::npos))MessageBoxW(owner,state.message.c_str(),L"マイリスト登録結果",MB_OK|MB_ICONINFORMATION);if(closeApplication){closeApplication=false;PostMessageW(app.window,WM_CLOSE,0,0);}
 }
-void TitleUiTest(std::ostream& report){
- auto check=[&](bool ok,const char* label){report<<(ok?"PASS: ":"FAIL: ")<<label<<std::endl;Need(ok,label);};
- const std::wstring base=L"KuniVRCPhotEditor v" KUNI_VERSION_TEXT;
- const std::wstring prefix=base+L" — マイリスト：",longName(200,L'長');
- Id first=0,second=0;{Store store(AppDirectory(),LoadConfig(AppDirectory()));first=store.Create(L"タイトル確認 "+Unique());second=store.Create(longName);}
- viewedList=0;viewedName.clear();GuiShellSelect(2);check(Text(app.window)==base,"no selected list uses standard window title");
- ViewList(first);check(Text(app.window).find(prefix)==0,"OFF selected list name is added to main window title");
- ViewList(second);check(Text(app.window)==prefix+longName,"long list name is passed in full to native title bar");
- GuiShellSelect(3);check(Text(app.window)==base,"other categories restore standard title");
- GuiShellSelect(2);check(Text(app.window)==prefix+longName,"returning to MyList restores selected list title");
- Show(app.window,{},[&](HWND h){
-  auto s=reinterpret_cast<UiState*>(GetWindowLongPtrW(h,DWLP_USER));check(Editing()&&Text(app.window)==prefix+longName,"ON selected list uses the same title");
-  SetDlgItemTextW(h,Name,L"変更後のリスト名");SendMessageW(h,WM_COMMAND,RenameList,0);check(Text(app.window)==prefix+L"変更後のリスト名","rename immediately updates main window title");
-  BeginDraft(*s,{});check(Text(app.window)==base,"uncreated draft has no selected-list title");ToggleEditing();check(Text(app.window)==prefix+L"変更後のリスト名","OFF restores saved list name after draft cancellation");
-  s->store->RemoveList(second);Refresh(*s);check(Text(app.window).find(L"変更後のリスト名")==std::wstring::npos,"deleting selected list removes its old name from title");
-  EndEditing();
- },false,true);
- GuiShellSelect(0);check(Text(app.window)==base,"File category restores standard title");
- {Store store(AppDirectory(),LoadConfig(AppDirectory()));store.RemoveList(first);}
-}
-void CategoryUiTest(const fs::path& photo,std::ostream& report){
- auto check=[&](bool ok,const char* label){report<<(ok?"PASS: ":"FAIL: ")<<label<<std::endl;Need(ok,label);};
- GuiShellSelect(2);for(int id:{7023,7024,7025,7026})check(IsWindowVisible(GetDlgItem(app.shellPane,id))&&IsWindowEnabled(GetDlgItem(app.shellPane,id)),"OFF category exposes common action entry");
- Id id=0;{Store store(AppDirectory(),LoadConfig(AppDirectory()));id=store.Create(L"カテゴリ試験 "+Unique());Progress p;store.Add(id,{photo.wstring()},p);}
- auto folder=app.folder;auto files=app.files;auto selected=SelectedFiles();
- ViewList(id);check(app.mylistView&&app.files.size()==1,"saved-list browsing uses normal image list");GuiShellSelect(0);
- check(!app.mylistView&&app.folder==folder&&app.files==files&&SelectedFiles()==selected,"File category restores directory and image selection");
- GuiShellSelect(2);
- Show(app.window,{},[&](HWND h){
-  auto s=reinterpret_cast<UiState*>(GetWindowLongPtrW(h,DWLP_USER));
-  check(Editing()&&IsWindowVisible(GetDlgItem(h,RenameList)),"ON category exposes explicit rename action");
-  SetDlgItemTextW(h,Name,L"名前変更確認");SendMessageW(h,WM_COMMAND,RenameList,0);
-  auto lists=s->store->Lists();check(std::any_of(lists.begin(),lists.end(),[&](auto& row){return row.id==id&&row.name==L"名前変更確認";}),"rename action updates selected saved list");
-  auto pixel=[&](){auto dc=CreateCompatibleDC(nullptr);auto screen=GetDC(nullptr);auto image=CreateCompatibleBitmap(screen,180,40);ReleaseDC(nullptr,screen);auto old=SelectObject(dc,image);DRAWITEMSTRUCT d{};d.CtlID=7020;d.CtlType=ODT_BUTTON;d.hwndItem=GetDlgItem(app.shellPane,7020);d.hDC=dc;d.rcItem={0,0,180,40};SendMessageW(app.shellPane,WM_DRAWITEM,7020,reinterpret_cast<LPARAM>(&d));auto color=GetPixel(dc,2,2);SelectObject(dc,old);DeleteObject(image);DeleteDC(dc);return color;};
-  for(bool night:{false,true}){app.darkTheme=night;ApplyTheme();::Layout();auto a=pixel();SendMessageW(app.shellPane,WM_TIMER,19,0);auto b=pixel();check((a==RGB(255,0,0)&&b==ThemeBackground())||(b==RGB(255,0,0)&&a==ThemeBackground()),"ON button alternates red and main UI theme background");}
-  ToggleEditing();check(!Editing()&&IsWindowVisible(app.list)&&app.mylistView,"OFF keeps normal thumbnails visible");
-  for(int control:{ImageActions,PlayActions,ZipActions,Settings})check(IsWindowVisible(GetDlgItem(h,control))&&IsWindowEnabled(GetDlgItem(h,control)),"OFF manager retains common action button");
-  ListView_SetItemState(app.list,0,LVIS_SELECTED|LVIS_FOCUSED,LVIS_SELECTED|LVIS_FOCUSED);check(Selection(*s).size()==1&&Selection(*s)[0].list==id,"OFF image actions use selection from normal list");
-  SendMessageW(h,WM_COMMAND,Play,0);check(s->playing&&s->separate&&IsWindowVisible(s->separate),"OFF playback command opens existing image display window");
-  ToggleEditing();GuiShellSelect(3);check(pixel()==ThemeBackground(),"leaving category suspends editing highlight");GuiShellSelect(2);
-  app.shellCollapsed=true;::Layout();check(pixel()==ThemeBackground(),"collapsed category suspends editing highlight");app.shellCollapsed=false;::Layout();
-  ToggleEditing();auto count=s->store->Lists().size();Show(app.window,{}, {},true);check(s->createSelected&&Editing(),"new-list entry reuses the active controller as an editable draft");ToggleEditing();check(!Editing()&&!s->createSelected&&s->store->Lists().size()==count,"leaving a draft restores OFF controls without creating an empty list");
-  GuiShellSelect(0);check(!Active()&&!app.mylistView&&app.files==files,"File category closes management and restores directory");
- },false,true);
- {Store store(AppDirectory(),LoadConfig(AppDirectory()));store.RemoveList(id);}
-}
-void RegistrationUiTest(const fs::path& photo,std::ostream& report){
- auto check=[&](bool ok,const char* label){report<<(ok?"PASS: ":"FAIL: ")<<label<<std::endl;Need(ok,label);};
- auto store=std::make_shared<Store>(AppDirectory(),LoadConfig(AppDirectory()));activeStore=store;
- struct Reset{~Reset(){activeStore.reset();}}reset;
- auto config=store->Configuration();config.automatic=false;store->Configure(config);
- auto list=store->Create(L"登録進捗試験 "+Unique());
- for(bool dark:{false,true}){
-  app.darkTheme=dark;ApplyTheme();
-  RegisterSelected(app.window,list,{photo.wstring(),photo.wstring(),(photo.parent_path()/L"invalid.txt").wstring()},[&](HWND h){
-   auto s=reinterpret_cast<Registration*>(GetWindowLongPtrW(h,DWLP_USER));
-   check(GetDlgItem(h,RegistrationBar)&&GetDlgItem(h,RegistrationFile)&&IsWindowEnabled(GetDlgItem(h,IDCANCEL)),"registration dialog exposes progress, filename and cancellation in current theme");
-   check(s->worker.wait_for(std::chrono::seconds(10))==std::future_status::ready,"synthetic registration completes within smoke-test deadline");
-   UpdateRegistration(h,*s);auto v=s->status.Read();
-   check(v.done==3&&v.total==3&&v.failed==1&&v.added==(dark?0:1)&&v.duplicates==(dark?2:1)&&SendDlgItemMessageW(h,RegistrationBar,PBM_GETPOS,0,0)==100,"registered, duplicate and failed files all advance progress to 100 percent");
-  });
- }
- config.automatic=true;store->Configure(config);
- RegisterSelected(app.window,list,{photo.wstring()},[&](HWND h){
-  auto s=reinterpret_cast<Registration*>(GetWindowLongPtrW(h,DWLP_USER));
-  check(s->worker.wait_for(std::chrono::seconds(10))==std::future_status::ready,"automatic cache phase completes within smoke-test deadline");
-  UpdateRegistration(h,*s);auto v=s->status.Read();check(v.caching&&v.done==1&&v.cacheDone==v.cacheTotal&&v.cacheTotal==1,"automatic cache progress is separate from registration file counts");
- });
- Progress cancelled;cancelled.Cancel();RegistrationStatus status;bool stopped=false;
- try{RegisterImages(store,list,{photo.wstring()},cancelled,status);}catch(...){stopped=true;}
- check(stopped&&status.Read().done==0&&store->Items(list).size()==1,"cancellation preserves registered entries and does not mark unprocessed files complete");
- store->RemoveList(list);
-}
+#ifdef KUNI_ENABLE_TESTS
+#include "Tests/MyListCategoryTests.inl"
+#endif
 void CloseFolderSlideshow(WPARAM expected){
     if(expected&&(!folderPlayer||expected!=reinterpret_cast<WPARAM>(folderPlayer->separate)))return;
     auto player=std::move(folderPlayer);
@@ -603,71 +533,9 @@ void EndEditing(){if(manager)SendMessageW(manager,WM_CLOSE,0,0);}
 bool Close(){auto h=registrationWindow?registrationWindow:manager;if(!h)return true;closeApplication=true;SendMessageW(h,WM_CLOSE,0,0);return false;}
 std::wstring CacheUsage(){try{auto c=LoadConfig(AppDirectory());uint64_t bytes=0;size_t count=0;auto path=AppDirectory()/L"Data"/L"MyLists"/L"cache";if(fs::exists(path)&&Plain(path))for(auto& e:fs::directory_iterator(path))if(e.is_regular_file()&&Plain(e.path())){bytes+=e.file_size();++count;}auto limit=c.mode==0?L"自動（最大4GiB）":c.mode==1?std::to_wstring(c.gib)+L"GiB":L"OFF（保存分は保持）";auto pending=path.parent_path()/L"stage";if(fs::exists(pending)&&Plain(pending))for(auto& e:fs::directory_iterator(pending))if(e.is_regular_file()&&Plain(e.path())&&e.path().extension()==L".tmp")bytes+=e.file_size();std::wostringstream out;out<<std::fixed<<std::setprecision(3)<<double(bytes)/MiB<<L" MiB / "<<limit<<L" / "<<count<<L"枚";return out.str();}catch(...){return L"マイリスト使用量の取得に失敗しました。";}}
 void ShowCacheConfiguration(HWND h){auto c=LoadConfig(AppDirectory());Form f{L"マイリストキャッシュ設定",{{L"容量 0:自動（最大4GiB、空き1GiBを残す） 1:任意 2:オフ",std::to_wstring(c.mode)},{L"任意容量（1～1024GiB）",std::to_wstring(c.gib)},{L"VRAM使用目安（16～4096MiB、初期150MiB）",std::to_wstring(c.vramMiB)},{L"現在使用量 / 設定容量（表示のみ）",CacheUsage()}},{{L"登録時に自動キャッシュ（初期OFF、容量設定とは独立）",c.automatic}}};if(!EditForm(h,f))return;Config next;next.mode=ParseInt(f.fields[0].second,0,2);next.gib=ParseInt(f.fields[1].second,1,1024);next.vramMiB=ParseInt(f.fields[2].second,16,4096);next.automatic=f.checks[0].second;SaveConfig(AppDirectory(),next);if(auto store=activeStore.lock())store->Configure(next);if(c.mode!=2&&next.mode==2)MessageBoxW(h,L"保存済みのキャッシュは自動削除されません。参照切れの保存画像は引き続き利用できます。",L"マイリストキャッシュ",MB_OK|MB_ICONINFORMATION);}
-int GalleryUiTest(){auto root=AppDirectory();TestReport report(root/L"mylist-gallery-result.txt");auto check=[&](bool ok,const char* message){Need(ok,message);report<<"PASS: "<<message<<std::endl;};
- try{
- auto wait=[&](const std::function<bool()>& done){auto until=GetTickCount64()+20000;while(!done()){Need(GetTickCount64()<until,"gallery smoke check timeout");MSG m{};while(PeekMessageW(&m,nullptr,0,0,PM_REMOVE)){TranslateMessage(&m);DispatchMessageW(&m);}Sleep(10);}};
- report<<"STEP: fixtures"<<std::endl;auto photos=root/(L"gallery-"+Unique());Directory(photos);std::vector<std::wstring> files;
- for(int i=0;i<3;++i){auto target=photos/(L"VRChat_long_filename_for_grid_alignment_"+std::to_wstring(i)+L".png");WriteTestImage(target);files.push_back(target.wstring());}
- report<<"STEP: normal view"<<std::endl;app.layout=L"right";app.sideWidth=360;app.autoThumbnails=false;app.hideFileNames=false;app.darkTheme=false;app.fontPt=12;SetAppFont(L"",12,false);SetWindowPos(app.window,nullptr,0,0,1166,793,SWP_NOMOVE|SWP_NOZORDER);ShowWindow(app.window,SW_SHOWNOACTIVATE);GuiShellSelect(4);OpenFolder(photos.wstring());wait([&]{return !app.folderPending&&app.loaded>=3;});ListView_SetItemState(app.list,0,LVIS_SELECTED|LVIS_FOCUSED,LVIS_SELECTED|LVIS_FOCUSED);wait([&]{return app.previewPixels.width>0;});
- GuiShellSelect(4);for(bool dark:{false,true})for(bool tile:{false,true}){app.darkTheme=dark;app.hideFileNames=tile;ApplyTheme();ApplyThumbnailSize(true);wait([&]{return app.loaded>=3;});CaptureV0412Ui(root/(std::wstring(L"mylist-reference-")+(tile?L"B-":L"A-")+(dark?L"dark.png":L"light.png")),app.window);}
- report<<"STEP: normal screenshots complete"<<std::endl;Id listId;{auto store=std::make_shared<Store>(root,LoadConfig(root));listId=store->Create(L"確認用マイリスト");Progress progress;store->Add(listId,files,progress);auto rows=store->Items(listId);store->CacheItem(rows[0].id,progress);}fs::rename(files[0],fs::path(files[0]+L".moved"));fs::rename(files[2],fs::path(files[2]+L".moved"));
- report<<"STEP: open management"<<std::endl;GuiShellSelect(2);Show(app.window,{},[&](HWND h){report<<"STEP: management opened"<<std::endl;auto s=reinterpret_cast<UiState*>(GetWindowLongPtrW(h,DWLP_USER));s->list=listId;Refresh(*s);ListView_SetItemState(GetDlgItem(h,Entries),0,LVIS_SELECTED|LVIS_FOCUSED,LVIS_SELECTED|LVIS_FOCUSED);
-  wait([&]{return s->grid->ReadyAt(0)&&s->grid->ReadyAt(1)&&s->grid->State(2).find(L"参照切れ")!=std::wstring::npos&&s->current&&!s->current->pixels.data.empty();});
-  check((GetWindowLongPtrW(GetDlgItem(h,Entries),GWL_STYLE)&LVS_TYPEMASK)==LVS_ICON,"manager reuses viewer icon ListView and thumbnail rendering");check(IsWindowVisible(s->canvas)&&!s->separate,"selection previews inline on right without opening slideshow");check(s->current->source.cached&&s->current->source.message.find(L"参照切れ")!=std::wstring::npos,"missing original displays verified cache with reference warning");
-  check(ManagementStatus().find(L"3画像 | 選択: 1画像")!=std::wstring::npos,"existing bottom status shows registrations and selection");
-  for(bool dark:{false,true})for(bool tile:{false,true}){app.darkTheme=dark;app.hideFileNames=tile;ApplyTheme();ApplyThumbnailSize(true);ApplyDialogTheme(h);s->grid->Appearance();wait([&]{return s->grid->ReadyAt(0)&&s->grid->ReadyAt(1);});UpdateManagement(*s);
-   auto grid=s->grid->Window();check(ListView_GetItemSpacing(grid,FALSE)==ListView_GetItemSpacing(app.list,FALSE),"management and normal grid use identical A/B cell spacing");check(bool(ListView_GetExtendedListViewStyle(grid)&LVS_EX_HIDELABELS)==tile,"B hides filenames without extra status rows");
-   if(!tile){wchar_t label[512]{};ListView_GetItemText(grid,0,0,label,512);auto dc=GetDC(grid);auto old=SelectObject(dc,UiFont());SIZE size{};GetTextExtentPoint32W(dc,label,int(wcslen(label)),&size);SelectObject(dc,old);ReleaseDC(grid,dc);check(size.cx<=app.activeThumbnailWidth,"long filename fits the common thumbnail width");}
-   check(ListView_GetSelectedCount(grid)==1,"appearance changes preserve selection");CaptureV0412Ui(root/(std::wstring(L"mylist-gallery-")+(tile?L"B-":L"A-")+(dark?L"dark.png":L"light.png")),app.window);}
-  auto width=app.activeThumbnailWidth;app.autoThumbnails=true;SendMessageW(s->grid->Window(),WM_MOUSEWHEEL,MAKEWPARAM(MK_CONTROL,WHEEL_DELTA),0);wait([&]{return app.activeThumbnailWidth!=width&&s->grid->ReadyAt(0);});check(!app.autoThumbnails&&ListView_GetSelectedCount(s->grid->Window())==1,"management Ctrl+wheel resizes through common settings and keeps selection");
-  SendMessageW(s->grid->Window(),WM_MOUSEWHEEL,MAKEWPARAM(MK_CONTROL,WORD(-WHEEL_DELTA)),0);wait([&]{return app.activeThumbnailWidth==width&&s->grid->ReadyAt(0)&&s->grid->ReadyAt(1);});
-  auto original=s->items[0].id;RECT target{};ListView_GetItemRect(GetDlgItem(h,Entries),1,&target,LVIR_ICON);NMLISTVIEW begin{};begin.hdr={GetDlgItem(h,Entries),Entries,LVN_BEGINDRAG};begin.iItem=0;SendMessageW(h,WM_NOTIFY,Entries,reinterpret_cast<LPARAM>(&begin));SendMessageW(GetDlgItem(h,Entries),WM_LBUTTONUP,0,MAKELPARAM((target.left+target.right)/2,(target.top+target.bottom)/2));
-  check(s->items[1].id==original&&s->store->Items(listId)[1].id==original,"thumbnail drag persists insertion order");check(ReservedRam()+app.imageBytes<=uint64_t(app.cacheMB)*1000000,"gallery image storage and pixels stay within shared image budget");SendMessageW(h,WM_COMMAND,Detach,0);check(s->separate&&IsWindowVisible(s->separate),"existing separate image window remains available");SendMessageW(s->separate,WM_CLOSE,0,0);check(IsWindowVisible(s->canvas)&&!IsWindowVisible(s->separate),"closing separate image restores inline preview");SendMessageW(h,WM_COMMAND,IDCANCEL,0);
- },false,true);
- check(!manager&&IsWindowEnabled(app.window),"upper return button closes management");report<<"ALL PASSED"<<std::endl;return 0;
- }catch(const std::exception& e){report<<"FAIL: "<<e.what()<<std::endl;return 1;}
-}
-int UiTest(){auto root=AppDirectory();TestReport report(root/L"mylist-ui-result.txt");auto check=[&](bool ok,const char* message){Need(ok,message);report<<"PASS: "<<message<<std::endl;};try{
- auto photos=root/(L"mylist-ui-"+Unique());Directory(photos);auto a=photos/L"写真.png",b=photos/L"二枚目.png";WriteTestImage(a);fs::copy_file(a,b);SaveConfig(root,{});
- Show(app.window,{a.wstring(),b.wstring()},[&](HWND h){auto s=reinterpret_cast<UiState*>(GetWindowLongPtrW(h,DWLP_USER));auto wait=[&](const std::function<bool()>& done){auto until=GetTickCount64()+30000;while(!done()){Need(GetTickCount64()<until,"mylist UI timeout");MSG msg{};while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)){TranslateMessage(&msg);DispatchMessageW(&msg);}Sleep(5);}};
-  check(GetDlgItem(h,Entries)&&GetDlgItem(h,Actions)&&GetDlgItem(h,PlayActions),"manager exposes list, image and playback actions");SetDlgItemTextW(h,Name,L"UI試験");SendMessageW(h,WM_COMMAND,NewList,0);check(s->list!=0,"UI creates a list");SendMessageW(h,WM_COMMAND,AddSelected,0);wait([&]{return !s->busy;});check(s->items.size()==2,"selected images register through asynchronous UI action");SendMessageW(h,WM_COMMAND,CacheImages,0);wait([&]{return !s->busy;});check(!s->store->Items(s->list)[0].sha.empty(),"UI caches selected list originals");
-  s->playback.presentation=true;s->playback.effect=1;SendMessageW(h,WM_COMMAND,Play,0);wait([&]{return bool(s->current);});check(s->current->error.empty()&&!s->current->pixels.data.empty(),"slideshow asynchronously decodes image within shared RAM budget");auto id=s->current->item.id;SendMessageW(s->canvas,WM_LBUTTONUP,0,0);wait([&]{return s->current&&s->current->item.id!=id;});check(s->at==1,"presentation advances by image click");SendMessageW(h,WM_COMMAND,Detach,0);check(IsWindow(s->separate)&&!IsWindowVisible(s->canvas),"display detaches into separate window");SendMessageW(h,WM_COMMAND,FullScreen,0);check(s->fullscreen,"separate display enters full screen");SendMessageW(h,WM_COMMAND,FullScreen,0);SendMessageW(h,WM_COMMAND,Detach,0);check(!s->separate&&IsWindowVisible(s->canvas),"display returns from separate window");
-  for(bool dark:{false,true}){app.darkTheme=dark;ApplyTheme();ApplyDialogTheme(h);SetWindowPos(h,nullptr,0,0,700,480,SWP_NOMOVE|SWP_NOZORDER);CaptureV0412Ui(root/(dark?L"mylist-dark.png":L"mylist-light.png"),h);}SetWindowPos(h,nullptr,0,0,500,360,SWP_NOMOVE|SWP_NOZORDER);RECT client{},button{};GetClientRect(h,&client);GetWindowRect(GetDlgItem(h,Stop),&button);MapWindowPoints(nullptr,h,reinterpret_cast<POINT*>(&button),2);check(button.top>=0&&button.bottom<=client.bottom,"minimum manager keeps footer accessible");SendMessageW(h,WM_CLOSE,0,0);
- });check(ReservedRam()==0,"closing joins decoder and releases image RAM");
- auto store=std::make_shared<Store>(root,LoadConfig(root));auto rows=store->Items(store->Lists().back().id);rows.resize(1);bool bulk=EditBulk(app.window,store,rows,[&](HWND h){auto wait=[&](const std::function<bool()>& done){auto until=GetTickCount64()+30000;while(!done()){Need(GetTickCount64()<until,"bulk UI timeout");MSG m{};while(PeekMessageW(&m,nullptr,0,0,PM_REMOVE)){TranslateMessage(&m);DispatchMessageW(&m);}Sleep(5);}};check(ListView_GetItemCount(GetDlgItem(h,6501))==1,"bulk table shows selected registration");SetDlgItemTextW(h,6502,(photos/L"missing.png").c_str());SendMessageW(h,WM_COMMAND,IDOK,0);wait([&]{return IsWindowEnabled(GetDlgItem(h,IDOK));});wchar_t text[1024]{};ListView_GetItemText(GetDlgItem(h,6501),0,3,text,ARRAYSIZE(text));check(std::wstring(text).find(L"参照できないアドレスです")!=std::wstring::npos&&IsWindow(h),"invalid address remains uncommitted in bulk table");SetDlgItemTextW(h,6502,b.c_str());SendMessageW(h,WM_COMMAND,IDOK,0);wait([&]{return !IsWindow(h)||IsWindowEnabled(GetDlgItem(h,IDOK));});if(Text(GetDlgItem(h,6505))!=L"一括指定を確定しました。")throw std::runtime_error(winrt::to_string(Text(GetDlgItem(h,6505))));});check(bulk&&store->Get(rows[0].id).path==b.wstring(),"valid bulk address is committed after image validation");store.reset();
- // IsWindowVisible on an embedded control includes the parent window.
- ShowWindow(app.window,SW_SHOWNOACTIVATE);
- GuiShellSelect(2);
- // Exercise the production child-panel path with the parent still enabled.
- auto memoryBefore=app.cacheMB;check(!EnsureMemory(app.window,32*MiB,[]{return false;})&&app.cacheMB==memoryBefore,"declining memory increase preserves setting");
- app.cacheMB=16;UpdateRamBudget(16000000,app.imageBytes,app.memoryCache);check(EnsureMemory(app.window,64*MiB,[]{return true;})&&app.cacheMB>=80,"approving memory increase computes and saves required budget");{std::ifstream input(app.settings,std::ios::binary);std::string bytes((std::istreambuf_iterator<char>(input)),{});check(ParseViewerSettings(bytes).cacheMB==app.cacheMB,"approved memory allocation persists in settings");}app.cacheMB=memoryBefore;SaveSettings();UpdateRamBudget(uint64_t(app.cacheMB)*1000000,app.imageBytes,app.memoryCache);
- Show(app.window,{},[&](HWND h){auto s=reinterpret_cast<UiState*>(GetWindowLongPtrW(h,DWLP_USER));check(GetParent(h)==app.window&&(GetWindowLongPtrW(h,GWL_STYLE)&WS_CHILD)&&IsWindowEnabled(app.window),"management is embedded in enabled parent window");LayoutEmbedded();check(IsWindowVisible(s->canvas)&&GetDlgItem(h,IDCANCEL),"embedded manager offers right preview and upper return button");
-  auto checkToolbar=[&]{
-      const auto panel=GuiShellPanel();
-      auto bounds=[&](int id){RECT rect{};GetWindowRect(GetDlgItem(h,id),&rect);MapWindowPoints(nullptr,app.window,reinterpret_cast<POINT*>(&rect),2);return rect;};
-      const auto back=bounds(IDCANCEL),actions=bounds(Actions);
-      check(back.bottom<=actions.top,"return button precedes the actions in the side panel");
-      for(int id:{int(IDCANCEL),int(Actions),int(ImageActions),int(PlayActions),int(ZipActions),int(Settings)}){
-          const auto rect=bounds(id);
-          check(rect.left>=panel.left&&rect.right<=panel.right&&rect.top>=panel.top,"management actions remain inside the side panel width");
-      }
-  };
-  checkToolbar();for(bool dark:{false,true}){app.darkTheme=dark;ApplyTheme();ApplyDialogTheme(h);SetWindowPos(app.window,nullptr,0,0,960,540,SWP_NOMOVE|SWP_NOZORDER);::Layout();checkToolbar();CaptureV0412Ui(root/(dark?L"mylist-return-top-dark.png":L"mylist-return-top-light.png"),h);}LayoutEmbedded();
-  SetDlgItemTextW(h,Name,L"親画面試験");SendMessageW(h,WM_COMMAND,NewList,0);Progress p;s->store->Add(s->list,{a.wstring(),b.wstring()},p);Refresh(*s);ListView_SetItemState(GetDlgItem(h,Entries),0,LVIS_SELECTED,LVIS_SELECTED);SendMessageW(h,WM_COMMAND,Detach,0);check(IsWindow(s->separate)&&(GetWindowLongPtrW(s->separate,GWL_STYLE)&WS_CHILD)==0&&GetWindow(s->separate,GW_OWNER)==app.window,"only image display is a separate top-level window");CaptureV0412Ui(root/L"mylist-parent-panel.png",app.window);SendMessageW(s->separate,WM_CLOSE,0,0);check(IsWindow(h)&&!IsWindowVisible(s->separate),"closing image display preserves parent management");SendMessageW(h,WM_COMMAND,IDCANCEL,0);check(!Editing()&&IsWindow(app.window),"return action leaves edit mode");EndEditing();},false,true);
- check(!manager&&IsWindow(app.window)&&IsWindowEnabled(app.window),"closing the manager after return keeps the parent usable");
- {auto rows=RegistrationLists();ViewList(rows.back().id);check(app.mylistView&&app.files.size()==2&&!IsFolderItem(0),"saved list displays thumbnails in parent without folder entries");CaptureV0412Ui(root/L"mylist-parent-thumbnails.png",app.window);}
- // Context registration bypasses the manager and uses the same duplicate/cache rules.
- Id direct=0;{auto store=std::make_shared<Store>(root,LoadConfig(root));direct=store->Create(L"直接登録 & 試験");}
- RegisterSelected(app.window,direct,{a.wstring(),b.wstring()},[&](HWND h){check(GetDlgItem(h,IDCANCEL)!=nullptr,"direct registration has cancellable progress without manager");});
- RegisterSelected(app.window,direct,{a.wstring()});
- {Store store(root,LoadConfig(root));check(store.Items(direct).size()==2,"direct registration adds multiple images once and skips duplicate paths");}
- size_t listCount=RegistrationLists().size();
- Show(app.window,{a.wstring(),b.wstring()},[&](HWND h){auto s=reinterpret_cast<UiState*>(GetWindowLongPtrW(h,DWLP_USER));check(s->list==0&&s->items.empty()&&!IsWindowEnabled(GetDlgItem(h,Lists)),"new-list context opens an uncommitted draft instead of an existing list");SendMessageW(h,WM_CLOSE,0,0);},true);
- check(RegistrationLists().size()==listCount,"closing new-list draft does not create an empty list");
- Show(app.window,{a.wstring(),b.wstring()},[&](HWND h){auto s=reinterpret_cast<UiState*>(GetWindowLongPtrW(h,DWLP_USER));SetDlgItemTextW(h,Name,L"右クリックから新規登録");SendMessageW(h,WM_COMMAND,Actions,0);auto until=GetTickCount64()+30000;while(s->busy){Need(GetTickCount64()<until,"create and register UI timeout");MSG msg{};while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)){TranslateMessage(&msg);DispatchMessageW(&msg);}Sleep(5);}check(!s->createSelected&&s->items.size()==2&&Text(GetDlgItem(h,Name))==L"右クリックから新規登録","create-and-register button creates named list and registers original selection");SendMessageW(h,WM_CLOSE,0,0);},true);
- check(RegistrationLists().size()==listCount+1,"new-list registration creates exactly one list");
- ShowCacheSettings(4,[&](HWND h){check(GetDlgItem(h,2414)&&GetDlgItem(h,2460)&&IsWindowVisible(GetDlgItem(h,2464)),"integrated cache dialog exposes independent mylist capacity and automatic toggle");CaptureV0412Ui(root/L"mylist-cache-settings.png",h);});
- report<<"ALL PASSED"<<std::endl;return 0;
- }catch(const std::exception& e){report<<"FAIL: "<<e.what()<<std::endl;return 1;}}
+#ifdef KUNI_ENABLE_TESTS
+#include "Tests/MyListUiTests.inl"
+#endif
+
 
 }

@@ -1,0 +1,23 @@
+void RunV0413UiTests(const fs::path&,std::ostream& report){
+    auto check=[&](bool ok,const char* text){if(!ok)throw std::runtime_error(text);report<<"PASS: v0.4.13 "<<text<<'\n';};
+    auto legacy=ParseViewerSettings("{\"version\":3,\"autoStart\":true}");check(!legacy.residentMode&&!legacy.residentOcr,"resident defaults OFF even with legacy autoStart");legacy.residentMode=true;legacy.residentOcr=true;auto saved=ParseViewerSettings(SerializeViewerSettings(legacy));check(saved.residentMode&&saved.residentOcr,"resident settings roundtrip");
+    check(Text(app.window)==L"KuniVRCPhotEditor v" KUNI_VERSION_TEXT,"simple production title");auto menu=BuildOptionsMenu();check(GetMenuState(menu,13,MF_BYCOMMAND)!=UINT(-1)&&GetMenuState(menu,14,MF_BYCOMMAND)!=UINT(-1),"resident options present");DestroyMenu(menu);
+    auto pump=[](auto done){auto deadline=GetTickCount64()+15000;while(!done()){if(GetTickCount64()>deadline)throw std::runtime_error("v0.4.13 asynchronous stop timeout");MSG m{};while(PeekMessageW(&m,nullptr,0,0,PM_REMOVE)){TranslateMessage(&m);DispatchMessageW(&m);}Sleep(10);}};
+    int adds=0,deletes=0;HICON last{};notify=[&](DWORD command,NOTIFYICONDATAW& data){if(command==NIM_ADD)++adds;if(command==NIM_DELETE)++deletes;last=data.hIcon;return true;};
+    ShowWindow(app.window,SW_SHOW);SendMessageW(app.window,WM_SIZE,SIZE_MINIMIZED,0);check(hidden&&registered&&!IsWindowVisible(app.window)&&last==normal,"minimize registers stopped tray icon and hides");
+    SendMessageW(app.window,ExplorerMessage(),0,0);check(adds==2&&registered&&hidden,"Explorer restart re-registers hidden window");
+    SendMessageW(app.window,Callback,0,MAKELPARAM(NIN_SELECT,1));check(!hidden&&!registered&&IsWindowVisible(app.window)&&deletes==1,"tray click restores window and removes icon");
+    notify=[](DWORD,NOTIFYICONDATAW&){return false;};SendMessageW(app.window,WM_SIZE,SIZE_MINIMIZED,0);check(!hidden&&IsWindowVisible(app.window),"registration failure keeps window accessible");notify={};
+    check(recording&&recording!=normal,"recording icon has separate red badge");
+    notify=[&](DWORD,NOTIFYICONDATAW& data){last=data.hIcon;return true;};
+    app.residentOcr=false;stage3::ToggleRecording();check(stage3::Recording()&&!stage3::RecordingOcr(),"manual recording starts without OCR");SendMessageW(app.window,WM_SIZE,SIZE_MINIMIZED,0);check(hidden&&last==recording,"active recording uses red tray icon");stage3::ToggleRecording();pump([]{return !stage3::Recording();});TrayUpdate();check(last==normal,"completed stop restores original tray icon");SendMessageW(app.window,Callback,0,MAKELPARAM(NIN_SELECT,1));
+    ShowWindow(app.window,SW_SHOWMAXIMIZED);SendMessageW(app.window,WM_SIZE,SIZE_MINIMIZED,0);SendMessageW(app.window,Callback,0,MAKELPARAM(NIN_SELECT,1));check(IsZoomed(app.window),"maximized window restores maximized");ShowWindow(app.window,SW_RESTORE);notify={};
+    auto oldMode=app.residentMode,oldOcr=app.residentOcr;NewOptionsAction(13);NewOptionsAction(14);check(app.residentMode!=oldMode&&app.residentOcr!=oldOcr,"option toggles apply");NewOptionsAction(13);NewOptionsAction(14);
+    SendMessageW(AppControl(1803),CB_SETCURSEL,2,0);SendMessageW(app.window,WM_COMMAND,MAKEWPARAM(1803,CBN_SELCHANGE),0);
+    int image=int(app.directories.size());if(image<int(app.files.size())){ListView_SetItemState(app.list,-1,0,LVIS_SELECTED);app.selected=image;ListView_SetItemState(app.list,image,LVIS_SELECTED,LVIS_SELECTED);FlushSelectionUpdate();int launched=0;auto previous=app.photosRequest;app.photosRequest=[&](const std::wstring&){++launched;return true;};SendMessageW(app.preview,WM_LBUTTONDBLCLK,0,0);check(launched==1,"selected-image OCR stopped preview double-click launches Photos");
+        SendMessageW(app.window,WM_COMMAND,1805,0);SendMessageW(app.preview,WM_LBUTTONDBLCLK,0,0);check(launched==2,"selected-image OCR running preview double-click launches Photos");SendMessageW(app.window,WM_COMMAND,1805,0);
+        auto original=app.files[image];app.files[image]=original+L".missing";SendMessageW(app.preview,WM_LBUTTONDBLCLK,0,0);app.files[image]=original;check(launched==2,"missing selected image does not launch Photos");
+        if(image+1<int(app.files.size())){ListView_SetItemState(app.list,image+1,LVIS_SELECTED,LVIS_SELECTED);SendMessageW(app.preview,WM_LBUTTONDBLCLK,0,0);check(launched==2,"multiple selected images do not launch Photos from OCR preview");}
+        ListView_SetItemState(app.list,-1,0,LVIS_SELECTED);SendMessageW(app.preview,WM_LBUTTONDBLCLK,0,0);check(launched==2,"empty selection does not launch Photos");app.photosRequest=previous;}
+    SendMessageW(AppControl(1803),CB_SETCURSEL,0,0);SendMessageW(app.window,WM_COMMAND,MAKEWPARAM(1803,CBN_SELCHANGE),0);
+}

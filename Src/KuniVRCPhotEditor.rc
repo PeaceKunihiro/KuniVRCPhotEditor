@@ -16,11 +16,16 @@ BEGIN
   BLOCK "040904B0"
   BEGIN
    VALUE "FileDescription", "KuniVRCPhotEditor"
-   VALUE "FileVersion", "0.34.6.0"
+   VALUE "FileVersion", "0.34.7.0"
    VALUE "InternalName", "KuniVRCPhotEditor"
-   VALUE "OriginalFilename", "KuniVRCPhotEditor_v0.34.6.exe"
+#ifdef KUNI_RELEASE_TEST_ARTIFACT
+   VALUE "OriginalFilename", "KuniVRCPhotEditor_v0.34.7-tests.exe"
+   VALUE "ProductName", "KuniVRCPhotEditor Test"
+#else
+   VALUE "OriginalFilename", "KuniVRCPhotEditor_v0.34.7.exe"
    VALUE "ProductName", "KuniVRCPhotEditor"
-   VALUE "ProductVersion", "0.34.6"
+#endif
+   VALUE "ProductVersion", "0.34.7"
   END
  END
  BLOCK "VarFileInfo"

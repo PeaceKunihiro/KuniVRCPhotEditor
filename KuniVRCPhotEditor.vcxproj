@@ -73,6 +73,8 @@
   <PropertyGroup>
     <KuniAppVersion>$([System.Text.RegularExpressions.Regex]::Match($([System.IO.File]::ReadAllText('$(MSBuildProjectDirectory)\Src\AppVersion.h')), 'KUNI_VERSION_TEXT\s+L&quot;([0-9]+\.[0-9]+\.[0-9]+)&quot;').Groups[1].Value)</KuniAppVersion>
     <TargetName>KuniVRCPhotEditor_v$(KuniAppVersion)</TargetName>
+    <KuniTestBuild Condition="'$(KuniTestBuild)' == '' and '$(Configuration)' == 'Debug'">true</KuniTestBuild>
+    <TargetName Condition="'$(KuniTestBuild)' == 'true' and '$(Configuration)' == 'Release'">KuniVRCPhotEditor_v$(KuniAppVersion)-tests</TargetName>
   </PropertyGroup>
   <ItemDefinitionGroup>
     <ResourceCompile>
@@ -151,6 +153,14 @@
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <AdditionalDependencies>comctl32.lib;windowscodecs.lib;propsys.lib;runtimeobject.lib;ole32.lib;shell32.lib;uuid.lib;xmllite.lib;shlwapi.lib;bcrypt.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(KuniTestBuild)' == 'true'">
+    <ClCompile>
+      <PreprocessorDefinitions>KUNI_ENABLE_TESTS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+    <ResourceCompile Condition="'$(Configuration)' == 'Release'">
+      <PreprocessorDefinitions>KUNI_RELEASE_TEST_ARTIFACT;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ResourceCompile>
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="Src\main.cpp" />
@@ -293,4 +303,10 @@
     <ClCompile Include="Src\PerformanceTests.cpp" />
   </ItemGroup>
   <ItemGroup><ClCompile Include="Src\MyListGrid.cpp"/><ClInclude Include="Src\MyListGrid.h"/></ItemGroup>
+  <ItemGroup Condition="'$(KuniTestBuild)' != 'true'">
+    <ClCompile Remove="Src\*Tests.cpp;Src\NameRecognizer.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="Src\Tests\*.inl" />
+  </ItemGroup>
 </Project>

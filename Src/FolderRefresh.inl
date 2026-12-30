@@ -50,15 +50,28 @@ void FinishFolderRefresh(Result result){
     else ApplyFolderRefreshResult(std::move(result));
 }
 
-void TickFolderRefresh(std::optional<bool> simulatedRecording=std::nullopt){
-    if(!simulatedRecording.has_value()&&!NormalApplicationLaunch())return;
+void TickFolderRefresh(
+#ifdef KUNI_ENABLE_TESTS
+std::optional<bool> simulatedRecording=std::nullopt
+#endif
+){
+    if(
+#ifdef KUNI_ENABLE_TESTS
+!simulatedRecording.has_value()&&
+#endif
+!NormalApplicationLaunch())return;
     if(!CanRefreshFolder()){
         app.folderRefreshDue=0;
         app.folderRefreshResult.reset();
         return;
     }
     const auto now=GetTickCount64();
-    const auto interval=simulatedRecording.value_or(stage3::RecordingWithVrchat())?10000ULL:60000ULL*app.folderRefreshMinutes;
+    const bool recording=
+#ifdef KUNI_ENABLE_TESTS
+simulatedRecording.has_value()?*simulatedRecording:
+#endif
+stage3::RecordingWithVrchat();
+    const auto interval=recording?10000ULL:60000ULL*app.folderRefreshMinutes;
     if(!app.folderRefreshDue||interval!=app.folderRefreshInterval){
         app.folderRefreshInterval=interval;
         app.folderRefreshDue=now+interval;

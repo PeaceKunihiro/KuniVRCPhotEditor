@@ -10,7 +10,11 @@ if ($versionHeader -notmatch '(?m)^#define KUNI_VERSION_TEXT L"([0-9.]+)"') {
     throw 'Cannot determine the test executable version.'
 }
 $binaryDirectory = Join-Path $repository "x64/$Configuration"
-$executable = Join-Path $binaryDirectory "KuniVRCPhotEditor_v$($Matches[1]).exe"
+$suffix = if ($Configuration -eq 'Release') { '-tests' } else { '' }
+$executable = Join-Path $binaryDirectory "KuniVRCPhotEditor_v$($Matches[1])$suffix.exe"
+if (!(Test-Path -LiteralPath $executable -PathType Leaf)) {
+    throw "Test executable is missing. Run build.cmd $Configuration TestBuild first."
+}
 $testData = [IO.Path]::GetFullPath((Join-Path $binaryDirectory 'self-test-data'))
 $directory = New-Item -ItemType Directory -Force -Path $testData
 if ($directory.Attributes -band [IO.FileAttributes]::ReparsePoint) {

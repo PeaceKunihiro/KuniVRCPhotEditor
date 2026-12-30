@@ -1,4 +1,4 @@
-﻿#include "ViewerRuntime.h"
+#include "ViewerRuntime.h"
 #include "UpdateChecker.h"
 #include "SelfUpdate.h"
 #include "ImageExport.h"
@@ -71,12 +71,31 @@ void SaveDownload(const Asset& asset,const fs::path& destination,std::atomic<boo
 struct DialogState {
     std::thread worker;std::atomic<bool> cancel{false},done{false};std::atomic<uint64_t> received{0};std::mutex mutex;
     std::optional<Asset> asset,selfAsset;fs::path preparedJob;bool selfRequested=false;std::wstring message;fs::path destination;bool busy=false,closing=false,downloading=false,complete=false,checked=false,checkSucceeded=false;
+#ifdef KUNI_ENABLE_TESTS
     std::function<void(HWND)> fixtureCapture;bool fixture=false,fixtureOk=false;int fixtureMode=0;int fixtureStage=0;fs::path fixtureFolder;ULONGLONG fixtureStart=0;
+#endif
+
 };
 void Begin(DialogState& s,bool download){if(s.worker.joinable())s.worker.join();s.cancel=false;s.done=false;s.received=0;s.busy=true;s.downloading=download;s.complete=false;
     s.worker=std::thread([&s,download]{try{winrt::init_apartment(winrt::apartment_type::multi_threaded);struct Apartment{~Apartment(){winrt::uninit_apartment();}} apartment;
-        if(download){auto asset=s.selfRequested?*s.selfAsset:*s.asset;SaveDownload(asset,s.destination,s.cancel,[&](const auto& consume){if(s.fixture)consume(reinterpret_cast<const BYTE*>("hello"),5);else Fetch(L"raw.githubusercontent.com",L"/PeaceKunihiro/KuniVRCPhotEditor/main/Stable/"+asset.name,s.cancel,asset.size,consume);},[&](uint64_t count){s.received=count;});if(s.selfRequested){auto source=s.destination;s.preparedJob=PrepareSelfUpdate(source);s.destination=s.preparedJob.parent_path()/source.filename();if(MetadataFingerprint(source.wstring())==MetadataFingerprint(s.destination.wstring())){fs::remove(source);std::error_code error;fs::remove(source.parent_path(),error);}}std::lock_guard<std::mutex> lock(s.mutex);s.message=L"ダウンロード完了。アプリを終了してから、EXEを手動で差し替えてください。ZIPは展開して使用してください。";if(s.selfRequested)s.message=L"更新の準備ができました。［更新して再起動］で設定を保存し、記録・観測等を停止して新版を起動します。";s.complete=true;}
-        else{if(s.fixture&&s.fixtureMode==1)throw std::runtime_error("Synthetic offline failure");std::string json;if(s.fixture)json=R"([{"type":"file","name":"KuniVRCPhotEditor_v999.0.0.zip","size":5,"sha":"b6fc4c620b67d95f953a5c1c1230aaab5db5a1b0"}])";else Fetch(L"api.github.com",L"/repos/PeaceKunihiro/KuniVRCPhotEditor/contents/Stable?ref=main",s.cancel,2*1024*1024,[&](const BYTE* data,DWORD size){json.append(reinterpret_cast<const char*>(data),size);});if(s.fixture&&s.fixtureMode==2)json="[]";auto a=Latest(json);std::lock_guard<std::mutex> lock(s.mutex);s.asset=a;auto executable=Latest(json,true);if(a&&executable&&a->version.parts==executable->version.parts&&a->version.parts[0]==ParseVersion(KUNI_VERSION_TEXT)->parts[0])s.selfAsset=executable;else s.selfAsset.reset();s.checked=true;s.checkSucceeded=true;
+        if(download){auto asset=s.selfRequested?*s.selfAsset:*s.asset;SaveDownload(asset,s.destination,s.cancel,[&](const auto& consume){
+#ifdef KUNI_ENABLE_TESTS
+if(s.fixture)consume(reinterpret_cast<const BYTE*>("hello"),5);else
+#endif
+Fetch(L"raw.githubusercontent.com",L"/PeaceKunihiro/KuniVRCPhotEditor/main/Stable/"+asset.name,s.cancel,asset.size,consume);},[&](uint64_t count){s.received=count;});if(s.selfRequested){auto source=s.destination;s.preparedJob=PrepareSelfUpdate(source);s.destination=s.preparedJob.parent_path()/source.filename();if(MetadataFingerprint(source.wstring())==MetadataFingerprint(s.destination.wstring())){fs::remove(source);std::error_code error;fs::remove(source.parent_path(),error);}}std::lock_guard<std::mutex> lock(s.mutex);s.message=L"ダウンロード完了。アプリを終了してから、EXEを手動で差し替えてください。ZIPは展開して使用してください。";if(s.selfRequested)s.message=L"更新の準備ができました。［更新して再起動］で設定を保存し、記録・観測等を停止して新版を起動します。";s.complete=true;}
+        else{std::string json;
+#ifdef KUNI_ENABLE_TESTS
+if(s.fixture&&s.fixtureMode==1)throw std::runtime_error("Synthetic offline failure");
+#endif
+
+#ifdef KUNI_ENABLE_TESTS
+if(s.fixture)json=R"([{"type":"file","name":"KuniVRCPhotEditor_v999.0.0.zip","size":5,"sha":"b6fc4c620b67d95f953a5c1c1230aaab5db5a1b0"}])";else
+#endif
+Fetch(L"api.github.com",L"/repos/PeaceKunihiro/KuniVRCPhotEditor/contents/Stable?ref=main",s.cancel,2*1024*1024,[&](const BYTE* data,DWORD size){json.append(reinterpret_cast<const char*>(data),size);});
+#ifdef KUNI_ENABLE_TESTS
+if(s.fixture&&s.fixtureMode==2)json="[]";
+#endif
+auto a=Latest(json);std::lock_guard<std::mutex> lock(s.mutex);s.asset=a;auto executable=Latest(json,true);if(a&&executable&&a->version.parts==executable->version.parts&&a->version.parts[0]==ParseVersion(KUNI_VERSION_TEXT)->parts[0])s.selfAsset=executable;else s.selfAsset.reset();s.checked=true;s.checkSucceeded=true;
             if(!a)s.message=L"有効な配布ファイルが見つかりませんでした。";
             else if(*ParseVersion(KUNI_VERSION_TEXT)<a->version){
                 s.message=L"新版が見つかりました。\r\n使用中：v" KUNI_VERSION_TEXT L"\r\n配布版："+a->name+L"\r\n保存先を指定してダウンロードできます。";
@@ -107,11 +126,18 @@ INT_PTR CALLBACK Dialog(HWND h,UINT m,WPARAM wp,LPARAM lp){auto s=reinterpret_ca
         control(L"STATIC",L"KuniVRCPhotEditor v" KUNI_VERSION_TEXT,72,12,470,24,106);
         control(L"STATIC",(L"確認日時: "+LocalTimeText(app.updateAttemptUtc)).c_str(),72,36,470,22,107);
         control(L"STATIC",s->checked?s->message.c_str():L"GitHubのStableを確認中…",12,62,530,95,100);control(PROGRESS_CLASSW,L"",12,165,530,20,101);SendDlgItemMessageW(h,101,PBM_SETRANGE32,0,100);
-        control(L"BUTTON",L"最新版取得…",12,200,135,28,102,WS_TABSTOP);control(L"BUTTON",L"更新履歴",155,200,120,28,103,WS_TABSTOP);control(L"BUTTON",L"保存先を開く",283,200,120,28,104,WS_TABSTOP);control(L"BUTTON",L"キャンセル",411,200,130,28,IDCANCEL,WS_TABSTOP);EnableWindow(GetDlgItem(h,102),FALSE);EnableWindow(GetDlgItem(h,104),FALSE);SetTimer(h,1,100,nullptr);if(s->fixture){s->fixtureStart=GetTickCount64();SetTimer(h,2,100,nullptr);}if(!s->checked)Begin(*s,false);else{EnableWindow(GetDlgItem(h,102),s->asset&&*ParseVersion(KUNI_VERSION_TEXT)<s->asset->version);SetDlgItemTextW(h,IDCANCEL,L"閉じる");}EnableWindow(GetDlgItem(h,108),s->selfAsset&&*ParseVersion(KUNI_VERSION_TEXT)<s->selfAsset->version);FitUpdateDialog(h,false);return TRUE;
+        control(L"BUTTON",L"最新版取得…",12,200,135,28,102,WS_TABSTOP);control(L"BUTTON",L"更新履歴",155,200,120,28,103,WS_TABSTOP);control(L"BUTTON",L"保存先を開く",283,200,120,28,104,WS_TABSTOP);control(L"BUTTON",L"キャンセル",411,200,130,28,IDCANCEL,WS_TABSTOP);EnableWindow(GetDlgItem(h,102),FALSE);EnableWindow(GetDlgItem(h,104),FALSE);SetTimer(h,1,100,nullptr);
+#ifdef KUNI_ENABLE_TESTS
+if(s->fixture){s->fixtureStart=GetTickCount64();SetTimer(h,2,100,nullptr);}
+#endif
+if(!s->checked)Begin(*s,false);else{EnableWindow(GetDlgItem(h,102),s->asset&&*ParseVersion(KUNI_VERSION_TEXT)<s->asset->version);SetDlgItemTextW(h,IDCANCEL,L"閉じる");}EnableWindow(GetDlgItem(h,108),s->selfAsset&&*ParseVersion(KUNI_VERSION_TEXT)<s->selfAsset->version);FitUpdateDialog(h,false);return TRUE;
     }
     if(!s)return FALSE;
+#ifdef KUNI_ENABLE_TESTS
     if(m==WM_TIMER&&wp==1&&s->fixtureStage==-1&&!s->busy){s->fixtureStage=0;SendMessageW(h,WM_COMMAND,102,0);return TRUE;}
     if(m==WM_TIMER&&wp==2){if(GetTickCount64()-s->fixtureStart>30000){s->cancel=true;s->closing=true;if(!s->busy)EndDialog(h,IDCANCEL);return TRUE;}if(!s->busy){if(s->fixtureStage==0){if(!IsWindowEnabled(GetDlgItem(h,102))){EndDialog(h,IDCANCEL);return TRUE;}s->fixtureCapture(h);s->fixtureStage=1;SendMessageW(h,WM_COMMAND,102,0);}else{s->fixtureOk=s->complete&&IsWindowEnabled(GetDlgItem(h,104));EndDialog(h,IDOK);}}return TRUE;}
+#endif
+
     if(m==WM_TIMER){if(s->busy){if(s->downloading&&s->asset){auto bytes=s->received.load();auto total=s->selfRequested?s->selfAsset->size:s->asset->size;SendDlgItemMessageW(h,101,PBM_SETPOS,static_cast<WPARAM>(bytes*100/total),0);SetDlgItemTextW(h,100,(L"ダウンロード中："+std::to_wstring(bytes/1024)+L" / "+std::to_wstring(total/1024)+L" KB").c_str());}if(s->done){s->worker.join();s->busy=false;std::lock_guard<std::mutex> lock(s->mutex);SetDlgItemTextW(h,100,s->message.c_str());SetDlgItemTextW(h,IDCANCEL,L"閉じる");EnableWindow(GetDlgItem(h,102),s->asset&&*ParseVersion(KUNI_VERSION_TEXT)<s->asset->version&&!s->complete);EnableWindow(GetDlgItem(h,104),s->complete);EnableWindow(GetDlgItem(h,108),s->selfAsset&&*ParseVersion(KUNI_VERSION_TEXT)<s->selfAsset->version&&(!s->complete||!s->preparedJob.empty()));if(s->closing)EndDialog(h,IDCANCEL);}}if(!s->closing)FitUpdateDialog(h,s->busy&&s->downloading);return TRUE;}
     if(m==WM_CLOSE||(m==WM_COMMAND&&LOWORD(wp)==IDCANCEL)){if(s->busy){s->cancel=true;s->closing=true;SetDlgItemTextW(h,IDCANCEL,L"終了待ち…");EnableWindow(GetDlgItem(h,IDCANCEL),FALSE);}else EndDialog(h,IDCANCEL);return TRUE;}
     if(m==WM_COMMAND){switch(LOWORD(wp)){case 108:{
@@ -125,7 +151,11 @@ INT_PTR CALLBACK Dialog(HWND h,UINT m,WPARAM wp,LPARAM lp){auto s=reinterpret_ca
             EnableWindow(GetDlgItem(h,102),FALSE);EnableWindow(GetDlgItem(h,108),FALSE);Begin(*s,true);
         }catch(const std::exception& e){MessageBoxW(h,winrt::to_hstring(e.what()).c_str(),L"更新準備",MB_OK|MB_ICONERROR);}
         return TRUE;
-    }case 103:ShellExecuteW(h,L"open",L"https://github.com/PeaceKunihiro/KuniVRCPhotEditor/blob/main/Documents/UPDATELOG.md",nullptr,nullptr,SW_SHOWNORMAL);return TRUE;case 104:ShellExecuteW(h,L"open",s->destination.parent_path().c_str(),nullptr,nullptr,SW_SHOWNORMAL);return TRUE;case 102:{if(s->busy||!s->asset)return TRUE;s->selfRequested=false;s->preparedJob.clear();EnableWindow(GetDlgItem(h,108),FALSE);wchar_t path[32768]{};wcscpy_s(path,s->asset->name.c_str());OPENFILENAMEW ofn{sizeof(ofn)};ofn.hwndOwner=h;ofn.lpstrFile=path;ofn.nMaxFile=32768;ofn.lpstrFilter=L"配布ファイル\0*.exe;*.zip\0\0";ofn.Flags=OFN_EXPLORER|OFN_PATHMUSTEXIST|OFN_NOCHANGEDIR;ofn.lpstrTitle=L"新版の保存先（既存ファイルは上書きしません）";if(!s->fixture){if(!GetSaveFileNameW(&ofn))return TRUE;s->destination=path;}std::error_code existsError;if(fs::exists(s->destination,existsError)||existsError){MessageBoxW(h,L"別のファイル名を指定してください。既存ファイルは上書きしません。",L"保存先",MB_OK|MB_ICONINFORMATION);return TRUE;}EnableWindow(GetDlgItem(h,102),FALSE);Begin(*s,true);SetDlgItemTextW(h,IDCANCEL,L"キャンセル");return TRUE;}}}
+    }case 103:ShellExecuteW(h,L"open",L"https://github.com/PeaceKunihiro/KuniVRCPhotEditor/blob/main/Documents/UPDATELOG.md",nullptr,nullptr,SW_SHOWNORMAL);return TRUE;case 104:ShellExecuteW(h,L"open",s->destination.parent_path().c_str(),nullptr,nullptr,SW_SHOWNORMAL);return TRUE;case 102:{if(s->busy||!s->asset)return TRUE;s->selfRequested=false;s->preparedJob.clear();EnableWindow(GetDlgItem(h,108),FALSE);wchar_t path[32768]{};wcscpy_s(path,s->asset->name.c_str());OPENFILENAMEW ofn{sizeof(ofn)};ofn.hwndOwner=h;ofn.lpstrFile=path;ofn.nMaxFile=32768;ofn.lpstrFilter=L"配布ファイル\0*.exe;*.zip\0\0";ofn.Flags=OFN_EXPLORER|OFN_PATHMUSTEXIST|OFN_NOCHANGEDIR;ofn.lpstrTitle=L"新版の保存先（既存ファイルは上書きしません）";
+#ifdef KUNI_ENABLE_TESTS
+if(!s->fixture)
+#endif
+{if(!GetSaveFileNameW(&ofn))return TRUE;s->destination=path;}std::error_code existsError;if(fs::exists(s->destination,existsError)||existsError){MessageBoxW(h,L"別のファイル名を指定してください。既存ファイルは上書きしません。",L"保存先",MB_OK|MB_ICONINFORMATION);return TRUE;}EnableWindow(GetDlgItem(h,102),FALSE);Begin(*s,true);SetDlgItemTextW(h,IDCANCEL,L"キャンセル");return TRUE;}}}
     return FALSE;
 }
 }
@@ -140,11 +170,19 @@ void PresentResult(HWND parent,DialogState& state,bool download){
     (void)download; // Show both download-only and restart-update choices.
     auto result=DialogBoxIndirectParamW(GetModuleHandleW(nullptr),&t.dialog,parent,Dialog,reinterpret_cast<LPARAM>(&state));state.cancel=true;if(state.worker.joinable())state.worker.join();if(result==108)RequestSelfUpdate(state.preparedJob);
 }
-void StartCheck(HWND parent,bool automatic,bool fixture=false,int fixtureMode=0){
+void StartCheck(HWND parent,bool automatic
+#ifdef KUNI_ENABLE_TESTS
+,bool fixture=false,int fixtureMode=0
+#endif
+){
     if(pendingCheck){if(!automatic)automaticCheck=false;return;}
     if(presenting||app.closing)return;
     if(automatic&&!CheckDue(app.updateAttemptUtc,UtcNow()))return;
-    auto state=std::make_unique<DialogState>();state->fixture=fixture;state->fixtureMode=fixtureMode;
+    auto state=std::make_unique<DialogState>();
+#ifdef KUNI_ENABLE_TESTS
+state->fixture=fixture;state->fixtureMode=fixtureMode;
+#endif
+
     app.updateAttemptUtc=UtcNow();SaveSettings(!automatic);
     checkParent=parent;automaticCheck=automatic;pendingCheck=std::move(state);Begin(*pendingCheck,false);
     if(!automatic)Counts(L"最新版を確認しています…");
@@ -164,36 +202,9 @@ void PollUpdateChecker(){
     presenting=false;
 }
 void StopUpdateChecker(){if(pendingCheck){pendingCheck->cancel=true;if(pendingCheck->worker.joinable())pendingCheck->worker.join();pendingCheck.reset();}}
-void RunUpdateTests(const fs::path& folder,std::ostream& report){
-    auto require=[&](bool ok,const char* message){if(!ok)throw std::runtime_error(message);report<<"PASS: "<<message<<'\n';};
-    require(*ParseVersion(L"0.4.9")<*ParseVersion(L"0.4.10")&&!ParseVersion(L"0.4.6-beta")&&!ParseVersion(L"0.04.6"),"v0.4.6 numeric version boundaries");require(ParseName(L"KuniVRCPhotEditor_v0.4.7.zip")&&!ParseName(L"Other_v9.0.0.exe")&&!ParseName(L"KuniVRCPhotEditor_v0.4.7-beta.exe"),"v0.4.6 distribution name filter");
-    auto json="[{\"type\":\"file\",\"name\":\"KuniVRCPhotEditor_v0.4.10.exe\",\"size\":5,\"sha\":\"b6fc4c620b67d95f953a5c1c1230aaab5db5a1b0\"},{\"type\":\"file\",\"name\":\"KuniVRCPhotEditor_v0.4.10.zip\",\"size\":5,\"sha\":\"b6fc4c620b67d95f953a5c1c1230aaab5db5a1b0\"}]";auto asset=Latest(json);require(Latest(json,true)&&!Latest(json,true)->zip,"self update can select the matching EXE while download-only prefers ZIP");require(asset&&asset->zip&&!Latest("[]"),"v0.4.6 latest selection prefers ZIP and empty differs");
-    require(CheckDue(0,100)&&!CheckDue(100,86499)&&CheckDue(100,86500)&&CheckDue(100,86501)&&CheckDue(200,100),"v0.5.0 UTC 24-hour boundary, first check and clock rollback");
-    auto defaults=ParseViewerSettings("{\"version\":3}");require(!defaults.hideFileNames&&!defaults.updateAttemptUtc&&!defaults.updateSuccessUtc,"v0.5.0 legacy settings defaults");defaults.hideFileNames=true;defaults.updateAttemptUtc=123456;defaults.updateSuccessUtc=123457;auto restored=ParseViewerSettings(SerializeViewerSettings(defaults));require(restored.hideFileNames&&restored.updateAttemptUtc==123456&&restored.updateSuccessUtc==123457,"v0.5.0 filename and update timestamp roundtrip");require(!ParseViewerSettings("{\"version\":3,\"updateAttemptUtc\":-1,\"updateSuccessUtc\":\"bad\"}").updateAttemptUtc,"v0.5.0 malformed update timestamp resets");
-    auto target=folder/L"update-download-fixture.zip";fs::remove(target);std::atomic<bool> cancel{false};auto source=[](const auto& consume){consume(reinterpret_cast<const BYTE*>("hello"),5);};SaveDownload(*asset,target,cancel,source,[](uint64_t){});std::ifstream input(target,std::ios::binary);std::string result((std::istreambuf_iterator<char>(input)),{});input.close();require(result=="hello","v0.4.6 download atomic completion and Git blob hash");
-    bool failed=false;try{SaveDownload(*asset,target,cancel,source,[](uint64_t){});}catch(...){failed=true;}require(failed&&fs::file_size(target)==5,"v0.4.6 existing destination preserved");fs::remove(target);
-    for(int mode:{0,1,2}){failed=false;cancel=false;try{SaveDownload(*asset,target,cancel,[&](const auto& consume){if(mode==0)consume(reinterpret_cast<const BYTE*>("bad!!"),5);if(mode==1)consume(reinterpret_cast<const BYTE*>("hi"),2);if(mode==2){cancel=true;consume(reinterpret_cast<const BYTE*>("hello"),5);}},[](uint64_t){});}catch(...){failed=true;}require(failed&&!fs::exists(target),"v0.4.6 mismatch/truncation/cancellation leave no complete file");}
-    bool partial=false;for(auto& item:fs::directory_iterator(folder))partial|=item.path().filename().wstring().find(L"update-download-fixture.zip.")==0;require(!partial,"v0.4.6 partial files removed");
-}
-void RunUpdateNetworkTests(const fs::path& folder,std::ostream& report){
-    std::atomic<bool> cancel{false};std::string json;Fetch(L"api.github.com",L"/repos/PeaceKunihiro/KuniVRCPhotEditor/contents/Stable?ref=main",cancel,2*1024*1024,[&](const BYTE* data,DWORD size){json.append(reinterpret_cast<const char*>(data),size);});auto asset=Latest(json);if(!asset)throw std::runtime_error("No distribution asset");report<<"PASS: live Stable API; latest="<<winrt::to_string(asset->name)<<'\n';
-    auto target=folder/(L"network-fixture-"+asset->name);if(fs::exists(target))throw std::runtime_error("Network fixture already exists");SaveDownload(*asset,target,cancel,[&](const auto& consume){Fetch(L"raw.githubusercontent.com",L"/PeaceKunihiro/KuniVRCPhotEditor/main/Stable/"+asset->name,cancel,asset->size,consume);},[](uint64_t){});report<<"PASS: live raw download size and Git blob hash; bytes="<<fs::file_size(target)<<'\n';fs::remove(target);
-}
-
-void RunUpdateDialogTests(const fs::path& folder,std::ostream& report,const std::function<void(HWND)>& capture){DialogState state;state.fixtureCapture=capture;state.fixture=true;state.fixtureFolder=folder;state.destination=folder/L"update-dialog-fixture.zip";fs::remove(state.destination);struct Template{DLGTEMPLATE dialog;WORD menu,cls,title;} t{{WS_POPUP|WS_CAPTION|WS_SYSMENU|DS_MODALFRAME,0,0,0,0,370,165},0,0,0};DialogBoxIndirectParamW(GetModuleHandleW(nullptr),&t.dialog,app.window,Dialog,reinterpret_cast<LPARAM>(&state));state.cancel=true;if(state.worker.joinable())state.worker.join();bool ok=state.fixtureOk&&fs::exists(state.destination)&&fs::file_size(state.destination)==5;fs::remove(state.destination);if(!ok)throw std::runtime_error("v0.4.6 update dialog check/download failed");report<<"PASS: v0.4.6 update dialog newer notification, download button, completion and folder control\n";}
-
-void RunUpdateWorkflowTests(std::ostream& report){
-    auto require=[&](bool ok,const char* text){if(!ok)throw std::runtime_error(text);report<<"PASS: "<<text<<'\n';};
-    auto oldAttempt=app.updateAttemptUtc,oldSuccess=app.updateSuccessUtc;struct Restore{uint64_t a,b;~Restore(){StopUpdateChecker();EnableWindow(app.window,TRUE);app.updateAttemptUtc=a;app.updateSuccessUtc=b;SaveSettings();}} restore{oldAttempt,oldSuccess};
-    EnableWindow(app.window,FALSE);
-    auto complete=[&]{auto until=GetTickCount64()+5000;while(pendingCheck&&!pendingCheck->done){if(GetTickCount64()>until)throw std::runtime_error("v0.5.0 update fixture timeout");MsgWaitForMultipleObjectsEx(0,nullptr,10,QS_ALLINPUT,MWMO_INPUTAVAILABLE);}PollUpdateChecker();};
-    app.updateAttemptUtc=app.updateSuccessUtc=0;StartCheck(app.window,true,true);auto first=pendingCheck.get();StartCheck(app.window,true,true);require(first&&pendingCheck.get()==first,"v0.5.0 concurrent update checks coalesce");complete();require(pendingCheck&&!pendingCheck->busy&&app.updateAttemptUtc&&app.updateSuccessUtc,"v0.5.0 automatic newer result is deferred while modal owner disabled");StopUpdateChecker();StartCheck(app.window,true,true);require(!pendingCheck,"v0.5.0 restart within 24h skips automatic check");
-    StartCheck(app.window,false,true);require(bool(pendingCheck),"v0.5.0 manual check bypasses daily throttle");complete();require(pendingCheck&&pendingCheck->checked,"v0.5.0 manual checked result waits without second request");StopUpdateChecker();
-    app.updateAttemptUtc=0;auto successful=app.updateSuccessUtc;StartCheck(app.window,true,true,1);complete();require(!pendingCheck&&app.updateAttemptUtc&&app.updateSuccessUtc==successful,"v0.5.0 offline auto check is silent and preserves successful timestamp");
-    app.updateAttemptUtc=0;StartCheck(app.window,true,true,2);complete();require(!pendingCheck,"v0.5.0 missing distribution is not a newer notification");
-    app.updateAttemptUtc=0;StartCheck(app.window,true,true);StopUpdateChecker();require(!pendingCheck,"v0.5.0 shutdown cancels and joins update worker");
-}
-
+#ifdef KUNI_ENABLE_TESTS
+#include "Tests/UpdateCheckerTests.inl"
+#endif
 void RequestSelfUpdate(const fs::path& job){
     if(app.saving||app.backupBusy||app.batchLoading||app.sorting||app.searching||app.folderPending||ImageExportBusy()){
         MessageBoxW(app.window,L"読込み・検索・保存・エクスポート等の処理完了後に更新してください。",L"更新待ち",MB_OK|MB_ICONINFORMATION);return;

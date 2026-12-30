@@ -1,55 +1,71 @@
+#ifdef KUNI_ENABLE_TESTS
 int DiskOptionsTest();
 int DiskStartupTest();
 int BrowserLayoutTest();
+#endif
 #include "UpdateChecker.h"
 #include "SelfUpdate.h"
 #include "ImageExport.h"
 #include "CacheExchange.h"
 #include "MyList.h"
 #include "Performance.h"
+#ifdef KUNI_ENABLE_TESTS
 #include "GuiTestMode.h"
+#endif
 #include <string_view>
 #include "AppVersion.h"
 #include "ViewerRuntime.h"
 #include "PhotosLauncher.h"
 #include "resource.h"
 #pragma comment(linker, "/manifestdependency:\"type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
+#ifdef KUNI_ENABLE_TESTS
 void RunThumbnailPerformanceTests(const fs::path&,std::ostream&);
 void RunImageDecodeTests(const fs::path&,std::ostream&);
 void RunCacheCapacityTests(const fs::path&,std::ostream&);
 void RunDiskIndexTests(const fs::path&,std::ostream&);
+#endif
 namespace {
 enum class Action {
-    Normal, Decode, ApplyUpdate, Updated, UpdateTestHold, UpdateTestParent,
+    Normal, Decode, ApplyUpdate, Updated,
+#ifdef KUNI_ENABLE_TESTS
+    UpdateTestHold, UpdateTestParent,
     DiskIndex, Journal, ImageViewerLaunch, CacheCapacity, ImageDecode, ThumbnailCache,
     CacheExchange, MyList, Performance, SelfUpdate, SettingsWorker, UpdateNetwork,
     Stage3Evaluate, Ocr, MdbPerformance, InitialTheme, Observation, SelfTest, Photos, Ui
+#endif
 };
 
 struct LaunchOption {
     std::wstring_view name;
     Action action;
     int arguments = 0;
+#ifdef KUNI_ENABLE_TESTS
     int (*test)() = nullptr;
     bool seedSettings = false;
 
+#endif
     constexpr LaunchOption(std::wstring_view name, Action action, int arguments = 0)
         : name(name), action(action), arguments(arguments) {}
+#ifdef KUNI_ENABLE_TESTS
     constexpr LaunchOption(std::wstring_view name, int (*test)(), bool seedSettings = false)
         : name(name), action(Action::Ui), test(test), seedSettings(seedSettings) {}
+#endif
 };
 
+#ifdef KUNI_ENABLE_TESTS
 template<GuiTestMode mode>
 int RunGuiTest() { return GuiShellTest(mode); }
 
 template<perf::UiTestMode mode>
 int RunPerformanceUiTest() { return perf::UiTest(mode); }
 
+#endif
 constexpr LaunchOption NormalLaunch{L"", Action::Normal};
 constexpr LaunchOption Options[]{
     {L"--mylist-decode-worker", Action::Decode, 5},
     {L"--apply-update", Action::ApplyUpdate, 2},
     {L"--updated", Action::Updated, 1},
+#ifdef KUNI_ENABLE_TESTS
     {L"--update-test-hold", Action::UpdateTestHold, 1},
     {L"--update-test-parent", Action::UpdateTestParent, 1},
     {L"--settings-write-worker", Action::SettingsWorker, 2},
@@ -118,6 +134,7 @@ constexpr LaunchOption Options[]{
     {L"--mdb-scheduling-test", MdbSchedulingTest},
     {L"--shutdown-test", +[] { return 0; }},
     {L"--ui-test", UiTest}
+#endif
 };
 
 bool normalApplicationLaunch = true;
@@ -172,6 +189,7 @@ int ArgumentError(const char* error) {
     return 2;
 }
 
+#ifdef KUNI_ENABLE_TESTS
 constexpr wchar_t TestRunVariable[] = L"KUNI_TEST_RUN_ROOT";
 bool testLogFailed = false;
 
@@ -194,8 +212,10 @@ fs::path NewTestRun() {
     fs::create_directory(run / L"Data");
     return run;
 }
+#endif
 }
 
+#ifdef KUNI_ENABLE_TESTS
 TestReport::TestReport(const fs::path& path) : std::ofstream(path) {
     if (!is_open()) throw std::runtime_error("Cannot open test log: " + winrt::to_string(path.wstring()));
 }
@@ -229,10 +249,12 @@ fs::path InheritedTestRun() {
     return plainDirectory(base) && plainDirectory(run) ? run : fs::path{};
 }
 
+#endif
 bool NormalApplicationLaunch() { return normalApplicationLaunch; }
 
 namespace {
 int RunViewer(HINSTANCE instance, int show, const LaunchOption& option) {
+#ifdef KUNI_ENABLE_TESTS
     const bool uiTest = option.action == Action::Ui;
     app.suppressMemoryWarning=uiTest;
     if (uiTest) {
@@ -243,6 +265,7 @@ int RunViewer(HINSTANCE instance, int show, const LaunchOption& option) {
         app.autoThumbnails=false;app.sideWidth=400;app.sideHeight=300;app.manualThumbnailWidth=128;app.layout = L"right"; app.thumbnailWidth = app.activeThumbnailWidth = 128; app.cacheMB = 100; app.saveHistory = true; app.bookmarks.clear();
     }
     if (option.seedSettings && !SaveSettings(false)) return 1;
+#endif
     WNDCLASSW preview{}; preview.style=CS_DBLCLKS; preview.lpfnWndProc = PreviewProc; preview.hInstance = instance; preview.lpszClassName = L"KuniPreview"; preview.hCursor = LoadCursorW(nullptr, IDC_ARROW); RegisterClassW(&preview);
     WNDCLASSW simple{}; simple.lpfnWndProc = SimpleProc; simple.hInstance = instance; simple.lpszClassName = L"KuniSimple"; simple.hCursor = LoadCursorW(nullptr, IDC_ARROW); simple.hbrBackground = GetSysColorBrush(COLOR_BTNFACE); RegisterClassW(&simple);
     WNDCLASSW main{}; main.hIcon=static_cast<HICON>(LoadImageW(instance,MAKEINTRESOURCEW(IDI_APP_ICON),IMAGE_ICON,GetSystemMetrics(SM_CXICON),GetSystemMetrics(SM_CYICON),LR_SHARED)); main.lpfnWndProc = WindowProc; main.hInstance = instance; main.lpszClassName = L"KuniVRCPhotEditor"; main.hCursor = LoadCursorW(nullptr, IDC_ARROW); main.hbrBackground = GetSysColorBrush(COLOR_BTNFACE); RegisterClassW(&main);
@@ -250,6 +273,7 @@ int RunViewer(HINSTANCE instance, int show, const LaunchOption& option) {
     if (!window) return 1;
     SendMessageW(window,WM_SETICON,ICON_SMALL,reinterpret_cast<LPARAM>(LoadImageW(instance,MAKEINTRESOURCEW(IDI_APP_ICON),IMAGE_ICON,GetSystemMetrics(SM_CXSMICON),GetSystemMetrics(SM_CYSMICON),LR_SHARED)));
     SendMessageW(window,WM_SETICON,ICON_BIG,reinterpret_cast<LPARAM>(main.hIcon));
+#ifdef KUNI_ENABLE_TESTS
     if (uiTest) {
         int result = 1;
         try {
@@ -261,6 +285,7 @@ int RunViewer(HINSTANCE instance, int show, const LaunchOption& option) {
         SendMessageW(window, WM_CLOSE, 0, 0);
         return app.closing && !app.activeWorkers ? result : 1;
     }
+#endif
     ShowWindow(window, show); UpdateWindow(window);ConfirmSelfUpdate();StartAutomaticUpdateCheck(window);
     MSG message{};
     while (GetMessageW(&message, nullptr, 0, 0) > 0) {
@@ -285,114 +310,9 @@ int RunViewer(HINSTANCE instance, int show, const LaunchOption& option) {
     return static_cast<int>(message.wParam);
 }
 
-using FileTest = void (*)(const fs::path&, std::ostream&);
-
-int RunFileTest(const fs::path& root, const wchar_t* name, FileTest test) {
-    TestReport report(root / name);
-    try {
-        test(root, report);
-        report << "ALL PASSED\n";
-        return 0;
-    } catch (const winrt::hresult_error& error) {
-        report << "FAIL: " << winrt::to_string(error.message()) << '\n';
-    } catch (const std::exception& error) {
-        report << "FAIL: " << error.what() << '\n';
-    } catch (...) {
-        report << "FAIL: unexpected exception\n";
-    }
-    return 1;
-}
-
-int RunTest(HINSTANCE instance, int show, const LaunchOption& option, const fs::path& root,
-    const wchar_t* const* args) {
-    switch (option.action) {
-    case Action::Ui:
-        if (option.test == DiskOptionsTest || option.test == BookmarkCacheTest)
-            WriteTestImage(root / L"sample.jpg");
-        if (option.test == IdNamesTest || option.test == MdbApplyTest || option.test == MdbTest || option.test == PeopleTest)
-            WriteTestImage(root / L"sample-日本語.png");
-        return RunViewer(instance, show, option);
-    case Action::DiskIndex: return RunFileTest(root, L"disk-index-result.txt", RunDiskIndexTests);
-    case Action::Journal: return RunFileTest(root, L"stage3-journal-result.txt", stage3::RunJournalTests);
-    case Action::ImageViewerLaunch: return RunFileTest(root, L"image-viewer-launch-result.txt", RunImageViewerLaunchTests);
-    case Action::CacheCapacity: return RunFileTest(root, L"cache-capacity-result.txt", RunCacheCapacityTests);
-    case Action::ImageDecode: return RunFileTest(root, L"image-decode-result.txt", RunImageDecodeTests);
-    case Action::ThumbnailCache: return RunFileTest(root, L"thumbnail-cache-result.txt", RunThumbnailPerformanceTests);
-    case Action::CacheExchange: return RunFileTest(root, L"cache-exchange-result.txt", RunCacheExchangeTests);
-    case Action::MyList: return RunFileTest(root, L"mylist-result.txt", mylist::RunTests);
-    case Action::Performance: return RunFileTest(root, L"performance-result.txt", perf::RunTests);
-    case Action::SelfUpdate: return RunFileTest(root, L"self-update-result.txt", RunSelfUpdateTests);
-    case Action::UpdateNetwork: return RunFileTest(root, L"update-network-result.txt", RunUpdateNetworkTests);
-    case Action::Ocr: {
-        DWORD session = 0;
-        if (!ProcessIdToSessionId(GetCurrentProcessId(), &session) || session == 0) {
-            TestReport report(root / L"ocr-result.txt");
-            report << "SKIP: OCR capture requires an interactive desktop session\n";
-            return TestSkipped;
-        }
-        return RunFileTest(root, L"ocr-result.txt",
-            [](const fs::path&, std::ostream& report) { person_ocr::RunCaptureTests(report); });
-    }
-    case Action::MdbPerformance: return RunFileTest(root, L"v0511-result.txt", RunV0511Tests);
-    case Action::InitialTheme: return RunFileTest(root, L"v064-result.txt", RunV064Tests);
-    case Action::Observation: return ObservationTest();
-    case Action::SelfTest: return SelfTest();
-    case Action::Photos: return PhotosTest();
-    case Action::Stage3Evaluate: {
-        // Explicit evaluation keeps its caller-specified inputs and report path.
-        TestReport report{fs::path(args[5])};
-        int result = 0;
-        std::thread probe([&] {
-            const auto init = RoInitialize(RO_INIT_MULTITHREADED);
-            try {
-                winrt::check_hresult(init);
-                stage3::EvaluateReferences(args[2], args[3], args[4], report);
-                report << "EVALUATION COMPLETED\n";
-            } catch (const winrt::hresult_error& error) {
-                report << "FAILED HRESULT=" << std::hex << static_cast<unsigned>(error.code()) << '\n';
-                result = 1;
-            } catch (const std::exception& error) {
-                report << "FAILED: " << error.what() << '\n';
-                result = 1;
-            } catch (...) {
-                report << "FAILED: unexpected exception\n";
-                result = 1;
-            }
-            if (SUCCEEDED(init)) RoUninitialize();
-        });
-        probe.join();
-        return result;
-    }
-    default:
-        throw std::logic_error("Unexpected test mode");
-    }
-}
-
-int RunIsolatedTest(HINSTANCE instance, int show, const LaunchOption& option, const wchar_t* const* args) {
-    auto root = NewTestRun();
-    app.settings = root / L"Data" / L"settings.json";
-    const auto resultPath = root / L"test-result.txt";
-    WriteProcessOutput(STD_OUTPUT_HANDLE, winrt::to_string(root.wstring()) + "\r\n");
-    TestReport summary(resultPath);
-    int result = 1;
-    try {
-        result = RunTest(instance, show, option, root, args);
-    } catch (const winrt::hresult_error& error) {
-        summary << "FAIL: " << winrt::to_string(error.message()) << '\n';
-    } catch (const std::exception& error) {
-        summary << "FAIL: " << error.what() << '\n';
-    } catch (...) {
-        summary << "FAIL: unexpected exception\n";
-    }
-    if (testLogFailed) {
-        summary << "FAIL: could not finish writing the test log\n";
-        result = 1;
-    }
-    summary << (result == 0 ? "PASS" : result == TestSkipped ? "SKIP" : "FAIL") << '\n';
-    summary.close();
-    if (!summary) throw std::runtime_error("Cannot finish writing the test result");
-    return result;
-}
+#ifdef KUNI_ENABLE_TESTS
+#include "Tests/TestDispatch.inl"
+#endif
 }
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
@@ -422,12 +342,14 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     case Action::Updated:
         if (DispatchSelfUpdate(UpdateLaunch::Restart, args, updateResult)) return updateResult;
         break;
+#ifdef KUNI_ENABLE_TESTS
     case Action::UpdateTestHold:
         DispatchSelfUpdate(UpdateLaunch::TestHold, args, updateResult);
         return updateResult;
     case Action::UpdateTestParent:
         DispatchSelfUpdate(UpdateLaunch::TestParent, args, updateResult);
         return updateResult;
+#endif
     default:
         break;
     }
@@ -436,6 +358,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
         LoadSettings();
         return RunViewer(instance, show, *option);
     }
+#ifdef KUNI_ENABLE_TESTS
     try {
         if (action == Action::SettingsWorker) {
             const auto folder = fs::absolute(args[2]).lexically_normal();
@@ -454,5 +377,6 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     } catch (...) {
         TestDiagnostic("Unexpected test failure");
     }
+#endif
     return 1;
 }

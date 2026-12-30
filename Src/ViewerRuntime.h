@@ -1,5 +1,7 @@
 #pragma once
+#ifdef KUNI_ENABLE_TESTS
 #include "TestSupport.h"
+#endif
 #define NOMINMAX
 #include "MetadataModel.h"
 #include "UiFont.h"
