@@ -1,7 +1,10 @@
 # KuniVRCPhotEditor の使い方
 
-対象はStable収録版 **v0.30.0** です。Windows x64用。[KuniVRCPhotEditor_v0.30.0.exe](KuniVRCPhotEditor_v0.30.0.exe)とライセンス通知を、書込み可能な場所へ置いて起動します。旧版EXEも残っている場合は、v0.30.0を選んでください。
-[概要](../README.md) ｜ [v0.30.0の利用ガイド](../Documents/USER_GUIDE.md) ｜ [更新履歴](../Documents/UPDATELOG.md) ｜ [GUIサンプル](../Documents/GUI_SAMPLES.md)
+対象はStable収録版 **v0.35.0** です。Windows x64用。[KuniVRCPhotEditor_v0.35.0.exe](KuniVRCPhotEditor_v0.35.0.exe)とライセンス通知を、書込み可能な場所へ置いて起動します。
+
+[ZIP版](KuniVRCPhotEditor_v0.35.0.zip)にはEXEとライセンス通知を同梱しています。書込み可能な場所に展開してから起動してください。[ZIPのSHA-256チェックサム](KuniVRCPhotEditor_v0.35.0.zip.sha256)
+
+[概要](../README.md) ｜ [利用ガイド](../Documents/USER_GUIDE.md) ｜ [更新履歴](../Documents/UPDATELOG.md) ｜ [v0.30.0のGUIサンプル](../Documents/GUI_SAMPLES.md)
 
 ## 写真を見る・編集する
 
@@ -14,5 +17,7 @@ VRChatの［設定］→［Debug］→［Logging］をFullにします。Errors 
 ［常駐モード］ONでVRChatの起動／終了に連動します。［常駐OCR］ONで次の記録開始からOCRを併用します。ともに初期OFFです。OCRには画面内のネームプレートとWindows言語モデルが必要です。［OCR］タブでは選択画像や他ウィンドウでもテストできます。距離・傾斜・背景等で認識できない場合があり、候補は推測です。共有前に人物情報・IDを確認してください。
 
 ## 注意
+
+上書き保存が中断した場合は、［設定］→［保存・バックアップ］→［上書き中断の確認…］で原本や作業ファイルの場所を確認し、手動で復旧してください。
 
 手動上書きのバックアップも初期ONです。Windowsフォトを開く際は、取得できた同じフォルダー内の近隣画像情報も渡します。前後移動の可否はWindowsフォト側に依存し、現行環境での動作は未確認です。必要に応じて本アプリの一覧で画像を選び直してください。最小化すると通知領域へ入り、クリックで復帰します。

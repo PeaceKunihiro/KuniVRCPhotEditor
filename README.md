@@ -5,7 +5,7 @@ VRChatの写真を閲覧・整理し、メタデータを編集するWindows用�
 | 版 | 利用案内 |
 | --- | --- |
 | **開発版 v0.35.0** | 上書き中断時の原本保全と手動復旧の案内を追加。[利用ガイド](Documents/USER_GUIDE.md)を参照 |
-| **Stable収録版 v0.34.2** | [v0.34.2のEXE](Stable/KuniVRCPhotEditor_v0.34.2.exe)を収録。[Stableの簡易手順](Stable/readme.md)はv0.30.0向け |
+| **Stable収録版 v0.35.0** | [ZIP](Stable/KuniVRCPhotEditor_v0.35.0.zip) · [SHA-256](Stable/KuniVRCPhotEditor_v0.35.0.zip.sha256) · [EXE](Stable/KuniVRCPhotEditor_v0.35.0.exe) · [簡易手順](Stable/readme.md) |
 
 ## 初めて使う
 
@@ -23,6 +23,7 @@ VRChatの写真を閲覧・整理し、メタデータを編集するWindows用�
 - 選択画像のZIP・新規フォルダーへのエクスポートと、既存フォルダーへの直接コピー。同名への上書きは長押しで確定。
 - ［設定］→［外観設定］→［フォント…］からの文字・UI配色設定と、背景を含むユーザープリセット10件の保存・適用。
 - VRChatログを使った人物記録・観測、OCR、バックアップ、キャッシュの管理と共有。
+- 上書き保存が中断したときは、［設定］→［保存・バックアップ］→［上書き中断の確認…］で原本などの保存場所と照合結果を確認できます。復旧と後片付けは手動で行います。
 
 写真やプレビューをダブルクリックすると、Windowsフォト、画像形式の既定アプリ、指定EXEの順に起動を試みます。Windowsフォトを開く際は、取得できた同じフォルダー内の近隣画像情報も渡します。前後移動の可否はWindowsフォト側に依存し、現行環境での動作は未確認です。必要に応じて本アプリの一覧で画像を選び直してください。
 
@@ -46,6 +47,12 @@ v0.31.0ではカテゴリ内の操作を見出しと可変列で整理し、ア�
 </details>
 
 [6種類の画面一覧（表示・設定・背景カスタマイズを含む）](Documents/GUI_SAMPLES.md) ｜ [旧版の参考画面](Documents/GUI_RENEWAL_IMPLEMENTATION.md#保存画面)
+
+## 開発時のビルドとGit管理
+
+変更箇所を `build.cmd Debug` で確認してから `build.cmd Release` で配布用をビルドします。出力先はそれぞれ `x64/Debug` と `x64/Release` です。
+
+Gitでは `Stable/` の配布用EXEを管理します。ローカルの `x64/`、`.codex-attachments/`、`build-debug.tmp`、`build-release.tmp` は除外しています。
 
 ## 関連資料
 

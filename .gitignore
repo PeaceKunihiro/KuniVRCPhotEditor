@@ -4,6 +4,8 @@
 x64/
 x86/
 /.codex-attachments/
+/build-debug.tmp
+/build-release.tmp
 *.user
 *.ipch
 ipch/
