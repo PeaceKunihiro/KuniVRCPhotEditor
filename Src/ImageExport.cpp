@@ -1,4 +1,5 @@
 #include "ViewerRuntime.h"
+#include "OverwriteRecovery.h"
 #include "MyList.h"
 #include "ImageExport.h"
 #include "FileIo.h"
@@ -38,6 +39,7 @@ std::vector<Entry> Inputs(const std::vector<std::wstring>& paths,const std::func
     for(auto& path:paths)originals.insert(NameKey(fs::path(path).filename().wstring()));
     for(auto& path:paths){
         if(checkpoint)checkpoint();
+        if(overwrite::IsWorkFile(path))continue;
         auto ext=fs::path(path).extension().wstring();if(!Same(ext,L".png")&&!Same(ext,L".jpg")&&!Same(ext,L".jpeg")&&!Same(ext,L".webp"))throw std::runtime_error("Export supports PNG/JPEG/WebP images only");
         Entry entry;entry.source=path;
         entry.input=File(CreateFileW(path.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT|FILE_FLAG_SEQUENTIAL_SCAN,nullptr));

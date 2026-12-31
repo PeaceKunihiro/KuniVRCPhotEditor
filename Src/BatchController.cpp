@@ -1,4 +1,5 @@
 #include "ViewerRuntime.h"
+#include "OverwriteRecovery.h"
 #include "ImageExport.h"
 #include <imm.h>
 #include <future>
@@ -83,7 +84,7 @@ void RunBatchJob(const Job& job,Result& result,const std::function<void(size_t)>
         if(!job.overwrite)ValidateMetadataDestination(current,job.destinations[i]);
         if(!destinations.insert(job.destinations[i]).second)throw std::runtime_error("Duplicate batch destinations");
     }
-    struct Prepared {std::wstring path,fingerprint;std::exception_ptr error;std::wstring* warnings;explicit Prepared(std::wstring* output):warnings(output){}~Prepared(){if(!path.empty()&&!DeleteFileW(path.c_str())&&GetLastError()!=ERROR_FILE_NOT_FOUND)*warnings+=L"未確定コピーを削除できませんでした: "+path+L"\r\n";}};
+    struct Prepared {std::wstring path,fingerprint;bool preserve=false;std::exception_ptr error;std::wstring* warnings;explicit Prepared(std::wstring* output):warnings(output){}~Prepared(){if(!preserve&&!path.empty()&&!DeleteFileW(path.c_str())&&GetLastError()!=ERROR_FILE_NOT_FOUND)*warnings+=L"未確定コピーを削除できませんでした: "+path+L"\r\n";}};
     for(size_t first=0;first<job.files.size()&&result.error.empty();first+=2) {
         if(app.cancelBatch||app.stopping){result.text+=L"保存を中止しました。";break;}
         BatchProgress(job,L"保存用コピー準備 "+std::to_wstring(first)+L" / "+std::to_wstring(job.files.size())+L"件");
@@ -105,13 +106,14 @@ void RunBatchJob(const Job& job,Result& result,const std::function<void(size_t)>
             if(app.cancelBatch||app.stopping){result.text+=L"保存を中止しました。";break;}
             try {
                 if(prepared.error)std::rethrow_exception(prepared.error);
-                if(job.overwrite)result.text+=SaveMetadataOverwrite(job.files[i],job.metadata[i].fingerprint,job.edit,job.autoBackup,job.backupLimit,job.destination,prepared.path,prepared.fingerprint,true);
+                if(job.overwrite)result.text+=SaveMetadataOverwrite(job.files[i],job.metadata[i].fingerprint,job.edit,job.autoBackup,job.backupLimit,job.destination,prepared.path,prepared.fingerprint,true,&prepared.preserve,OverwriteOrigin::Batch);
                 else {CheckSource(job.files[i]);if(MetadataFingerprint(job.files[i])!=job.metadata[i].fingerprint)throw std::runtime_error("Source changed; reload before saving");
                     if(MetadataFingerprint(prepared.path)!=prepared.fingerprint)throw std::runtime_error("Prepared copy changed");
                     if(!MoveFileExW(prepared.path.c_str(),job.destinations[i].c_str(),MOVEFILE_WRITE_THROUGH))winrt::throw_last_error();}
                 prepared.path.clear();app.mdb.Invalidate(job.destinations[i]);app.mdb.Queue(job.destinations[i]);result.files.push_back(job.destinations[i]);if(afterFile)afterFile(i);
                 BatchProgress(job,L"一括保存済み: "+std::to_wstring(result.files.size())+L" / "+std::to_wstring(job.files.size()));
             }catch(const winrt::hresult_error& e){result.error=ErrorText(e.code());break;}
+            catch(const overwrite::Interrupted& error){result.error=winrt::to_hstring(error.what()).c_str();break;}
             catch(const BackupCachePending& error){result.error=winrt::to_hstring(error.what()).c_str();break;}
             catch(const std::exception& error){auto detail=std::wstring(winrt::to_hstring(error.what()).c_str());if(detail.find(L"復旧用原本")!=std::wstring::npos)result.text+=detail;result.error=L"保存できませんでした。入力の変更・アクセス権・空き容量を確認してください。";break;}
         }

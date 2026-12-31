@@ -1,4 +1,5 @@
 #include "ViewerRuntime.h"
+#include "OverwriteRecovery.h"
 #include "SelfUpdate.h"
 #include "V048Features.h"
 #include "Stage3.h"
@@ -50,7 +51,7 @@ Config LoadConfig(){Config c;wchar_t folder[32768]{};auto count=ExpandEnvironmen
 c.mdbAutomatic=o.GetNamedBoolean(L"mdbAutomatic",true);c.saveUserIds=o.GetNamedBoolean(L"saveUserIds",false);c.saveGroupIds=o.GetNamedBoolean(L"saveGroupIds",true);c.steamFolder=o.GetNamedString(L"steamFolder",L"");auto pid=o.GetNamedNumber(L"processId",0);if(!std::isfinite(pid)||pid<0||pid>MAXDWORD||std::floor(pid)!=pid)throw std::runtime_error("Invalid process ID");c.processId=static_cast<DWORD>(pid);if(legacy)WriteSettingsSection(folderPath,L"recording",bytes,L"stage3-settings.json");return c;}
 std::string SerializeConfig(const Config& c){JsonObject o;o.Insert(L"version",JsonValue::CreateNumberValue(1));o.Insert(L"logFolder",JsonValue::CreateStringValue(c.logFolder));o.Insert(L"photoFolder",JsonValue::CreateStringValue(c.photoFolder));o.Insert(L"outputFolder",JsonValue::CreateStringValue(c.outputFolder));o.Insert(L"selectedLog",JsonValue::CreateStringValue(c.selectedLog));o.Insert(L"processId",JsonValue::CreateNumberValue(c.processId));o.Insert(L"autoRecord",JsonValue::CreateBooleanValue(c.autoRecord));o.Insert(L"steamFolder",JsonValue::CreateStringValue(c.steamFolder));o.Insert(L"mdbAutomatic",JsonValue::CreateBooleanValue(c.mdbAutomatic));o.Insert(L"saveUserIds",JsonValue::CreateBooleanValue(c.saveUserIds));o.Insert(L"saveGroupIds",JsonValue::CreateBooleanValue(c.saveGroupIds));return winrt::to_string(o.Stringify());}
 void SaveConfig(const Config& c){WriteSettingsSection(Data(L"stage3-settings.json").parent_path(),L"recording",SerializeConfig(c),L"stage3-settings.json");}
-std::set<std::wstring> Photos(const std::wstring& folder){std::set<std::wstring> found;for(fs::recursive_directory_iterator it(folder),end;it!=end;++it){auto attr=GetFileAttributesW(it->path().c_str());if(attr==INVALID_FILE_ATTRIBUTES)continue;if(attr&FILE_ATTRIBUTE_REPARSE_POINT){if(it->is_directory())it.disable_recursion_pending();continue;}if(!it->is_regular_file())continue;if(it->path().filename().wstring().size()>=3&&_wcsnicmp(it->path().filename().c_str(),L"AB_",3)==0)continue;auto ext=it->path().extension().wstring();if(Same(ext,L".png")||Same(ext,L".jpg")||Same(ext,L".jpeg")||Same(ext,L".webp")){found.insert(it->path().wstring());if(found.size()>20000)throw std::runtime_error("Photo monitoring limit: 20000 files");}}return found;}
+std::set<std::wstring> Photos(const std::wstring& folder){std::set<std::wstring> found;for(fs::recursive_directory_iterator it(folder),end;it!=end;++it){auto attr=GetFileAttributesW(it->path().c_str());if(attr==INVALID_FILE_ATTRIBUTES)continue;if(attr&FILE_ATTRIBUTE_REPARSE_POINT){if(it->is_directory())it.disable_recursion_pending();continue;}if(!it->is_regular_file()||overwrite::IsWorkFile(it->path()))continue;if(it->path().filename().wstring().size()>=3&&_wcsnicmp(it->path().filename().c_str(),L"AB_",3)==0)continue;auto ext=it->path().extension().wstring();if(Same(ext,L".png")||Same(ext,L".jpg")||Same(ext,L".jpeg")||Same(ext,L".webp")){found.insert(it->path().wstring());if(found.size()>20000)throw std::runtime_error("Photo monitoring limit: 20000 files");}}return found;}
 
 #ifdef KUNI_ENABLE_TESTS
 std::function<std::vector<DWORD>()> processFixture;
@@ -188,7 +189,10 @@ void Monitor(Config config
                     auto edit=BuildAutomaticEdit(editable,decision.record,config);
                     std::wstring warning;
                     try{
-                        warning=SaveMetadataOverwrite(p.item.path,editable.fingerprint,edit,true,config.backupLimit,ledger);
+                        warning=SaveMetadataOverwrite(p.item.path,editable.fingerprint,edit,true,config.backupLimit,ledger,
+                            L"",L"",false,nullptr,OverwriteOrigin::Recording);
+                    }catch(const overwrite::Interrupted& e){
+                        p.item.state=L"保留";p.item.reason=winrt::to_hstring(e.what()).c_str();persist(true);continue;
                     }catch(const BackupCachePending& e){
                         if(!hadIntent)p.item.output.clear();
                         p.item.reason=winrt::to_hstring(e.what()).c_str();

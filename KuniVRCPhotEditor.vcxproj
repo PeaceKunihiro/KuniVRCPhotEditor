@@ -330,4 +330,10 @@
     <ClInclude Include="Src\FileIo.h" />
     <ClInclude Include="Src\ZipCrc32.h" />
   </ItemGroup>
+
+  <ItemGroup>
+    <ClCompile Include="Src\OverwriteRecovery.cpp" />
+    <ClCompile Include="Src\OverwriteRecoveryUi.cpp" />
+    <ClInclude Include="Src\OverwriteRecovery.h" />
+  </ItemGroup>
 </Project>

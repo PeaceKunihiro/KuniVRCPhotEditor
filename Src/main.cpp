@@ -15,6 +15,7 @@ int BrowserLayoutTest();
 #include <string_view>
 #include "AppVersion.h"
 #include "ViewerRuntime.h"
+#include "OverwriteRecovery.h"
 #include "PhotosLauncher.h"
 #include "resource.h"
 #pragma comment(linker, "/manifestdependency:\"type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
@@ -31,7 +32,8 @@ enum class Action {
     UpdateTestHold, UpdateTestParent,
     DiskIndex, Journal, ImageViewerLaunch, CacheCapacity, ImageDecode, ThumbnailCache,
     CacheExchange, MyList, Performance, SelfUpdate, SettingsWorker, UpdateNetwork,
-    Stage3Evaluate, Ocr, MdbPerformance, InitialTheme, Observation, SelfTest, Photos, Ui
+    Stage3Evaluate, Ocr, MdbPerformance, InitialTheme, Observation, SelfTest, Photos, Ui,
+    OverwriteRecovery, OverwriteRecoveryWorker
 #endif
 };
 
@@ -72,6 +74,8 @@ constexpr LaunchOption Options[]{
     {L"--stage3-evaluate", Action::Stage3Evaluate, 4},
     {L"--disk-index-test", Action::DiskIndex},
     {L"--stage3-journal-test", Action::Journal},
+    {L"--overwrite-recovery-test", Action::OverwriteRecovery},
+    {L"--overwrite-recovery-worker", Action::OverwriteRecoveryWorker, 2},
     {L"--recording-settings-test", stage3::RecordingSettingsTest},
     {L"--image-viewer-launch-test", Action::ImageViewerLaunch},
     {L"--cache-capacity-test", Action::CacheCapacity},
@@ -288,6 +292,7 @@ int RunViewer(HINSTANCE instance, int show, const LaunchOption& option) {
     }
 #endif
     ShowWindow(window, show); UpdateWindow(window);ConfirmSelfUpdate();StartAutomaticUpdateCheck(window);
+    if(NormalApplicationLaunch())PostMessageW(window,overwrite::NotifyMessage,0,0);
     MSG message{};
     while (GetMessageW(&message, nullptr, 0, 0) > 0) {
         if(ImageExportDialogMessage(&message))continue;
@@ -361,6 +366,12 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     }
 #ifdef KUNI_ENABLE_TESTS
     try {
+        if (action == Action::OverwriteRecoveryWorker) {
+            const auto image = fs::absolute(args[2]).lexically_normal();
+            if (!PathInTestRun(image, InheritedTestRun()))
+                throw std::runtime_error("Overwrite worker image is outside the current test run");
+            return overwrite::RunInterruptWorker(image, std::stoi(args[3]));
+        }
         if (action == Action::SettingsWorker) {
             const auto folder = fs::absolute(args[2]).lexically_normal();
             if (!PathInTestRun(folder, InheritedTestRun()))

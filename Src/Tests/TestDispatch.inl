@@ -27,6 +27,7 @@ int RunTest(HINSTANCE instance, int show, const LaunchOption& option, const fs::
         return RunViewer(instance, show, option);
     case Action::DiskIndex: return RunFileTest(root, L"disk-index-result.txt", RunDiskIndexTests);
     case Action::Journal: return RunFileTest(root, L"stage3-journal-result.txt", stage3::RunJournalTests);
+    case Action::OverwriteRecovery: return RunFileTest(root, L"overwrite-recovery-result.txt", overwrite::RunTests);
     case Action::ImageViewerLaunch: return RunFileTest(root, L"image-viewer-launch-result.txt", RunImageViewerLaunchTests);
     case Action::CacheCapacity: return RunFileTest(root, L"cache-capacity-result.txt", RunCacheCapacityTests);
     case Action::ImageDecode: return RunFileTest(root, L"image-decode-result.txt", RunImageDecodeTests);

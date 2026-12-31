@@ -8,10 +8,13 @@ struct BackupCandidate { std::wstring path, sourceKey,source; unsigned long long
 std::vector<BackupEntry> ReadBackupLedger(const std::filesystem::path& ledger);
 void WriteBackupLedger(const std::filesystem::path& ledger,const std::vector<BackupEntry>& entries);
 std::vector<BackupCandidate> FindBackups(const std::wstring& folder,const std::filesystem::path& ledger);
-bool RecycleBackup(const std::wstring& path, std::wstring* error = nullptr);
+bool RecycleBackup(const std::wstring& path, std::wstring* error = nullptr,
+    const std::filesystem::path& ledger = {});
+enum class OverwriteOrigin { Single, Batch, Recording };
 std::wstring SaveMetadataOverwrite(const std::wstring& source,const std::wstring& fingerprint,
     const MetadataEdit& edit,bool backup,int limit,const std::filesystem::path& ledger,
-    const std::wstring& prepared = L"", const std::wstring& preparedFingerprint = L"", bool deferPrune = false);
+    const std::wstring& prepared = L"", const std::wstring& preparedFingerprint = L"", bool deferPrune = false,
+    bool* preservePrepared = nullptr, OverwriteOrigin origin = OverwriteOrigin::Single);
 std::wstring PruneBackups(const std::wstring& folder,int limit,const std::filesystem::path& ledger,const std::vector<std::wstring>& protectedPaths = {});
 
 #include <mutex>

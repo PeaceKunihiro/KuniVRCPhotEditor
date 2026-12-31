@@ -1,4 +1,5 @@
 #include "ViewerRuntime.h"
+#include "OverwriteRecovery.h"
 #include "SelfUpdate.h"
 #ifdef KUNI_ENABLE_TESTS
 #include "GuiTestMode.h"
@@ -284,6 +285,7 @@ HMENU BuildOptionsMenu() {
     AppendMenuW(storage,MF_STRING,4,backup.c_str());
     AppendMenuW(storage,MF_STRING,5,L"バックアップ削除…");
     AppendMenuW(storage,MF_STRING,21,L"旧バックアップを移行…");
+    AppendMenuW(storage,MF_STRING,26,L"上書き中断の確認…");
     AppendMenuW(menu,MF_STRING,1,L"キャッシュ設定…");
     AppendMenuW(menu,MF_STRING,23,L"マイリスト…");
     AppendMenuW(menu,MF_STRING,24,L"パフォーマンス…");
@@ -296,7 +298,8 @@ void OptionsMenu() {
     RunOptionAction(action);
 }
 void RunOptionAction(UINT action){
-    if(action==25){ShowImageViewerSettings();}
+    if(action==26){overwrite::ShowDialog(app.window);}
+    else if(action==25){ShowImageViewerSettings();}
     else if(action==24){perf::ShowDialog(app.window);}
     else if(action==23){try{mylist::Show(app.window,SelectedFiles());}catch(const std::exception& e){MessageBoxW(app.window,winrt::to_hstring(e.what()).c_str(),L"マイリスト",MB_OK|MB_ICONERROR);}}
     else if(action==22){ShowExportSettings();}
@@ -407,6 +410,7 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lpa
     case WM_MOUSEMOVE: if(app.draggingSplitter){MoveSplitterAt(lparam);return 0;}break;
     case WM_LBUTTONUP: if(app.draggingSplitter){MoveSplitterAt(lparam);app.draggingSplitter=false;ReleaseCapture();LayoutSideView(true);Layout();FlushSplitterPaint();SaveSettings();return 0;}break;
     case WM_CAPTURECHANGED: if(app.draggingSplitter){app.draggingSplitter=false;LayoutSideView(true);Layout();FlushSplitterPaint();SaveSettings();}break;
+    case overwrite::NotifyMessage: if(!app.closing)overwrite::NotifyAtStartup(window);return 0;
     case WM_APP+36: mylist::CloseFolderSlideshow(wparam);return 0;
     case WM_GETMINMAXINFO: reinterpret_cast<MINMAXINFO*>(lparam)->ptMinTrackSize={960,540};return 0;
     case WM_ENTERSIZEMOVE: app.sizingWindow=true;return 0;

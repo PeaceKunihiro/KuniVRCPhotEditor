@@ -1,5 +1,6 @@
 #include "ImageDecode.h"
 #include "ViewerRuntime.h"
+#include "OverwriteRecovery.h"
 #include "ImageGridAppearance.h"
 HMENU BuildViewMenu();
 void RunViewAction(UINT);
@@ -45,8 +46,9 @@ LRESULT CALLBACK ArrowKeys(HWND window,UINT message,WPARAM wp,LPARAM lp,UINT_PTR
 }
 void CreateBrowserTooltips(){auto tooltip=CreateWindowExW(WS_EX_TOPMOST,TOOLTIPS_CLASSW,nullptr,WS_POPUP|TTS_ALWAYSTIP,0,0,0,0,app.window,nullptr,GetModuleHandleW(nullptr),nullptr);for(int id:{HistoryBack,HistoryForward,OpenPath,Bookmarks,Options,Help,SortMenu,Browse,ViewMenu,CategoryMenu,SearchMode,MyListsMenu}){auto button=AppControl(id);SetWindowSubclass(button,ArrowKeys,423,0);TOOLINFOW info{sizeof(info)};info.uFlags=TTF_IDISHWND|TTF_SUBCLASS;info.hwnd=app.window;info.uId=reinterpret_cast<UINT_PTR>(button);info.lpszText=const_cast<wchar_t*>(id==OpenPath?L"ロード":id==HistoryBack?L"戻る (Alt+←)":id==HistoryForward?L"進む (Alt+→)":id==Bookmarks?L"ブックマーク":id==Options?L"設定":id==Help?L"その他":id==MyListsMenu?L"マイリスト管理・リスト表示":id==ViewMenu?L"表示切替A/B・サイドビュー配置":id==CategoryMenu?L"MDB分類":id==SearchMode?L"検索対象を切り替え":id==SortMenu?L"通常一覧の並び順":L"フォルダー");SendMessageW(tooltip,TTM_ADDTOOLW,0,reinterpret_cast<LPARAM>(&info));}}
 bool IsFolderItem(int index){return ItemKind(index)==BrowserItemKind::Folder;}
-bool ShowImage(const std::wstring& path){return app.showBackupImages||!SearchContains(fs::path(path).filename().wstring(),L"AB_");}
+bool ShowImage(const std::wstring& path){return !overwrite::IsWorkFile(path)&&(app.showBackupImages||!SearchContains(fs::path(path).filename().wstring(),L"AB_"));}
 bool BrowserImageExtension(const fs::path& path){
+    if(overwrite::IsWorkFile(path))return false;
     const auto extension=path.extension().wstring();
     return Same(extension,L".png")||Same(extension,L".jpg")||Same(extension,L".jpeg")||Same(extension,L".webp");
 }
