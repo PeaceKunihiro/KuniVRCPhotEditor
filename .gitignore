@@ -3,6 +3,7 @@
 [Rr]elease/
 x64/
 x86/
+/.codex-attachments/
 *.user
 *.ipch
 ipch/
